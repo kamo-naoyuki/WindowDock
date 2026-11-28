@@ -794,8 +794,8 @@ enum WorkspaceBackgroundSmoke {
         return failures
     }
 
-    /// A pane window behind the workspace shows through its aperture unshaded: the workspace's window shadow would
-    /// otherwise fall inside the aperture and gray the pane's edges.
+    /// A pane window behind the workspace shows through its aperture unshaded: neither the workspace's window shadow
+    /// nor the auto-hidden tab bar's edge strip may paint over the aperture and gray the pane.
     private static func checkApertureShadow() -> [String] {
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 160, y: 140, width: 1000, height: 620),
@@ -819,6 +819,7 @@ enum WorkspaceBackgroundSmoke {
             target.close()
         }
         chrome.setGrid(.single, activeCell: 0)
+        chrome.setAutoHideTabBar(true)
         chrome.layoutSubtreeIfNeeded()
         chrome.showManagedWindows(true)
         let area = chrome.gridAreas[0]
@@ -860,13 +861,38 @@ enum WorkspaceBackgroundSmoke {
             }
             return min(color.redComponent, color.greenComponent, color.blueComponent)
         }
+        // The whole workspace redraws as it does on a real display pass, which hands every subview a dirty rect
+        // reaching past its bounds.
+        chrome.setNeedsDisplay(chrome.bounds)
+        chrome.displayIfNeeded()
+        CATransaction.flush()
+        usleep(200_000)
+        let hostCapture = capture.deletingPathExtension().appendingPathExtension("host.png")
+        defer { try? FileManager.default.removeItem(at: hostCapture) }
+        let hostProcess = Process()
+        hostProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        hostProcess.arguments = ["-x", "-o", "-l", "\(host.windowNumber)", hostCapture.path]
+        guard (try? hostProcess.run()) != nil else { return ["aperture veil: screencapture did not start"] }
+        hostProcess.waitUntilExit()
+        var failures: [String] = []
+        if let data = try? Data(contentsOf: hostCapture), let hostBitmap = NSBitmapImageRep(data: data) {
+            let hostScale = CGFloat(hostBitmap.pixelsWide) / host.frame.width
+            let center = NSPoint(x: pane.midX - host.frame.minX, y: host.frame.maxY - pane.midY)
+            var pixel = [Int](repeating: 0, count: 4)
+            hostBitmap.getPixel(&pixel, atX: Int(center.x * hostScale), y: Int(center.y * hostScale))
+            if hostBitmap.hasAlpha, pixel[3] > 2 {
+                failures.append("aperture veil: the workspace paints \(pixel) over the middle of a pane")
+            }
+        } else {
+            failures.append("aperture veil: no window capture")
+        }
         // Points just inside the aperture's edges, top-left origin, away from the corners.
         let inset: CGFloat = 6
         let samples = [
             ("top", pane.width / 2, inset), ("bottom", pane.width / 2, pane.height - inset),
             ("left", inset, pane.height / 2), ("right", pane.width - inset, pane.height / 2),
         ]
-        return samples.compactMap { label, x, y in
+        return failures + samples.compactMap { label, x, y in
             let value = brightness(x, y)
             return value < 0.97 ? "aperture shadow: \(label) edge of a pane behind the workspace is \(value), not white"
                 : nil

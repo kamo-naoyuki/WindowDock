@@ -53,7 +53,8 @@ private final class WorkspaceAutoHideHandle: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.labelColor.withAlphaComponent(0.12).setFill()
-        dirtyRect.fill(using: .sourceOver)
+        // Views don't clip to their bounds, so the dirty rect can cover the whole workspace and veil its apertures.
+        dirtyRect.intersection(bounds).fill(using: .sourceOver)
         let length = min(40, isVertical ? bounds.height : bounds.width)
         let grip = isVertical
             ? NSRect(x: bounds.midX - 1.5, y: bounds.midY - length / 2, width: 3, height: length)
