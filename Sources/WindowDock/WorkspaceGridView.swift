@@ -11,6 +11,18 @@ struct WorkspaceGridSize: Equatable {
     static let single = WorkspaceGridSize(columns: 1, rows: 1)
 }
 
+/// The share of a preset grid's width each column takes and of its height each row takes; nil means equal shares.
+struct GridWeights: Equatable {
+    var columns: [CGFloat]
+    var rows: [CGFloat]
+
+    func fits(_ size: WorkspaceGridSize) -> Bool {
+        columns.count == size.columns && rows.count == size.rows
+            && (columns + rows).allSatisfy { $0.isFinite && $0 >= 0 }
+            && columns.reduce(0, +) > 0 && rows.reduce(0, +) > 0
+    }
+}
+
 private final class WorkspaceGridCell: NSView {
     var onClick: (() -> Void)?
     var makeMenu: (() -> NSMenu?)?
@@ -41,6 +53,8 @@ final class WorkspaceGridView: NSView {
     var onActivate: ((Int) -> Void)?
     var onGeometryChange: (() -> Void)?
     var onCustomLayoutChange: ((PaneLayout) -> Void)?
+    /// Called when the user moves a preset grid's divider or equalizes its tracks.
+    var onGridWeightsChange: ((GridWeights) -> Void)?
     var menuForPane: ((Int) -> NSMenu?)?
     let dividerThickness = PaneLayout.dividerThickness
     private var columnWeights: [CGFloat] = [1]
@@ -68,8 +82,19 @@ final class WorkspaceGridView: NSView {
         rebuild()
     }
 
-    func setGrid(_ size: WorkspaceGridSize, activeCell: Int) {
+    /// Shows a preset grid with the given track shares, equal shares for nil.
+    func setGrid(_ size: WorkspaceGridSize, activeCell: Int, weights: GridWeights? = nil) {
         guard size.isValid else { return }
+        defer {
+            let shares = weights.flatMap { $0.fits(size) ? $0 : nil }
+            let columns = shares?.columns ?? Array(repeating: 1 / CGFloat(size.columns), count: size.columns)
+            let rows = shares?.rows ?? Array(repeating: 1 / CGFloat(size.rows), count: size.rows)
+            if columns != columnWeights || rows != rowWeights {
+                columnWeights = columns
+                rowWeights = rows
+                layoutCells()
+            }
+        }
         if size != gridSize || customLayout != nil {
             gridSize = size
             customLayout = nil
@@ -322,6 +347,7 @@ final class WorkspaceGridView: NSView {
             return false
         }
         layoutCells()
+        reportGridWeights()
         return true
     }
 
@@ -387,6 +413,7 @@ final class WorkspaceGridView: NSView {
                 }
             }
             layoutCells()
+            reportGridWeights()
             if next.type == .leftMouseUp { break }
         }
     }
@@ -448,6 +475,11 @@ final class WorkspaceGridView: NSView {
         return item
     }
 
+    private func reportGridWeights() {
+        guard customLayout == nil else { return }
+        onGridWeightsChange?(GridWeights(columns: columnWeights, rows: rowWeights))
+    }
+
     private func needsEqualizing(_ weights: [CGFloat]) -> Bool {
         guard weights.count > 1, let smallest = weights.min(), let largest = weights.max() else { return false }
         return largest - smallest > 0.001
@@ -472,6 +504,7 @@ final class WorkspaceGridView: NSView {
         if columns { columnWeights = Array(repeating: 1 / CGFloat(gridSize.columns), count: gridSize.columns) }
         if rows { rowWeights = Array(repeating: 1 / CGFloat(gridSize.rows), count: gridSize.rows) }
         layoutCells()
+        reportGridWeights()
         return true
     }
 

@@ -102,6 +102,21 @@ public enum WindowGeometry {
         return (width, columns < count ? columns : nil, min(available, fixed + CGFloat(columns) * width))
     }
 
+    /// Carries a frame placed in one area over to another, keeping its place and share of the area. A move alone keeps
+    /// the frame's size, so the window it describes only needs to be moved.
+    public static func remap(_ frame: CGRect, from source: CGRect, to destination: CGRect) -> CGRect {
+        guard source.size != destination.size, source.width > 0, source.height > 0 else {
+            return frame.offsetBy(dx: destination.minX - source.minX, dy: destination.minY - source.minY)
+        }
+        let scaleX = destination.width / source.width
+        let scaleY = destination.height / source.height
+        let minX = (destination.minX + (frame.minX - source.minX) * scaleX).rounded()
+        let minY = (destination.minY + (frame.minY - source.minY) * scaleY).rounded()
+        let maxX = (destination.minX + (frame.maxX - source.minX) * scaleX).rounded()
+        let maxY = (destination.minY + (frame.maxY - source.minY) * scaleY).rounded()
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
     // Water-fill proportional lengths around hard minimums without changing the saved ratios.
     public static func lengths(_ weights: [CGFloat], minimums: [CGFloat], available: CGFloat) -> [CGFloat] {
         guard available > 0 else { return Array(repeating: 0, count: weights.count) }

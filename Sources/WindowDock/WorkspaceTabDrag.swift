@@ -35,6 +35,14 @@ struct TabWheelGesture {
         switchedDuringGesture = true
         return deltaY > 0 ? -1 : 1
     }
+    /// The tab step for a scroll event, and whether the event is kept from the tab strip behind the tab.
+    mutating func handle(deltaY: CGFloat, phase: NSEvent.Phase, momentumPhase: NSEvent.Phase)
+        -> (direction: Int?, consumed: Bool) {
+        let step = direction(deltaY: deltaY, phase: phase, momentumPhase: momentumPhase)
+        // A trackpad or Magic Mouse gesture often begins without vertical movement. A scroll view that receives any of
+        // its events takes over the rest of the gesture, so the tab strip would only bounce; keep them all.
+        return (step, step != nil || !phase.isEmpty || !momentumPhase.isEmpty)
+    }
 }
 
 struct TabHoverSwitchPolicy {

@@ -490,6 +490,184 @@ enum WindowSessionSmoke {
         return failures
     }
 
+    /// Switching between a combined tab and other tabs leaves the hidden windows at their own panes' frames instead of
+    /// resizing them to the panes now shown; they still follow the workspace when it moves or resizes.
+    static func runPaneGroupParkingChecks() -> [String] {
+        var failures: [String] = []
+        let (session, model) = fixture(registering: [0, 1, 2, 3])
+        session.targetFrames = { [weak session] in
+            guard let frames = session?.paneLayout.geometry(in: model.target)?.panes else { return [:] }
+            return Dictionary(uniqueKeysWithValues: frames.enumerated().map { ($0.offset, $0.element) })
+        }
+        let ids = session.windows.map(\.id)
+        session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        session.moveWindow(ids[0], toCell: 0)
+        session.moveWindow(ids[1], toCell: 1)
+        guard let group = session.combineVisiblePanes() else {
+            return ["the parking fixture could not combine two shown panes"]
+        }
+        func resized(_ indexes: [Int]) -> [Int] {
+            model.operations.compactMap { operation in
+                if case let .resize(index) = operation, indexes.contains(index) { return index }
+                return nil
+            }
+        }
+        let groupFrames = [model.windows[0].frame, model.windows[1].frame]
+        model.operations.removeAll()
+        session.select(ids[3])
+        let normalFrames = [model.windows[2].frame, model.windows[3].frame]
+        if !resized([0, 1]).isEmpty || [model.windows[0].frame, model.windows[1].frame] != groupFrames {
+            failures.append("showing a normal tab resized the hidden combined tab's windows: \(resized([0, 1]))")
+        }
+        model.operations.removeAll()
+        session.select(group)
+        if !resized([0, 1, 2, 3]).isEmpty || [model.windows[2].frame, model.windows[3].frame] != normalFrames
+            || [model.windows[0].frame, model.windows[1].frame] != groupFrames
+        {
+            failures.append("returning to the combined tab resized windows: \(resized([0, 1, 2, 3]))")
+        }
+        model.operations.removeAll()
+        session.select(ids[2])
+        if !resized([0, 1, 2, 3]).isEmpty {
+            failures.append("returning to a normal tab resized windows: \(resized([0, 1, 2, 3]))")
+        }
+
+        // Hidden windows follow the workspace: a move keeps their size, a resize keeps them inside it.
+        session.select(group)
+        model.operations.removeAll()
+        model.target = model.target.offsetBy(dx: 30, dy: 20)
+        session.sync()
+        let moved = [model.windows[2].frame, model.windows[3].frame]
+        if moved != normalFrames.map({ $0.offsetBy(dx: 30, dy: 20) }) || !resized([2, 3]).isEmpty {
+            failures.append("hidden normal tabs did not move with the workspace without resizing: \(moved)")
+        }
+        model.target.size.width -= 200
+        session.sync()
+        if !model.target.contains(model.windows[2].frame) || !model.target.contains(model.windows[3].frame) {
+            failures.append("hidden normal tabs did not stay inside the resized workspace")
+        }
+        session.select(ids[2])
+        if model.windows[2].frame != model.target {
+            failures.append("a normal tab shown after a workspace resize did not fill its pane")
+        }
+
+        // A combined tab keeps the dividers the user moved, so showing it again doesn't resize its windows.
+        let (weighted, weightedModel) = fixture(registering: [0, 1, 2])
+        weighted.targetFrames = { [weak weighted] in
+            guard let frames = weighted?.paneLayout.geometry(in: weightedModel.target)?.panes else { return [:] }
+            return Dictionary(uniqueKeysWithValues: frames.enumerated().map { ($0.offset, $0.element) })
+        }
+        let weightedIDs = weighted.windows.map(\.id)
+        let halves = WorkspaceGridSize(columns: 2, rows: 1)
+        weighted.setGrid(halves)
+        weighted.moveWindow(weightedIDs[0], toCell: 0)
+        weighted.moveWindow(weightedIDs[1], toCell: 1)
+        let shares = GridWeights(columns: [0.7, 0.3], rows: [1])
+        weighted.updateGridWeights(shares)
+        weighted.sync()
+        guard let weightedGroup = weighted.combineVisiblePanes() else {
+            return failures + ["the divider fixture could not combine two shown panes"]
+        }
+        let weightedFrames = [weightedModel.windows[0].frame, weightedModel.windows[1].frame]
+        weighted.select(weightedIDs[2])
+        if weighted.gridWeights != nil {
+            failures.append("the normal panes took the combined tab's divider positions")
+        }
+        weightedModel.operations.removeAll()
+        weighted.select(weightedGroup)
+        let resizedMembers = weightedModel.operations.filter { $0 == .resize(0) || $0 == .resize(1) }
+        if weighted.gridWeights != shares || !resizedMembers.isEmpty
+            || [weightedModel.windows[0].frame, weightedModel.windows[1].frame] != weightedFrames
+        {
+            failures.append("showing the combined tab again lost its divider positions or resized its windows")
+        }
+
+        // The grid view shows the shares it is given and reports the ones the user sets.
+        let grid = WorkspaceGridView(frame: NSRect(x: 0, y: 0, width: 1006, height: 600))
+        var reported: GridWeights?
+        grid.onGridWeightsChange = { reported = $0 }
+        grid.setGrid(halves, activeCell: 0, weights: shares)
+        grid.layoutSubtreeIfNeeded()
+        let widths = grid.areas.map(\.frame.width)
+        if widths.count != 2 || abs(widths[0] / (widths[0] + widths[1]) - 0.7) > 0.01 {
+            failures.append("the grid view did not show the given divider position: \(widths)")
+        }
+        grid.setGrid(halves, activeCell: 0)
+        let equalWidths = grid.areas.map(\.frame.width)
+        if equalWidths.count != 2 || abs(equalWidths[0] - equalWidths[1]) > 1 {
+            failures.append("the grid view kept a divider position for a grid with equal shares: \(equalWidths)")
+        }
+        grid.setGrid(halves, activeCell: 0, weights: shares)
+        grid.equalizeGrid()
+        if reported != GridWeights(columns: [0.5, 0.5], rows: [1]) {
+            failures.append("equalizing the grid did not report its shares: \(String(describing: reported))")
+        }
+        return failures
+    }
+
+    /// A combined tab left with one pane stops being one: its window stays shown as a normal tab, and its other windows
+    /// become normal tabs too, without switching to the normal panes.
+    static func runSinglePaneGroupDissolveChecks() -> [String] {
+        var failures: [String] = []
+        let halves = WorkspaceGridSize(columns: 2, rows: 1)
+        func combined() -> (WindowSession, Model, [UUID], UUID)? {
+            let (session, model) = fixture(registering: [0, 1, 2, 3])
+            let ids = session.windows.map(\.id)
+            session.setGrid(halves)
+            session.moveWindow(ids[0], toCell: 0)
+            session.moveWindow(ids[1], toCell: 1)
+            guard let group = session.combineVisiblePanes() else { return nil }
+            session.select(ids[0])
+            return (session, model, ids, group)
+        }
+        func check(_ label: String, _ session: WindowSession, _ ids: [UUID], _ group: UUID, presented: Int) {
+            if session.activeGroupID != nil || session.isPaneGroup(group) || session.cells != [ids[0]]
+                || session.selectedID != ids[0] || session.tabEntries != ids
+            {
+                failures.append(
+                    "\(label) did not turn the one-pane combined tab into normal tabs in place: "
+                        + "\(session.cells.map { $0.flatMap(ids.firstIndex) }), selected "
+                        + "\(session.selectedID.flatMap(ids.firstIndex).map(String.init) ?? "none"), "
+                        + "\(session.tabEntries.count) tabs")
+            }
+            if presented != 0 {
+                failures.append("\(label) switched the shown tab while ending the combined tab")
+            }
+        }
+        guard let (closing, closingModel, closingIDs, closingGroup) = combined() else {
+            return ["the one-pane fixture could not combine two shown panes"]
+        }
+        var switched = 0
+        closing.onPresentedFrame = { frame in
+            closingModel.presentedFrames.append(frame)
+            if let frame, frame != closingModel.windows[0].frame { switched += 1 }
+        }
+        closing.closePane(at: 1)
+        check("closing a combined tab's other pane", closing, closingIDs, closingGroup, presented: switched)
+
+        guard let (gridded, griddedModel, griddedIDs, griddedGroup) = combined() else {
+            return failures + ["the one-pane fixture could not combine two shown panes"]
+        }
+        switched = 0
+        gridded.onPresentedFrame = { frame in
+            if let frame, frame != griddedModel.windows[0].frame { switched += 1 }
+        }
+        gridded.setGrid(.single)
+        check("choosing 1×1 for a combined tab", gridded, griddedIDs, griddedGroup, presented: switched)
+
+        let (restored, _) = fixture(registering: [0, 1, 2])
+        let restoredIDs = restored.windows.map(\.id)
+        restored.restorePaneGroups([
+            PaneState(
+                gridSize: .single, customLayout: nil, cells: [restoredIDs[1]], activeCell: 0,
+                pinnedCells: [], lastUnpinnedCell: 0, assignments: [:]),
+        ])
+        if restored.tabEntries.contains(where: restored.isPaneGroup) {
+            failures.append("a saved combined tab with one pane was restored as a combined tab")
+        }
+        return failures
+    }
+
     /// The combine button, the combined tab's title and context menu, and saving and restoring combined tabs.
     static func runPaneGroupUIChecks() -> [String] {
         guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
@@ -5272,6 +5450,72 @@ enum WindowSessionSmoke {
         }
         if gesture.direction(deltaY: 1, phase: [], momentumPhase: .changed) != nil {
             failures.append("trackpad momentum caused an extra tab switch")
+        }
+        // A trackpad or Magic Mouse gesture often begins without vertical movement. Every event of the gesture must be
+        // kept from the tab strip, which would otherwise take over the rest of the gesture and only bounce.
+        var phased = TabWheelGesture()
+        let steps: [(CGFloat, NSEvent.Phase, NSEvent.Phase)] = [
+            (0, .mayBegin, []), (0, .began, []), (-2, .changed, []), (-3, .changed, []), (0, .ended, []),
+            (-4, [], .began), (-1, [], .changed), (0, [], .ended),
+        ]
+        let handled = steps.map { phased.handle(deltaY: $0.0, phase: $0.1, momentumPhase: $0.2) }
+        let switchedOnce = handled.map(\.direction) == [nil, nil, 1, nil, nil, nil, nil, nil]
+        if !switchedOnce || handled.contains(where: { !$0.consumed }) {
+            failures.append("a scroll gesture starting without movement did not switch once and keep its events: "
+                + "\(handled.map { "\($0.direction.map(String.init) ?? "-")/\($0.consumed)" })")
+        }
+        var wheel = TabWheelGesture()
+        if wheel.handle(deltaY: 0, phase: [], momentumPhase: []).consumed {
+            failures.append("a mouse wheel event without vertical movement was kept from the tab strip")
+        }
+        return failures
+    }
+
+    /// A mouse wheel over a tab switches tabs while every tab fits, with the tab bar embedded or auto-hidden, instead
+    /// of only nudging the tab strip.
+    static func runTabWheelRoutingChecks() -> [String] {
+        var failures: [String] = []
+        for autoHide in [false, true] {
+            let host = WorkspaceWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1512, height: 949),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered, defer: false)
+            host.isReleasedWhenClosed = false
+            host.isOpaque = false
+            host.backgroundColor = .clear
+            host.titlebarAppearsTransparent = true
+            host.titleVisibility = .hidden
+            let chrome = WorkspaceChromeView(frame: .zero)
+            host.contentView = chrome
+            host.orderBack(nil)
+            defer {
+                chrome.setAutoHideTabBar(false)
+                host.close()
+            }
+            var cycles: [Int] = []
+            chrome.onTabScroll = { cycles.append($0) }
+            chrome.setGrid(WorkspaceGridSize(columns: 2, rows: 1), activeCell: 0)
+            if autoHide { chrome.setAutoHideTabBar(true) }
+            let tabs = chrome.setTabs((0 ..< 6).map {
+                WorkspaceTabItem(id: UUID(), title: "Window \($0)", selected: $0 == 0, displayed: $0 < 2)
+            })
+            chrome.layoutSubtreeIfNeeded()
+            tabs[2].view.window?.contentView?.layoutSubtreeIfNeeded()
+            let label = autoHide ? "auto-hidden tab bar" : "tab bar"
+            guard let cgEvent = CGEvent(
+                scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0)
+            else { return ["tab wheel routing fixture could not create a scroll event"] }
+            // Dispatch through the tab's window, as the window server does, so hit testing picks the view. An event
+            // without a window reports its screen location as its window location, so place it at the window point.
+            guard let tabWindow = tabs[2].view.window else { return ["the \(label) tab has no window"] }
+            if autoHide { tabWindow.orderFrontRegardless() }
+            let point = tabs[2].view.convert(NSPoint(x: tabs[2].view.bounds.midX, y: tabs[2].view.bounds.midY), to: nil)
+            cgEvent.location = CGPoint(x: point.x, y: NSScreen.screens[0].frame.maxY - point.y)
+            guard let routed = NSEvent(cgEvent: cgEvent) else { return ["could not route the scroll event"] }
+            tabWindow.sendEvent(routed)
+            if cycles != [1] {
+                failures.append("a wheel turn over a tab in the \(label) did not switch tabs: \(cycles)")
+            }
         }
         return failures
     }

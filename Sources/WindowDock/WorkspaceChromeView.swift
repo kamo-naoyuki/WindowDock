@@ -523,20 +523,23 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags == [.shift] {
             let delta = event.deltaY == 0 ? event.deltaX : event.deltaY
-            guard let direction = tabReorderGesture.direction(
-                deltaY: delta, phase: event.phase, momentumPhase: event.momentumPhase)
-            else { return false }
-            _ = reorderTab(id, by: direction)
-            return true
+            let handled = tabReorderGesture.handle(
+                deltaY: delta,
+                phase: event.phase,
+                momentumPhase: event.momentumPhase)
+            if let direction = handled.direction { _ = reorderTab(id, by: direction) }
+            return handled.consumed
         }
         guard flags.isEmpty,
               onTabScroll != nil, !tabBarPosition.isVertical, !tabScroll.isHidden,
-              tabScroll.contentView.bounds.width >= tabs.bounds.width - 1,
-              let direction = tabWheelGesture.direction(
-                  deltaY: event.deltaY, phase: event.phase, momentumPhase: event.momentumPhase)
+              tabScroll.contentView.bounds.width >= tabs.bounds.width - 1
         else { return false }
-        onTabScroll?(direction)
-        return true
+        let handled = tabWheelGesture.handle(
+            deltaY: event.deltaY,
+            phase: event.phase,
+            momentumPhase: event.momentumPhase)
+        if let direction = handled.direction { onTabScroll?(direction) }
+        return handled.consumed
     }
 
     @discardableResult
@@ -1209,18 +1212,18 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         rowSelector.selectItem(at: size.map { $0.rows - 1 } ?? PaneLayout.maximumDivisions)
     }
 
-    func setGrid(_ size: WorkspaceGridSize, activeCell: Int) {
+    func setGrid(_ size: WorkspaceGridSize, activeCell: Int, weights: GridWeights? = nil) {
         guard size.isValid else { return }
         let changed = size != gridSize || stage.customLayout != nil
         if changed {
             endTabDrag()
             gridCoveredScreenRects = [:]
             settingGrid = true
-            stage.setGrid(size, activeCell: activeCell)
+            stage.setGrid(size, activeCell: activeCell, weights: weights)
             gridContentAreas = stage.areas
             settingGrid = false
         } else {
-            stage.setGrid(size, activeCell: activeCell)
+            stage.setGrid(size, activeCell: activeCell, weights: weights)
         }
         updateGridSelectors()
         refreshCoverage()

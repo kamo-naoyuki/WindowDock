@@ -124,7 +124,7 @@ enum WorkspaceBackgroundSmoke {
                 failures = WindowSessionSmoke.runTabPreviewPanelChecks()
                     + WindowSessionSmoke.runTabHoverSwitchPolicyChecks()
             } else if tabWheelOnly {
-                failures = WindowSessionSmoke.runTabWheelChecks()
+                failures = WindowSessionSmoke.runTabWheelChecks() + WindowSessionSmoke.runTabWheelRoutingChecks()
             } else if tabSearchOnly {
                 failures = WindowSessionSmoke.runTabSearchChecks()
             } else if previousUsedTabOnly {
@@ -132,7 +132,9 @@ enum WorkspaceBackgroundSmoke {
             } else if CommandLine.arguments.contains("--new-tab-only") {
                 failures = WindowSessionSmoke.runNewTabChecks() + checkThumbnailSelection()
             } else if paneGroupOnly {
-                failures = WindowSessionSmoke.runPaneGroupChecks() + WindowSessionSmoke.runPaneGroupUIChecks()
+                failures = WindowSessionSmoke.runPaneGroupChecks() + WindowSessionSmoke.runPaneGroupParkingChecks()
+                    + WindowSessionSmoke.runSinglePaneGroupDissolveChecks()
+                    + WindowSessionSmoke.runPaneGroupUIChecks()
             } else if windowFollowOnly {
                 failures = WindowSessionSmoke.runManagedWindowFollowChecks()
                     + WindowSessionSmoke.runManagedWindowSettledFollowChecks()

@@ -301,6 +301,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             guard let self, self.tabEntries.indices.contains(tab) else { return nil }
             return self.session.cellIndex(for: self.tabEntries[tab])
         }
+        workspace.stage.onGridWeightsChange = { [weak self] weights in self?.session.updateGridWeights(weights) }
         workspace.stage.onCustomLayoutChange = { [weak self] layout in
             guard let self else { return }
             self.session.updatePaneProportions(layout)
@@ -451,7 +452,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         if let layout = session.customLayout {
             workspace.setCustomLayout(layout, activeCell: session.activeCell)
         } else {
-            workspace.setGrid(session.gridSize, activeCell: session.activeCell)
+            workspace.setGrid(session.gridSize, activeCell: session.activeCell, weights: session.gridWeights)
         }
         workspace.setPaneIndicators(switchTargetCell: session.tabSwitchCell, pinnedCells: session.pinnedCells)
         let tabs = workspace.setTabs(tabItems())

@@ -38,6 +38,8 @@ struct PaneState {
     var lastUnpinnedCell: Int
     /// The panes hidden tabs wait behind.
     var assignments: [UUID: Int]
+    /// A preset grid's track shares; nil for equal shares or a custom layout.
+    var gridWeights: GridWeights? = nil
 }
 
 @MainActor
@@ -93,6 +95,10 @@ final class WindowSession {
     private var presentedFrames: [UUID: CGRect] = [:]
     /// The frames windows had once they were last aligned, to notice when they are moved, resized or maximized outside WindowDock.
     private var alignedFrames: [UUID: CGRect] = [:]
+    /// Where each window of a pane state not shown waits: the frame it last had and the area the panes covered then.
+    private var parkedFrames: [UUID: (frame: CGRect, area: CGRect)] = [:]
+    /// The area the panes covered when the windows were last synchronized.
+    private var lastPaneArea: CGRect?
     /// Frames recently requested for each window: a busy app can apply an earlier request after a later one.
     private var recentFrameRequests: [UUID: [(frame: CGRect, time: TimeInterval)]] = [:]
     private var isSynchronizing = false
@@ -159,8 +165,16 @@ final class WindowSession {
     var paneLayout: PaneLayout {
         customLayout
             ?? .grid(
-                columnWeights: Array(repeating: 1, count: gridSize.columns),
-                rowWeights: Array(repeating: 1, count: gridSize.rows))
+                columnWeights: gridWeights?.columns ?? Array(repeating: 1, count: gridSize.columns),
+                rowWeights: gridWeights?.rows ?? Array(repeating: 1, count: gridSize.rows))
+    }
+    /// The shown preset grid's track shares, kept with its pane state so that showing it again keeps its dividers.
+    private(set) var gridWeights: GridWeights?
+
+    /// Records the shares the user gave the shown preset grid's tracks.
+    func updateGridWeights(_ weights: GridWeights) {
+        guard customLayout == nil, weights.fits(gridSize) else { return }
+        gridWeights = weights
     }
     var visibleWindows: [ManagedWindow] {
         windows.filter { cells.contains($0.id) }
@@ -180,6 +194,7 @@ final class WindowSession {
         }
         guard size != gridSize || customLayout != nil else { return }
         configureGrid(size)
+        dissolveSinglePaneGroup()
         clearPresentation()
         onChange?()
         presentVisibleWindows()
@@ -200,6 +215,7 @@ final class WindowSession {
         assignments = result.assignments
         gridSize = size
         customLayout = nil
+        gridWeights = nil
         // Collapsing to one pane, e.g. when a window doesn't fit, must not keep that pane pinned.
         normalizePaneSwitchState()
     }
@@ -313,9 +329,20 @@ final class WindowSession {
         activeCell = reflow.activeCell
         assignments = reflow.assignments
         normalizePaneSwitchState()
+        dissolveSinglePaneGroup()
         clearPresentation()
         onChange?()
         presentVisibleWindows()
+    }
+
+    /// A combined tab left with one pane no longer combines anything: its pane state becomes the normal panes in place,
+    /// so the shown tab stays shown, and its windows become normal tabs. The normal panes it replaced are dropped; their
+    /// tabs were normal tabs already.
+    private func dissolveSinglePaneGroup() {
+        guard let group = activeGroupID, cells.count == 1 else { return }
+        paneGroups[group] = nil
+        activeGroupID = nil
+        baseState = nil
     }
 
     func cellIndex(for id: UUID) -> Int? { cells.firstIndex { $0 == id } }
@@ -483,7 +510,8 @@ final class WindowSession {
         var restored = false
         for var state in states {
             guard state.customLayout?.isValid ?? state.gridSize.isValid,
-                  state.cells.count == state.customLayout?.paneCount ?? state.gridSize.cellCount
+                  state.cells.count == state.customLayout?.paneCount ?? state.gridSize.cellCount,
+                  state.cells.count > 1
             else { continue }
             let grouped = groupedIDs
             state.cells = state.cells.map { $0.flatMap { known.contains($0) && !grouped.contains($0) ? $0 : nil } }
@@ -534,12 +562,15 @@ final class WindowSession {
     private var livePaneState: PaneState {
         PaneState(
             gridSize: gridSize, customLayout: customLayout, cells: cells, activeCell: activeCell,
-            pinnedCells: pinnedCells, lastUnpinnedCell: lastUnpinnedCell, assignments: assignments)
+            pinnedCells: pinnedCells, lastUnpinnedCell: lastUnpinnedCell, assignments: assignments,
+            gridWeights: customLayout == nil ? gridWeights : nil)
     }
 
     private func applyPaneState(_ state: PaneState) {
         gridSize = state.gridSize
         customLayout = state.customLayout
+        let weights = state.gridWeights
+        gridWeights = state.customLayout == nil && weights?.fits(state.gridSize) == true ? weights : nil
         cells = state.cells
         activeCell = cells.indices.contains(state.activeCell) ? state.activeCell : 0
         pinnedCells = state.pinnedCells
@@ -1333,8 +1364,9 @@ final class WindowSession {
     }
 
     private func minimums(for assignments: [UUID: Int]) -> [Int: CGSize] {
-        windows.reduce(into: [Int: CGSize]()) { result, window in
-            guard let size = minimumSizes[window.id] else { return }
+        let parked = parkedIDs
+        return windows.reduce(into: [Int: CGSize]()) { result, window in
+            guard !parked.contains(window.id), let size = minimumSizes[window.id] else { return }
             let cell = assignments[window.id] ?? 0
             let previous = result[cell] ?? .zero
             result[cell] = CGSize(width: max(previous.width, size.width), height: max(previous.height, size.height))
@@ -1351,6 +1383,31 @@ final class WindowSession {
             return name
         }
         return names.isEmpty ? nil : ListFormatter.localizedString(byJoining: names)
+    }
+
+    /// Windows of the pane states not shown: the normal tabs while a combined tab is shown, and the other combined tabs'
+    /// windows. They keep the frames of their own panes instead of waiting behind the shown ones, so switching between
+    /// a combined tab and other tabs doesn't resize them every time.
+    private var parkedIDs: Set<UUID> {
+        guard !paneGroups.isEmpty else { return [] }
+        guard activeGroupID != nil else { return groupedIDs }
+        return Set(windows.map(\.id)).subtracting(cells.compactMap { $0 })
+    }
+
+    /// Records where newly parked windows wait and forgets the windows shown again.
+    private func updateParkedFrames(_ parked: Set<UUID>) {
+        parkedFrames = parkedFrames.filter { parked.contains($0.key) }
+        guard let lastPaneArea else { return }
+        for id in parked where parkedFrames[id] == nil {
+            guard let frame = requestedFrames[id] ?? alignedFrames[id] else { continue }
+            parkedFrames[id] = (frame, lastPaneArea)
+        }
+    }
+
+    /// A window's frame in `area`: its pane's, or for a parked window its own frame carried along with the workspace.
+    private func target(for id: UUID, in targets: [Int: CGRect], area: CGRect) -> CGRect? {
+        if let parked = parkedFrames[id] { return WindowGeometry.remap(parked.frame, from: parked.area, to: area) }
+        return targets[assignments[id] ?? 0]
     }
 
     private func synchronize(
@@ -1388,13 +1445,17 @@ final class WindowSession {
                 continue
             }
             let targets = currentTargets()
-            guard windows.allSatisfy({ targets[assignments[$0.id] ?? 0] != nil }) else {
+            let area = targets.values.reduce(CGRect.null) { $0.union($1) }
+            let parked = parkedIDs
+            updateParkedFrames(parked)
+            if !area.isNull { lastPaneArea = area }
+            guard windows.allSatisfy({ target(for: $0.id, in: targets, area: area) != nil }) else {
                 clearPresentation()
                 onMessage?(.attention(L("分割表示の領域を取得できませんでした。")))
                 return
             }
             let changed = windows.contains {
-                $0.id != excluding && requestedFrames[$0.id] != targets[assignments[$0.id] ?? 0]
+                $0.id != excluding && requestedFrames[$0.id] != target(for: $0.id, in: targets, area: area)
             }
             guard bringToFront || changed || !retryingWindows.isEmpty || rejectedWindows != nil else { return }
             var errors: [Error] = []
@@ -1410,9 +1471,14 @@ final class WindowSession {
                     alignedFrames.removeValue(forKey: window.id)
                     continue
                 }
-                guard let requested = targets[assignments[window.id] ?? 0] else { continue }
+                guard let requested = target(for: window.id, in: targets, area: area) else { continue }
                 do {
                     try align(window, to: requested)
+                    // A parked window isn't shown; fitting it into its pane is checked once it is.
+                    if parked.contains(window.id) {
+                        alignedFrames[window.id] = try access.frame(window.candidate.element)
+                        continue
+                    }
                     var actual = try access.frame(window.candidate.element)
                     // Apps animate resizes (e.g. un-maximizing); wait for them to settle before treating the size as a minimum.
                     // Expect a known minimum size so constrained windows don't stall every step of a workspace drag.
@@ -1513,6 +1579,7 @@ final class WindowSession {
 
     private func collapseAfterConstraintFailure() {
         configureGrid(.single)
+        dissolveSinglePaneGroup()
         requestedFrames.removeAll()
         clearPresentation()
         onChange?()
@@ -1584,7 +1651,7 @@ final class WindowSession {
 
     private func confirmConstraintRecovery(for id: UUID, wasFitted: Bool) {
         constraintRecoveryTimers.removeValue(forKey: id)
-        guard constraintWarningIDs.contains(id),
+        guard constraintWarningIDs.contains(id), !parkedIDs.contains(id),
               let window = windows.first(where: { $0.id == id }),
               let target = currentTargets()[assignments[id] ?? 0]
         else { return }

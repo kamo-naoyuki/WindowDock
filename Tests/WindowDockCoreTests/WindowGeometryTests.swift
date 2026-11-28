@@ -3,6 +3,22 @@ import XCTest
 @testable import WindowDockCore
 
 final class WindowGeometryTests: XCTestCase {
+    func testRemapMovesWithoutResizingAndScalesIntoResizedArea() {
+        let area = CGRect(x: 100, y: 50, width: 800, height: 600)
+        let pane = CGRect(x: 504, y: 50, width: 396, height: 600)
+        XCTAssertEqual(
+            WindowGeometry.remap(pane, from: area, to: area.offsetBy(dx: 30, dy: -20)),
+            pane.offsetBy(dx: 30, dy: -20)
+        )
+        let shrunk = CGRect(x: 100, y: 50, width: 400, height: 300)
+        XCTAssertEqual(
+            WindowGeometry.remap(pane, from: area, to: shrunk),
+            CGRect(x: 302, y: 50, width: 198, height: 300)
+        )
+        XCTAssertEqual(WindowGeometry.remap(area, from: area, to: shrunk), shrunk)
+        XCTAssertEqual(WindowGeometry.remap(pane, from: .zero, to: area), pane.offsetBy(dx: 100, dy: 50))
+    }
+
     func testTabsShareAvailableWidthAndOnlyWrapOnOverflow() {
         func rows(_ n: Int, available: CGFloat = 288, wrap: Bool = true)
             -> (contentWidth: CGFloat, secondRow: Int?, viewport: CGFloat) {
