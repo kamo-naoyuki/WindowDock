@@ -624,7 +624,8 @@ final class WorkspaceTabTransfer {
     /// Called after a tab moved from the first workspace to the second.
     var onTransfer: (WorkspaceController, WorkspaceController) -> Void = { _, _ in }
     var outsideDropAction: () -> TabOutsideDropAction = { .release }
-    var createWorkspace: (NSPoint) -> WorkspaceController? = { _ in nil }
+    /// Creates a workspace at the drop point, or where a new workspace normally appears.
+    var createWorkspace: (NSPoint?) -> WorkspaceController? = { _ in nil }
     var discardWorkspace: (WorkspaceController) -> Void = { _ in }
     var onRelease: (WorkspaceController) -> Void = { _ in }
 
@@ -658,6 +659,47 @@ final class WorkspaceTabTransfer {
         controller.onTabDragEnd = { [weak self] token, board, point, cancelled in
             self?.end(token: token, pasteboard: board, at: point, cancelled: cancelled)
         }
+        controller.tabSendDestinations = { [weak self, weak controller] in
+            self?.controllers().filter { $0 !== controller } ?? []
+        }
+        controller.onSendTab = { [weak self, weak controller] id, destination in
+            guard let self, let controller else { return }
+            self.send(id, from: controller, to: destination)
+        }
+    }
+
+    /// Moves a tab chosen from its menu as dropping it would: onto `destination`, or a new workspace when nil.
+    @discardableResult
+    func send(_ id: UUID, from source: WorkspaceController, to destination: WorkspaceController?) -> Bool {
+        if let destination {
+            guard destination !== source, destination.acceptsWindowDrag else { return false }
+            return transfer(id, from: source, to: destination)
+        }
+        guard let created = createWorkspace(nil) else { return failToCreateWorkspace(for: source) }
+        if transfer(id, from: source, to: created) { return true }
+        discardWorkspace(created)
+        return false
+    }
+
+    private func transfer(
+        _ id: UUID, from source: WorkspaceController, to destination: WorkspaceController,
+        at index: Int? = nil, cell: Int? = nil
+    ) -> Bool {
+        guard source.session.transferWindow(id, to: destination.session, at: index, cell: cell) else { return false }
+        if drag != nil {
+            transferred = true
+            revealed = destination
+        }
+        onTransfer(source, destination)
+        reveal(destination)
+        destination.makeKeyAfterReveal()
+        return true
+    }
+
+    private func failToCreateWorkspace(for source: WorkspaceController) -> Bool {
+        WindowAccess.logger.error("Could not create a workspace for the moved tab")
+        source.showNotice(.attention(L("タブを移動できませんでした。移動先と対象ウィンドウを確認してください。")))
+        return false
     }
 
     private func begin(from source: WorkspaceController, id: UUID, token: String, button: NSButton) {
@@ -694,15 +736,7 @@ final class WorkspaceTabTransfer {
         guard let drag, accepts(destination, token: token, button: button) else { return false }
         // The source's floating tab must be gone before the transfer re-renders its tabs.
         hideTargets()
-        guard drag.source.session.transferWindow(drag.id, to: destination.session, at: index, cell: cell) else {
-            return false
-        }
-        transferred = true
-        revealed = destination
-        onTransfer(drag.source, destination)
-        reveal(destination)
-        destination.makeKeyAfterReveal()
-        return true
+        return transfer(drag.id, from: drag.source, to: destination, at: index, cell: cell)
     }
 
     private func end(token: String, pasteboard: NSPasteboard, at point: NSPoint, cancelled: Bool) {
@@ -721,18 +755,9 @@ final class WorkspaceTabTransfer {
                     }
                 case .newWorkspace:
                     if let destination = createWorkspace(point) {
-                        if drag.source.session.transferWindow(drag.id, to: destination.session) {
-                            transferred = true
-                            revealed = destination
-                            onTransfer(drag.source, destination)
-                            reveal(destination)
-                            destination.makeKeyAfterReveal()
-                        } else {
-                            discardWorkspace(destination)
-                        }
+                        if !transfer(drag.id, from: drag.source, to: destination) { discardWorkspace(destination) }
                     } else {
-                        WindowAccess.logger.error("Could not create a workspace for the dropped tab")
-                        drag.source.showNotice(.attention(L("タブを移動できませんでした。移動先と対象ウィンドウを確認してください。")))
+                        _ = failToCreateWorkspace(for: drag.source)
                     }
                 case .nothing:
                     break

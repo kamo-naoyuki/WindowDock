@@ -88,6 +88,42 @@ private let translations: [String: [String]] = [
 
     "アップデートを確認…": ["Check for Updates…", "检查更新…", "업데이트 확인…", "Buscar actualizaciones…"],
     "設定": ["Settings", "设置", "설정", "Ajustes"],
+    "キーボードショートカット…": [
+        "Keyboard Shortcuts…", "键盘快捷键…", "키보드 단축키…", "Atajos de teclado…",
+    ],
+    "キーボードショートカット": [
+        "Keyboard Shortcuts", "键盘快捷键", "키보드 단축키", "Atajos de teclado",
+    ],
+    "各操作のショートカットをオン／オフし、入力欄をクリックしてキーを変更できます。": [
+        "Turn shortcuts on or off, then click a field and press a key to change it.",
+        "可开启或关闭快捷键，点按输入框并按下按键即可更改。",
+        "단축키를 켜거나 끄고, 입력란을 클릭한 다음 키를 눌러 변경할 수 있습니다.",
+        "Activa o desactiva los atajos y haz clic en un campo para pulsar una tecla nueva.",
+    ],
+    "Control+Shiftを押して隠れたタブバーを表示": [
+        "Show the hidden tab bar while holding Control+Shift",
+        "按住 Control+Shift 显示隐藏的标签栏",
+        "Control+Shift를 누르고 있는 동안 숨겨진 탭 막대 표시",
+        "Mostrar la barra oculta al mantener Control+Shift",
+    ],
+    "デフォルトに戻す": ["Restore Defaults", "恢复默认设置", "기본값으로 복원", "Restaurar valores por omisión"],
+    "キーを押してください…": ["Press a key…", "请按下按键…", "키를 누르세요…", "Pulsa una tecla…"],
+    "このキーは「%@」に割り当て済みです。": [
+        "This key is already assigned to “%@”.", "此按键已分配给“%@”。",
+        "이 키는 이미 '%@'에 할당되어 있습니다.", "Esta tecla ya está asignada a «%@».",
+    ],
+    "このキーの組み合わせは使用できません。修飾キーを含む別のキーを選んでください。": [
+        "This key combination can’t be used. Choose another key with a modifier.",
+        "无法使用此快捷键组合。请选择其他带修饰键的按键。",
+        "이 키 조합은 사용할 수 없습니다. 수정 키가 포함된 다른 키를 선택하세요.",
+        "No se puede usar esta combinación. Elige otra tecla con un modificador.",
+    ],
+    "ショートカット設定を保存できませんでした: %@": [
+        "Could not save keyboard shortcuts: %@",
+        "无法保存键盘快捷键：%@",
+        "키보드 단축키를 저장하지 못했습니다: %@",
+        "No se pudieron guardar los atajos de teclado: %@",
+    ],
     "タブをワークスペースの外にドロップしたとき": [
         "When dropping a tab outside a workspace", "将标签页拖放到工作区外时",
         "탭을 작업 공간 밖에 놓을 때", "Al soltar una pestaña fuera de un espacio de trabajo",
@@ -202,6 +238,9 @@ private let translations: [String: [String]] = [
     "次のタブ": ["Next Tab", "下一个标签页", "다음 탭", "Pestaña siguiente"],
     "前のタブ": ["Previous Tab", "上一个标签页", "이전 탭", "Pestaña anterior"],
     "直前に使ったタブ": ["Previously Used Tab", "上次使用的标签页", "직전에 사용한 탭", "Pestaña usada anteriormente"],
+    "タブ%dを選択": ["Select Tab %d", "选择标签页 %d", "탭 %d 선택", "Seleccionar pestaña %d"],
+    "前のペイン": ["Previous Pane", "上一个窗格", "이전 패널", "Panel anterior"],
+    "次のペイン": ["Next Pane", "下一个窗格", "다음 패널", "Panel siguiente"],
     "ウィンドウを検索…": ["Find Window…", "搜索窗口…", "윈도우 검색…", "Buscar ventana…"],
     "ウィンドウを検索": ["Find Window", "搜索窗口", "윈도우 검색", "Buscar ventana"],
     "アプリ名、ウィンドウ名、ワークスペース名で検索": [
@@ -213,6 +252,7 @@ private let translations: [String: [String]] = [
         "Switch Tabs on Hover", "悬停时切换标签页", "탭에 마우스를 올려 전환", "Cambiar pestañas al pasar el cursor"
     ],
     "最小化": ["Minimize", "最小化", "최소화", "Minimizar"],
+    "拡大/縮小": ["Zoom", "缩放", "확대/축소", "Zoom"],
     "最大化 / 復元": ["Maximize / Restore", "最大化 / 还原", "최대화 / 복원", "Maximizar / Restaurar"],
     "列数を1 / 2に切替": ["Toggle Columns 1 / 2", "切换列数 1 / 2", "열 수 1 / 2 전환", "Alternar columnas 1 / 2"],
     "行数を1 / 2に切替": ["Toggle Rows 1 / 2", "切换行数 1 / 2", "행 수 1 / 2 전환", "Alternar filas 1 / 2"],
@@ -299,6 +339,9 @@ private let translations: [String: [String]] = [
     "復元": ["Restore", "恢复", "복원", "Restaurar"],
     "復元しない": ["Don't Restore", "不恢复", "복원 안 함", "No restaurar"],
     "新規ワークスペース": ["New Workspace", "新建工作区", "새 작업 공간", "Nuevo espacio de trabajo"],
+    "別のワークスペースへ移動": [
+        "Move to Another Workspace", "移动到其他工作区", "다른 작업 공간으로 이동", "Mover a otro espacio de trabajo",
+    ],
     "ワークスペース名を変更…": ["Rename Workspace…", "重命名工作区…", "작업 공간 이름 변경…", "Renombrar espacio de trabajo…"],
     "ワークスペース名を変更": ["Rename Workspace", "重命名工作区", "작업 공간 이름 변경", "Renombrar espacio de trabajo"],
     "ワークスペースを削除…": ["Delete Workspace…", "删除工作区…", "작업 공간 삭제…", "Eliminar espacio de trabajo…"],

@@ -176,6 +176,7 @@ enum WorkspaceBackgroundSmoke {
             } else if focused {
                 failures = checkTabMoveRouting() + WindowSessionSmoke.runTabTransferRevealChecks()
                     + WindowSessionSmoke.runOutsideTabDropChecks() + WindowSessionSmoke.runWorkspaceMergeChecks()
+                    + WindowSessionSmoke.runTabSendMenuChecks()
             } else if activationOnly {
                 failures =
                     WindowSessionSmoke.runFrontWindowOnlyActivationChecks()

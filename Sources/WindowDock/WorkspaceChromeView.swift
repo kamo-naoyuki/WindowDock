@@ -64,6 +64,97 @@ private final class WorkspaceAutoHideHandle: NSView {
     }
 }
 
+/// Holds the close, minimize and zoom buttons at the leading end of the top tab bar.
+private final class WorkspaceWindowButtonGroup: NSView {
+    private(set) var pointerInside = false {
+        didSet { subviews.forEach { $0.needsDisplay = true } }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func mouseEntered(with event: NSEvent) { pointerInside = true }
+    override func mouseExited(with event: NSEvent) { pointerInside = false }
+    /// The bar can hide under the pointer without reporting the exit.
+    func resetPointer() { pointerInside = false }
+}
+
+/// A close, minimize or zoom button for the revealed auto-hidden bar. AppKit's standard window buttons only take their
+/// colors in a key title bar: in the bar they stay gray, looking disabled, until a click activates WindowDock.
+private final class WorkspaceWindowButton: NSButton {
+    let buttonType: NSWindow.ButtonType
+
+    init(_ type: NSWindow.ButtonType, size: NSSize) {
+        buttonType = type
+        super.init(frame: NSRect(origin: .zero, size: size))
+        title = ""
+        isBordered = false
+        setButtonType(.momentaryChange)
+        switch type {
+        case .closeButton:
+            setAccessibilityLabel(L("閉じる"))
+            setAccessibilitySubrole(.closeButton)
+        case .miniaturizeButton:
+            setAccessibilityLabel(L("最小化"))
+            setAccessibilitySubrole(.minimizeButton)
+        default:
+            setAccessibilityLabel(L("拡大/縮小"))
+            setAccessibilitySubrole(.zoomButton)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var intrinsicContentSize: NSSize { frame.size }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let circle = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let fill: NSColor
+        switch buttonType {
+        case .closeButton: fill = NSColor(srgbRed: 1, green: 0.373, blue: 0.341, alpha: 1)
+        case .miniaturizeButton: fill = NSColor(srgbRed: 0.996, green: 0.737, blue: 0.18, alpha: 1)
+        default: fill = NSColor(srgbRed: 0.157, green: 0.784, blue: 0.251, alpha: 1)
+        }
+        let path = NSBezierPath(ovalIn: circle)
+        (isEnabled ? fill : NSColor.tertiaryLabelColor).setFill()
+        path.fill()
+        if isHighlighted {
+            NSColor.black.withAlphaComponent(0.2).setFill()
+            path.fill()
+        }
+        NSColor.black.withAlphaComponent(0.15).setStroke()
+        path.lineWidth = 0.5
+        path.stroke()
+        guard isEnabled, (superview as? WorkspaceWindowButtonGroup)?.pointerInside == true else { return }
+        let glyph = NSBezierPath()
+        let radius = circle.width * 0.24
+        let center = NSPoint(x: circle.midX, y: circle.midY)
+        switch buttonType {
+        case .closeButton:
+            glyph.move(to: NSPoint(x: center.x - radius, y: center.y - radius))
+            glyph.line(to: NSPoint(x: center.x + radius, y: center.y + radius))
+            glyph.move(to: NSPoint(x: center.x - radius, y: center.y + radius))
+            glyph.line(to: NSPoint(x: center.x + radius, y: center.y - radius))
+        case .miniaturizeButton:
+            glyph.move(to: NSPoint(x: center.x - radius * 1.3, y: center.y))
+            glyph.line(to: NSPoint(x: center.x + radius * 1.3, y: center.y))
+        default:
+            glyph.move(to: NSPoint(x: center.x - radius * 1.3, y: center.y))
+            glyph.line(to: NSPoint(x: center.x + radius * 1.3, y: center.y))
+            glyph.move(to: NSPoint(x: center.x, y: center.y - radius * 1.3))
+            glyph.line(to: NSPoint(x: center.x, y: center.y + radius * 1.3))
+        }
+        glyph.lineWidth = 1.2
+        glyph.lineCapStyle = .round
+        NSColor.black.withAlphaComponent(0.55).setStroke()
+        glyph.stroke()
+    }
+}
+
 private final class WorkspaceToolbarPanel: NSPanel {
     var onMouseDown: ((NSEvent) -> Void)?
 
@@ -297,6 +388,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     var paneForTab: ((Int) -> Int?)?
     /// Menu items for automatically collecting the app of the tab at an index.
     var autoGroupMenuItems: ((Int) -> [NSMenuItem])?
+    var sendTabMenuItem: ((Int) -> NSMenuItem?)?
     var onSetTabPinned: ((UUID, Bool) -> Void)?
     var onActivateCell: ((Int) -> Void)?
     var onTabScroll: ((Int) -> Void)?
@@ -330,7 +422,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     let workspaceMenuButton = makeButton(symbol: "ellipsis.circle", title: L("ワークスペースの操作"), width: 26)
     var workspaceMenu: (() -> NSMenu)?
     private var toolbar: NSStackView!
-    private let titlebarControls = NSView()
+    private let titlebarControls = WorkspaceWindowButtonGroup()
+    private static let titlebarControlsWidth: CGFloat = 64
+    private lazy var titlebarControlsWidth = titlebarControls.widthAnchor.constraint(
+        equalToConstant: Self.titlebarControlsWidth)
+    /// Stand-ins for the native window buttons, shown in the revealed bar while the top tab bar is auto-hidden.
+    private var autoHiddenWindowButtons: [NSButton] = []
     private let toolbarHost = NSView()
     private let dragSpace = WorkspaceToolbarDragSpace()
     private var dragSpaceWidths: [NSLayoutConstraint] = []
@@ -580,8 +677,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let thickness = Self.autoHideHandleThickness
         switch tabBarPosition {
         case .top:
-            return NSRect(x: bounds.minX + 64, y: bounds.maxY - thickness, width: max(0, bounds.width - 64),
-                          height: thickness)
+            return NSRect(x: bounds.minX, y: bounds.maxY - thickness, width: bounds.width, height: thickness)
         case .bottom:
             return NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: thickness)
         case .left:
@@ -612,6 +708,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         tabScroll.hasVerticalScroller = position.isVertical
         NSLayoutConstraint.activate(position.isVertical ? verticalTabConstraints : horizontalTabConstraints)
         if autoHideTabBar { configureToolbarOverlay() }
+        updateWindowButtons()
         autoHideHandle.isVertical = position.isVertical
         configureCompactControls()
         configurePlacement()
@@ -760,6 +857,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             toolbarHost.isHidden = true
             autoHideHandle.isHidden = false
             configurePlacement()
+            updateWindowButtons()
             layoutSubtreeIfNeeded()
             updateToolbarPanelFrame()
         } else {
@@ -772,17 +870,67 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             autoHideHandle.isHidden = true
             autoHideTabBar = false
             configurePlacement()
+            updateWindowButtons()
             layoutSubtreeIfNeeded()
         }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateWindowButtons()
+    }
+
+    /// While the top tab bar is auto-hidden the panes reach the top edge, so the native window buttons would sit over
+    /// a pane window and pass their clicks through to it; the revealed bar shows working copies instead.
+    private func updateWindowButtons() {
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        let replaces = autoHideTabBar && tabBarPosition == .top
+        autoHiddenWindowButtons.forEach { $0.removeFromSuperview() }
+        autoHiddenWindowButtons = []
+        guard let window else { return }
+        for type in types {
+            window.standardWindowButton(type)?.isHidden = replaces
+        }
+        guard replaces else {
+            titlebarControlsWidth.constant = Self.titlebarControlsWidth
+            return
+        }
+        let actions: [NSWindow.ButtonType: Selector] = [
+            .closeButton: #selector(NSWindow.performClose(_:)),
+            .miniaturizeButton: #selector(NSWindow.performMiniaturize(_:)),
+            .zoomButton: #selector(NSWindow.performZoom(_:)),
+        ]
+        var width = Self.titlebarControlsWidth
+        let styles: [NSWindow.ButtonType: NSWindow.StyleMask] = [
+            .closeButton: .closable, .miniaturizeButton: .miniaturizable, .zoomButton: .resizable,
+        ]
+        for (index, type) in types.enumerated() {
+            let native = window.standardWindowButton(type)?.frame
+            let button = WorkspaceWindowButton(type, size: native?.size ?? NSSize(width: 14, height: 14))
+            button.target = window
+            button.action = actions[type]
+            button.isEnabled = styles[type].map(window.styleMask.contains) ?? false
+            button.translatesAutoresizingMaskIntoConstraints = false
+            titlebarControls.addSubview(button)
+            let leading = native?.minX ?? CGFloat(7 + 20 * index)
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: titlebarControls.leadingAnchor, constant: leading),
+                button.centerYAnchor.constraint(equalTo: titlebarControls.centerYAnchor),
+                button.widthAnchor.constraint(equalToConstant: button.frame.width),
+                button.heightAnchor.constraint(equalToConstant: button.frame.height),
+            ])
+            width = max(width, leading + button.frame.width + 4)
+            autoHiddenWindowButtons.append(button)
+        }
+        // Newer macOS spaces the buttons wider than the embedded bar's slot.
+        titlebarControlsWidth.constant = width
     }
 
     private func configureToolbarOverlay() {
         guard let content = toolbarPanelContent else { return }
         NSLayoutConstraint.deactivate(toolbarOverlayConstraints)
         toolbarOverlayConstraints = [
-            toolbar.leadingAnchor.constraint(
-                equalTo: content.leadingAnchor,
-                constant: tabBarPosition == .top ? -64 : 0),
+            toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             toolbar.topAnchor.constraint(equalTo: content.topAnchor),
             toolbar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
@@ -800,6 +948,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             endCloseSizing()
             pointerInToolbar = false
             setCompactControlsRevealed(false)
+            titlebarControls.resetPointer()
             toolbarPanel?.orderOut(nil)
         }
     }
@@ -835,12 +984,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
 
     func updateToolbarPanelFrame() {
         guard autoHideTabBar, let toolbarPanel, window != nil else { return }
-        var frame = toolbarHostScreenFrame
-        if tabBarPosition == .top {
-            frame.origin.x += 64
-            frame.size.width = max(0, frame.width - 64)
-        }
-        toolbarPanel.setFrame(frame, display: false)
+        toolbarPanel.setFrame(toolbarHostScreenFrame, display: false)
     }
 
     private func updateTabWidths() {
@@ -965,7 +1109,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     private func build() {
         registerForDraggedTypes([workspaceTabDragType])
         // Space for the native traffic-light buttons.
-        titlebarControls.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        titlebarControlsWidth.isActive = true
         tabs.orientation = .horizontal
         tabScroll.documentView = tabs
         tabScroll.hasHorizontalScroller = true
@@ -1421,7 +1565,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         layoutSubtreeIfNeeded()
         let frame = toolbarWindow.convertToScreen(toolbar.convert(toolbar.bounds, to: nil))
         var visible = toolbarHostScreenFrame
-        if tabBarPosition == .top {
+        // The embedded top bar leaves its leading end to the native window buttons.
+        if tabBarPosition == .top, !autoHideTabBar {
             visible.origin.x += 64
             visible.size.width = max(0, visible.width - 64)
         }
@@ -1965,6 +2110,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         } else {
             addPaneItems(to: menu, for: button)
         }
+        if let send = sendTabMenuItem?(button.tag) { menu.addItem(send) }
         if tabSizing.indices.contains(button.tag),
            tabItems[tabSizing[button.tag].id]?.canPinTab == true {
             menu.addItem(.separator())

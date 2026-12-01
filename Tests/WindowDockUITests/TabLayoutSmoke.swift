@@ -1565,19 +1565,21 @@ enum TabLayoutSmoke {
         chrome.setAutoHiddenToolbarVisible(true)
         settle()
         if chrome.autoHiddenToolbarPanel?.isVisible != true
-            || chrome.autoHiddenToolbarPanel?.frame.width != host.frame.width - 64
-            || chrome.autoHiddenToolbarPanel?.frame.minX != host.frame.minX + 64
+            || chrome.autoHiddenToolbarPanel?.frame.width != host.frame.width
+            || chrome.autoHiddenToolbarPanel?.frame.minX != host.frame.minX
             || chrome.autoHiddenToolbarPanel?.frame.maxY != host.frame.maxY
             || chrome.autoHiddenToolbarPanel?.frame.height != 34
         {
             failures.append(
                 "auto-hidden toolbar panel did not cover the workspace's top edge: \(String(describing: chrome.autoHiddenToolbarPanel?.frame)) host=\(host.frame)")
         }
-        // Like the embedded tab bar, dragging empty space in the auto-hidden bar moves the workspace.
+        // Like the embedded tab bar, dragging empty space in the auto-hidden bar moves the workspace; the bar now
+        // reaches the workspace's left edge, which resizes it instead.
         if let panel = chrome.autoHiddenToolbarPanel, let content = panel.contentView,
            let screen = NSScreen.screens.first
         {
-            let emptyPoint = stride(from: content.bounds.minX + 2, to: content.bounds.maxX, by: 4)
+            let emptyPoint = stride(
+                from: content.bounds.minX + WorkspaceResize.edgeThickness + 2, to: content.bounds.maxX, by: 4)
                 .map { NSPoint(x: $0, y: content.bounds.midY) }
                 .first { point in
                     guard let hit = content.hitTest(point), hit !== content,

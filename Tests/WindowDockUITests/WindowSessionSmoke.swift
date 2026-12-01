@@ -2879,6 +2879,101 @@ enum WindowSessionSmoke {
         return failures
     }
 
+    /// The tab menu sends a window tab to another workspace or a new one, as dropping it there would.
+    static func runTabSendMenuChecks() -> [String] {
+        let model = Model(windowCount: 3)
+        let source = WorkspaceController(name: "Send source", access: access(for: model))
+        let destination = WorkspaceController(name: "Send destination", access: access(for: model))
+        let hidden = WorkspaceController(name: "Send hidden", access: access(for: model))
+        var created: [WorkspaceController] = []
+        defer {
+            for controller in [source, destination, hidden] + created {
+                controller.hideTabTransferTargets()
+                controller.quitting = true
+                controller.window.orderOut(nil)
+            }
+        }
+        let transfer = WorkspaceTabTransfer { [source, destination, hidden] + created }
+        var transfers: [(WorkspaceController, WorkspaceController)] = []
+        transfer.onTransfer = { transfers.append(($0, $1)) }
+        transfer.createWorkspace = { _ in
+            let controller = WorkspaceController(name: "Send created", access: access(for: model))
+            created.append(controller)
+            transfer.attach(controller)
+            controller.window.orderFrontRegardless()
+            return controller
+        }
+        [source, destination, hidden].forEach(transfer.attach)
+        source.session.add(WindowCandidate(element: model.windows[0].element, application: .current, title: "Sent"))
+        source.session.add(WindowCandidate(element: model.windows[1].element, application: .current, title: "Stays"))
+        destination.session.add(
+            WindowCandidate(element: model.windows[2].element, application: .current, title: "Destination"))
+        destination.window.orderFrontRegardless()
+        source.window.orderFrontRegardless()
+
+        func sendMenu(_ tab: Int) -> NSMenu? {
+            guard let chrome = source.window.contentView as? WorkspaceChromeView,
+                  let event = NSEvent.mouseEvent(
+                      with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                      windowNumber: source.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                      pressure: 1)
+            else { return nil }
+            chrome.layoutSubtreeIfNeeded()
+            let menu = chrome.tabs.arrangedSubviews.compactMap {
+                ($0 as? WorkspaceTabGroup)?.arrangedSubviews.first as? NSButton
+            }.first { $0.tag == tab }?.menu(for: event)?.item(withTitle: L("別のワークスペースへ移動"))?.submenu
+            menu?.update()
+            return menu
+        }
+        func perform(_ item: NSMenuItem?) {
+            guard let item, item.isEnabled, let action = item.action else { return }
+            NSApp.sendAction(action, to: item.target, from: item)
+        }
+        func inFront(_ front: WorkspaceController, of back: WorkspaceController) -> Bool {
+            let order = NSApp.orderedWindows
+            guard let first = order.firstIndex(where: { $0 === front.window }),
+                  let second = order.firstIndex(where: { $0 === back.window })
+            else { return false }
+            return first < second
+        }
+
+        var failures: [String] = []
+        guard let menu = sendMenu(0) else { return ["the tab menu did not offer moving the tab to another workspace"] }
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        if titles != ["Send destination", "Send hidden", L("新規ワークスペース")] {
+            failures.append("the move menu did not list the other workspaces and a new one: \(titles)")
+        }
+        if menu.item(withTitle: "Send hidden")?.isEnabled != false {
+            failures.append("the move menu offered a workspace that cannot take a tab now")
+        }
+        let sentID = source.session.tabIDs[0]
+        perform(menu.item(withTitle: "Send destination"))
+        if source.session.tabIDs.contains(sentID) || destination.session.tabIDs.last != sentID
+            || destination.session.selectedID != sentID || transfers.count != 1 || transfers.first?.0 !== source
+            || transfers.first?.1 !== destination
+        {
+            failures.append("moving a tab from its menu did not transfer and select it in the destination")
+        }
+        if !inFront(destination, of: source) {
+            failures.append("moving a tab from its menu did not bring the destination forward")
+        }
+
+        source.window.orderFrontRegardless()
+        let staysID = source.session.tabIDs.first
+        perform(sendMenu(0)?.item(withTitle: L("新規ワークスペース")))
+        if created.count != 1 || created.first?.session.tabIDs != staysID.map({ [$0] }) || !source.session.tabIDs
+            .isEmpty || transfers.count != 2
+        {
+            failures.append("moving a tab to a new workspace from its menu did not create one holding the tab")
+        }
+
+        source.session.newTab()
+        if sendMenu(0) != nil {
+            failures.append("a start page offered to move to another workspace")
+        }
+        return failures
+    }
+
     static func runTabTransferRevealChecks() -> [String] {
         let model = Model(windowCount: 3)
         let source = WorkspaceController(name: "Reveal source", access: access(for: model))
@@ -5600,6 +5695,7 @@ enum WindowSessionSmoke {
         failures += runReresolveChecks()
         failures += runTabTransferRevealChecks()
         failures += runOutsideTabDropChecks()
+        failures += runTabSendMenuChecks()
         failures += runConstraintNoticeChecks()
         failures += runTransferChecks()
         failures += runWorkspaceMergeChecks()
@@ -5871,8 +5967,134 @@ enum WindowSessionSmoke {
         return failures
     }
 
-    private static func checkInput() -> [String] {
+    private static func checkShortcutTabBarReveal() -> [String] {
+        let controller = WorkspaceController(name: "Shortcut tab bar")
+        defer { controller.finishClosing() }
+        controller.window.orderFrontRegardless()
+        controller.setAutoHideTabs(true)
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView,
+              let panel = chrome.autoHiddenToolbarPanel, !panel.isVisible
+        else { return ["shortcut fixture did not start with a hidden tab bar"] }
+        let outside = NSPoint(x: controller.window.frame.maxX + 80, y: controller.window.frame.midY)
+        let start = ProcessInfo.processInfo.systemUptime
+        func modifiers(_ flags: NSEvent.ModifierFlags, frontPID: pid_t = 2) {
+            controller.setNumberedTabHintsVisible(WorkspaceShortcutContext.usesNumberedTabShortcuts(
+                for: flags, ownPID: 1, frontPID: frontPID, visiblePIDs: [2], enabled: true))
+        }
+        modifiers(.control)
+        if panel.isVisible { return ["Control alone revealed the auto-hidden tab bar"] }
+        modifiers([.control, .shift], frontPID: 3)
+        if panel.isVisible { return ["Control Shift in an unrelated app revealed the auto-hidden tab bar"] }
+        modifiers([.control, .shift])
+        guard panel.isVisible else { return ["pressing Control Shift did not reveal the auto-hidden tab bar"] }
+        controller.updateAutoHiddenTabBar(at: outside, now: start + 5)
+        guard panel.isVisible else { return ["the auto-hidden tab bar disappeared while Control Shift was held"] }
+        modifiers(.shift)
+        controller.updateAutoHiddenTabBar(at: NSPoint(x: panel.frame.midX, y: panel.frame.midY), now: start + 6)
+        guard panel.isVisible else { return ["releasing Control hid the tab bar under the pointer"] }
+        controller.updateAutoHiddenTabBar(at: outside, now: start + 7)
+        return panel.isVisible ? ["the tab bar stayed visible after releasing Control"] : []
+    }
+
+    /// The auto-hidden top tab bar leaves the native close, minimize and zoom buttons over the panes, where clicks go
+    /// to the pane window; the revealed bar must offer them instead.
+    private static func checkAutoHiddenWindowButtons() -> [String] {
+        let controller = WorkspaceController(name: "Auto-hidden window buttons")
+        defer { controller.finishClosing() }
+        let window = controller.window
+        window.setFrame(NSRect(x: 160, y: 160, width: 900, height: 600), display: true)
+        window.orderFrontRegardless()
+        controller.setAutoHideTabs(true)
+        guard let chrome = window.contentView as? WorkspaceChromeView,
+              let panel = chrome.autoHiddenToolbarPanel
+        else { return ["window-button fixture has no auto-hidden tab bar"] }
         var failures: [String] = []
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        if types.contains(where: { window.standardWindowButton($0)?.isHidden == false }) {
+            failures.append("native window buttons stayed over the panes while the top tab bar was auto-hidden")
+        }
+        let corner = NSPoint(x: window.frame.minX + 20, y: window.frame.maxY - 3)
+        let start = ProcessInfo.processInfo.systemUptime
+        controller.updateAutoHiddenTabBar(at: corner, now: start)
+        controller.updateAutoHiddenTabBar(at: corner, now: start + 0.1)
+        guard panel.isVisible else { return failures + ["hovering the top-left corner did not reveal the tab bar"] }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        func buttons(in view: NSView) -> [NSButton] {
+            view.subviews.flatMap { subview -> [NSButton] in
+                if let button = subview as? NSButton { return [button] }
+                return buttons(in: subview)
+            }
+        }
+        let all = panel.contentView.map(buttons) ?? []
+        func button(_ action: Selector) -> NSButton? {
+            all.first { $0.action == action && $0.target === window && !$0.isHiddenOrHasHiddenAncestor }
+        }
+        let close = button(#selector(NSWindow.performClose(_:)))
+        let minimize = button(#selector(NSWindow.performMiniaturize(_:)))
+        guard let zoom = button(#selector(NSWindow.performZoom(_:))), close != nil, minimize != nil
+        else { return failures + ["the revealed tab bar did not offer close, minimize and zoom buttons"] }
+        for case let shown? in [close, minimize, zoom] {
+            let frame = panel.convertToScreen(shown.convert(shown.bounds, to: nil))
+            if !panel.frame.contains(frame) || frame.width < 10 {
+                failures.append("a window button in the revealed tab bar was clipped: \(frame) in \(panel.frame)")
+            }
+        }
+        let zoomEnd = zoom.convert(zoom.bounds, to: nil).maxX
+        if zoomEnd > chrome.workspaceButton.convert(chrome.workspaceButton.bounds, to: nil).minX {
+            failures.append("the revealed tab bar's zoom button overlapped the workspace name")
+        }
+        // Revealing the bar is a deliberate gesture; gray buttons look disabled until a click activates WindowDock.
+        if let content = panel.contentView, let close,
+           let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds)
+        {
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            // Off the glyph the button draws while the pointer is over it.
+            let center = content.convert(
+                NSPoint(x: close.bounds.midX, y: close.bounds.midY + close.bounds.height * 0.3),
+                from: close)
+            let scale = CGFloat(bitmap.pixelsWide) / content.bounds.width
+            let y = content.isFlipped ? center.y : content.bounds.height - center.y
+            let pixel = bitmap.colorAt(x: Int(center.x * scale), y: Int(y * scale))?.usingColorSpace(.deviceRGB)
+            if (pixel?.redComponent ?? 0) - (pixel?.greenComponent ?? 1) < 0.3 {
+                failures.append("the revealed tab bar's close button was gray while WindowDock was inactive: "
+                    + "\(String(describing: pixel)), active=\(NSApp.isActive)")
+            }
+        }
+        let before = window.frame
+        // A real click goes through the panel, which first asks to activate WindowDock.
+        let zoomCenter = zoom.convert(NSPoint(x: zoom.bounds.midX, y: zoom.bounds.midY), to: nil)
+        if let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: zoomCenter, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+            eventNumber: 41, clickCount: 1, pressure: 0),
+            let down = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: zoomCenter, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                eventNumber: 40, clickCount: 1, pressure: 1)
+        {
+            // Deliver both like real clicks: through the application's event loop, not a nested tracking loop.
+            NSApp.postEvent(down, atStart: false)
+            NSApp.postEvent(up, atStart: false)
+            let deadline = Date().addingTimeInterval(0.5)
+            while Date() < deadline {
+                if let event = NSApp.nextEvent(matching: .any, until: deadline, inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(event)
+                }
+            }
+        }
+        if window.frame == before { failures.append("the tab bar's zoom button did not zoom the workspace") }
+        window.setFrame(before, display: true)
+        controller.setAutoHideTabs(false)
+        if types.contains(where: { window.standardWindowButton($0)?.isHidden != false }) {
+            failures.append("native window buttons did not return when the tab bar stopped hiding")
+        }
+        return failures
+    }
+
+    private static func checkInput() -> [String] {
+        var failures = checkShortcutTabBarReveal()
+        failures += checkAutoHiddenWindowButtons()
+        failures += checkKeyboardShortcutSettingsWindow()
         func key(
             _ flags: NSEvent.ModifierFlags = .control, code: UInt16 = 48, characters: String = "\t") -> NSEvent {
             NSEvent.keyEvent(
@@ -5881,6 +6103,7 @@ enum WindowSessionSmoke {
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
         }
         var context = WorkspaceShortcutContext()
+        let shortcuts = KeyboardShortcutConfiguration.defaults
         let (numbered, _) = fixture(registering: [0, 1, 2])
         let numberedTargets = numbered.numberedTabTargets
         if let currentTab = numbered.selectedID,
@@ -5901,92 +6124,147 @@ enum WindowSessionSmoke {
         if !singleTab.numberedTabTargets.isEmpty {
             failures.append("a workspace with only the current tab exposed a numbered shortcut target")
         }
-        if context.direction(for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2], enabled: false) != nil {
+        var disabledShortcuts = shortcuts
+        disabledShortcuts.setEnabled(false, for: .nextTab)
+        if context.direction(
+            for: key(),
+            ownPID: 1,
+            frontPID: 2,
+            visiblePIDs: [2],
+            next: disabledShortcuts.binding(for: .nextTab),
+            previous: disabledShortcuts.binding(for: .previousTab)) != nil
+        {
             failures.append("disabled Control Tab switching still intercepted the shortcut")
         }
-        if context.direction(for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2]) != 1 {
+        if context.direction(
+            for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != 1 {
             failures.append("Control Tab was not accepted from a visible external window")
         }
         for _ in 0 ..< 30 {
-            if context.direction(for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3]) != 1 {
+            if context.direction(
+                for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3],
+                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != 1 {
                 failures.append("continuous Control Tab stopped after AXRaise left keyboard focus in the previous app")
                 break
             }
         }
-        if context.direction(for: key([.control, .shift, .capsLock]), ownPID: 1, frontPID: 2, visiblePIDs: [3]) != -1 {
+        if context.direction(
+            for: key([.control, .shift, .capsLock]), ownPID: 1, frontPID: 2, visiblePIDs: [3],
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != -1 {
             failures.append("reverse switching or Caps Lock support regressed")
         }
         context.reset()
-        if context.direction(for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3]) != nil {
+        if context.direction(
+            for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3],
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil {
             failures.append("a mouse click did not end the retained shortcut focus context")
         }
-        _ = context.direction(for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2])
+        _ = context.direction(
+            for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab))
         context.applicationDidActivate(9)
-        if context.direction(for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3]) != nil
-            || context.direction(for: key([.control, .command]), ownPID: 1, frontPID: 1, visiblePIDs: []) != nil
+        if context.direction(
+            for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3],
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil
+            || context.direction(
+                for: key([.control, .command]), ownPID: 1, frontPID: 1, visiblePIDs: [],
+                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil
         {
             failures.append("shortcut context survived an unrelated app activation or accepted a different shortcut")
         }
-        _ = context.direction(for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2])
-        _ = context.direction(for: key(.command, code: 50), ownPID: 1, frontPID: 2, visiblePIDs: [3])
-        if context.direction(for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3]) != nil {
+        _ = context.direction(
+            for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab))
+        _ = context.direction(
+            for: key(.command, code: 50), ownPID: 1, frontPID: 2, visiblePIDs: [3],
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab))
+        if context.direction(
+            for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3],
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil {
             failures.append("switching windows within the same application retained a stale shortcut context")
         }
         context.reset()
         let workspaceKey = key([.control, .option])
-        if WorkspaceShortcutContext.workspaceDirection(for: workspaceKey, ownPID: 1, frontPID: 2, managedPIDs: [2]) != 1
+        if WorkspaceShortcutContext.workspaceDirection(
+            for: workspaceKey, ownPID: 1, frontPID: 2, managedPIDs: [2],
+            previous: shortcuts.binding(for: .previousWorkspace), next: shortcuts.binding(for: .nextWorkspace)) != 1
             || WorkspaceShortcutContext.workspaceDirection(
-                for: key([.control, .option, .shift, .capsLock]), ownPID: 1, frontPID: 1, managedPIDs: []) != -1
+                for: key([.control, .option, .shift, .capsLock]),
+                ownPID: 1,
+                frontPID: 1,
+                managedPIDs: [],
+                previous: shortcuts.binding(for: .previousWorkspace),
+                next: shortcuts.binding(for: .nextWorkspace)) != -1
         {
             failures.append("Control Option Tab did not switch workspaces from WindowDock or a workspace window")
         }
-        if WorkspaceShortcutContext.workspaceDirection(for: workspaceKey, ownPID: 1, frontPID: 9, managedPIDs: [2])
+        if WorkspaceShortcutContext.workspaceDirection(
+            for: workspaceKey, ownPID: 1, frontPID: 9, managedPIDs: [2],
+            previous: shortcuts.binding(for: .previousWorkspace), next: shortcuts.binding(for: .nextWorkspace))
             != nil
-            || WorkspaceShortcutContext.workspaceDirection(for: key(), ownPID: 1, frontPID: 2, managedPIDs: [2]) != nil
-            || context.direction(for: workspaceKey, ownPID: 1, frontPID: 2, visiblePIDs: [2]) != nil
+            || WorkspaceShortcutContext.workspaceDirection(
+                for: key(),
+                ownPID: 1,
+                frontPID: 2,
+                managedPIDs: [2],
+                previous: shortcuts.binding(for: .previousWorkspace),
+                next: shortcuts.binding(for: .nextWorkspace)) != nil
+            || context.direction(
+                for: workspaceKey, ownPID: 1, frontPID: 2, visiblePIDs: [2],
+                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil
         {
             failures.append("workspace and tab switching shortcuts overlapped or fired from an unrelated app")
         }
         if WorkspaceShortcutContext.numberedTab(
-            for: key([.control, .shift], code: 18, characters: "1"), ownPID: 1, frontPID: 2, visiblePIDs: [2]) != 1
+            for: key([.control, .shift], code: 18, characters: "1"), ownPID: 1, frontPID: 2,
+            visiblePIDs: [2], configuration: shortcuts) != 1
             || WorkspaceShortcutContext.numberedTab(
                 for: key([.control, .shift], code: 25, characters: "9"), ownPID: 1, frontPID: 2,
-                visiblePIDs: [2]) != 9
+                visiblePIDs: [2], configuration: shortcuts) != 9
             || WorkspaceShortcutContext.numberedTab(
                 for: key([.command, .shift], code: 18, characters: "1"), ownPID: 1, frontPID: 2,
-                visiblePIDs: [2]) != nil
+                visiblePIDs: [2], configuration: shortcuts) != nil
             || WorkspaceShortcutContext.numberedTab(
                 for: key([.control, .option], code: 18, characters: "1"), ownPID: 1, frontPID: 2,
-                visiblePIDs: [2]) != nil
+                visiblePIDs: [2], configuration: shortcuts) != nil
             || WorkspaceShortcutContext.numberedTab(
                 for: key([.control, .shift], code: 18, characters: "1"), ownPID: 1, frontPID: 9,
-                visiblePIDs: [2]) != nil
+                visiblePIDs: [2], configuration: shortcuts) != nil
         {
             failures.append("Control Shift number mapping accepted a conflicting modifier or unrelated app")
         }
         if WorkspaceShortcutContext.paneDirection(
             for: key([.command, .control, .option, .shift], code: 123), ownPID: 1, frontPID: 2,
-            visiblePIDs: [2]) != -1
+            visiblePIDs: [2], previous: shortcuts.binding(for: .previousPane),
+            next: shortcuts.binding(for: .nextPane)) != -1
             || WorkspaceShortcutContext.paneDirection(
                 for: key([.command, .control, .option, .shift], code: 124), ownPID: 1, frontPID: 1,
-                visiblePIDs: []) != 1
+                visiblePIDs: [], previous: shortcuts.binding(for: .previousPane),
+                next: shortcuts.binding(for: .nextPane)) != 1
             || WorkspaceShortcutContext.paneDirection(
                 for: key([.command, .control, .option], code: 123), ownPID: 1, frontPID: 2,
-                visiblePIDs: [2]) != nil
+                visiblePIDs: [2], previous: shortcuts.binding(for: .previousPane),
+                next: shortcuts.binding(for: .nextPane)) != nil
             || WorkspaceShortcutContext.paneDirection(
                 for: key([.command, .control, .option, .shift], code: 123), ownPID: 1, frontPID: 9,
-                visiblePIDs: [2]) != nil
+                visiblePIDs: [2], previous: shortcuts.binding(for: .previousPane),
+                next: shortcuts.binding(for: .nextPane)) != nil
         {
             failures.append("pane shortcuts did not require the exact chord from a workspace window")
         }
         if !WorkspaceShortcutContext.previouslyUsedTab(
-            for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2])
+            for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+            binding: shortcuts.binding(for: .previousUsedTab))
             || WorkspaceShortcutContext.previouslyUsedTab(
-                for: key([.control, .shift], code: 18, characters: "!"), ownPID: 1, frontPID: 2, visiblePIDs: [2])
+                for: key([.control, .shift], code: 18, characters: "!"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+                binding: shortcuts.binding(for: .previousUsedTab))
             || WorkspaceShortcutContext.previouslyUsedTab(
-                for: key([.command, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2])
+                for: key([.command, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+                binding: shortcuts.binding(for: .previousUsedTab))
             || WorkspaceShortcutContext.previouslyUsedTab(
-                for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 9, visiblePIDs: [2])
+                for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 9, visiblePIDs: [2],
+                binding: shortcuts.binding(for: .previousUsedTab))
         {
             failures.append("Control Shift 0 did not match only the previously-used-tab shortcut")
         }
@@ -6060,6 +6338,46 @@ enum WindowSessionSmoke {
             failures.append("transferring a pinned tab did not preserve its pin in the destination")
         }
         return failures
+    }
+
+    private static func checkKeyboardShortcutSettingsWindow() -> [String] {
+        let windowsBefore = Set(NSApp.windows.map(ObjectIdentifier.init))
+        var savedConfiguration: KeyboardShortcutConfiguration?
+        let settings = KeyboardShortcutSettingsWindow(configuration: .defaults) {
+            savedConfiguration = $0
+        }
+        settings.show()
+        guard let window = NSApp.windows.first(where: { !windowsBefore.contains(ObjectIdentifier($0)) }) else {
+            return ["keyboard shortcut settings did not open a window"]
+        }
+        defer { window.close() }
+        let recorders = descendants(of: window.contentView).compactMap { $0 as? ShortcutRecorderField }
+        guard window.isVisible, recorders.count == KeyboardShortcutAction.allCases.count else {
+            return ["keyboard shortcut settings did not show a recorder for every action"]
+        }
+        guard recorders.allSatisfy({ $0.frame.width >= 180 && $0.frame.height >= 24 }) else {
+            return ["keyboard shortcut recorder frames were invalid: \(recorders.map(\.frame))"]
+        }
+        guard let nextTab = recorders
+            .first(where: { $0.identifier?.rawValue == KeyboardShortcutAction.nextTab.rawValue }),
+            let click = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
+            let key = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "b",
+                charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11)
+        else { return ["keyboard shortcut recorder was missing or could not create test events"] }
+        nextTab.mouseDown(with: click)
+        guard ShortcutRecorderField.capture(key, firstResponder: window.firstResponder),
+              savedConfiguration?.binding(for: .nextTab)?.matches(keyCode: 11, modifiers: .option) == true
+        else { return ["recording a key did not update and save its shortcut"] }
+        return []
+    }
+
+    private static func descendants(of view: NSView?) -> [NSView] {
+        guard let view else { return [] }
+        return [view] + view.subviews.flatMap(descendants(of:))
     }
 
     static func runShortcutChecks() -> [String] { checkInput() }

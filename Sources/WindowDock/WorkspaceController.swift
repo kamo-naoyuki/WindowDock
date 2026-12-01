@@ -147,6 +147,9 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     var onTabDragEnd: ((String, NSPasteboard, NSPoint, Bool) -> Void)?
     var acceptsExternalTab: ((String, NSButton?) -> Bool)?
     var onExternalTabDrop: ((String, NSButton?, Int?, Int?) -> Bool)?
+    /// The workspaces a tab can be sent to from its menu, and the send itself (nil makes a new workspace).
+    var tabSendDestinations: (() -> [WorkspaceController])?
+    var onSendTab: ((UUID, WorkspaceController?) -> Void)?
     /// Whether another workspace already manages the candidate window.
     var isRegisteredElsewhere: ((WindowCandidate) -> Bool)?
     private let audio: AudioPlaybackMonitor
@@ -202,6 +205,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         session.isClaimedElsewhere = { [weak self] candidate in self?.isRegisteredElsewhere?(candidate) ?? false }
         session.onAddedWindow = { [weak self] candidate in self?.autoGrouping?.remember(candidate) }
         workspace.autoGroupMenuItems = { [weak self] tab in self?.autoGroupMenuItems(forTab: tab) ?? [] }
+        workspace.sendTabMenuItem = { [weak self] tab in self?.sendTabMenuItem(forTab: tab) }
         autoGroupPage.register = { [weak self] urls in
             guard let self, self.restorePrompt == nil else { return false }
             return self.autoGrouping?.register(applicationsAt: urls, in: self) ?? false
@@ -552,6 +556,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         guard showsNumberedTabHints != visible, !quitting else { return }
         showsNumberedTabHints = visible
         workspace.updateTabs(tabItems())
+        if visible, autoHideTabs { updateAutoHiddenTabBar(at: NSEvent.mouseLocation) }
     }
 
     private func tabTitle(_ id: UUID) -> String {
@@ -1458,6 +1463,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             return
         }
         if isToolbarMenuOpen { return }
+        if showsNumberedTabHints {
+            tabBarLastActive = now
+            workspace.setAutoHiddenToolbarVisible(true)
+            return
+        }
         if hoveringMenuBar || workspace.toolbarHoverFrame.contains(point) {
             if tabBarHoverStart == nil { tabBarHoverStart = now }
             tabBarLastActive = now
@@ -1808,6 +1818,46 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     func makeKeyAfterReveal() {
         window.makeKey()
         windowRaisePending = false
+    }
+
+    private struct TabSendRequest {
+        let id: UUID
+        weak var destination: WorkspaceController?
+        let createsWorkspace: Bool
+    }
+
+    /// "Move to Another Workspace" for a window tab: the other workspaces, then a new one.
+    private func sendTabMenuItem(forTab tab: Int) -> NSMenuItem? {
+        guard let destinations = tabSendDestinations?(), tabEntries.indices.contains(tab),
+              session.managedByID[tabEntries[tab]] != nil
+        else { return nil }
+        let id = tabEntries[tab]
+        let available = acceptsWindowDrag
+        let submenu = NSMenu()
+        func add(_ title: String, _ destination: WorkspaceController?, enabled: Bool) {
+            let item = submenu.addItem(
+                withTitle: title, action: enabled ? #selector(sendTabFromMenu(_:)) : nil, keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = TabSendRequest(
+                id: id, destination: destination, createsWorkspace: destination == nil
+            )
+        }
+        for destination in destinations {
+            add(destination.name, destination, enabled: available && destination.acceptsWindowDrag)
+        }
+        if !destinations.isEmpty { submenu.addItem(.separator()) }
+        add(L("新規ワークスペース"), nil, enabled: available)
+        let item = NSMenuItem(title: L("別のワークスペースへ移動"), action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func sendTabFromMenu(_ item: NSMenuItem) {
+        guard let request = item.representedObject as? TabSendRequest, session.tabIDs.contains(request.id),
+              request.createsWorkspace || request.destination != nil
+        else { return }
+        onSendTab?(request.id, request.destination)
     }
 
     // MARK: Shortcuts and drag and drop

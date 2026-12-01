@@ -39,6 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsMenu: NSMenu!
     private var tabSearchPanel: TabSearchPanel?
     private var shortcutContext = WorkspaceShortcutContext()
+    private var shortcutConfiguration = KeyboardShortcutConfiguration.defaults
+    private var shortcutSettingsWindow: KeyboardShortcutSettingsWindow?
     private let tabOutsideDropSettings = TabOutsideDropSettings()
     private var dragTimer: Timer?
     private var leftMousePress = LeftMousePress()
@@ -83,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
             Setting.closeOnRelease.rawValue: false,
-            Setting.controlTabSwitching.rawValue: true,
+            "controlTabSwitching": true,
             Setting.addWindowsByDragging.rawValue: true,
             Setting.autoHideNewWorkspaces.rawValue: false,
             Setting.revealTabBarFromMenuBar.rawValue: true,
@@ -94,17 +96,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Setting.returnFullScreenWindows.rawValue: false,
             Setting.deleteEmptyWorkspaces.rawValue: false,
         ])
+        loadShortcutConfiguration()
         buildMenu()
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [
             .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp,
         ]) { [weak self] event in
                 if event.type == .flagsChanged {
-                    self?.updateNumberedTabHints(for: event)
+                    self?.updateNumberedTabHints(for: event.modifierFlags)
                     return event
+                }
+                if event.type == .keyDown,
+                   ShortcutRecorderField.capture(event, firstResponder: NSApp.keyWindow?.firstResponder) {
+                    return nil
+                }
+                if event.type == .keyDown, self?.shortcutSettingsWindow?.handleStandardClose(event) == true {
+                    return nil
                 }
                 if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
                     self?.shortcutContext.reset()
-                    self?.hideNumberedTabHints()
                     self?.cancelWindowDrag()
                     if event.type == .leftMouseDown {
                         self?.beginLeftMousePress(reachedWindowDock: true)
@@ -124,6 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         refreshGlobalMonitor()
         startWindowDragMonitoring()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(workspaceKeyWindowChanged(_:)), name: NSWindow.didBecomeKeyNotification,
+            object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(frontApplicationChanged(_:)),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -229,7 +241,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private enum Setting: String {
         case closeOnRelease = "closeWindowsOnTabRelease"
-        case controlTabSwitching = "controlTabSwitching"
         case addWindowsByDragging = "addWindowsByDragging"
         case autoHideNewWorkspaces = "autoHideNewWorkspaces"
         case revealTabBarFromMenuBar
@@ -244,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch self {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
                  .wrapCrowdedTabs, .showTabIconsOnly, .compactTabBar, .switchTabsOnHover: false
-            case .controlTabSwitching, .addWindowsByDragging, .revealTabBarFromMenuBar: true
+            case .addWindowsByDragging, .revealTabBarFromMenuBar: true
             }
         }
     }
@@ -269,6 +280,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.object(forKey: setting.rawValue) as? Bool ?? setting.defaultValue
     }
 
+    private func loadShortcutConfiguration() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "keyboardShortcutConfiguration") {
+            do {
+                shortcutConfiguration = try JSONDecoder().decode(KeyboardShortcutConfiguration.self, from: data)
+                return
+            } catch {
+                WindowAccess.logger
+                    .error("Could not read keyboard shortcuts: \(error.localizedDescription, privacy: .public)")
+                shortcutConfiguration = .defaults
+                saveShortcutConfiguration()
+                return
+            }
+        }
+        shortcutConfiguration = .defaults
+        if defaults.object(forKey: "controlTabSwitching") as? Bool == false {
+            shortcutConfiguration.setEnabled(false, for: .nextTab)
+            shortcutConfiguration.setEnabled(false, for: .previousTab)
+        }
+        saveShortcutConfiguration()
+    }
+
+    private func saveShortcutConfiguration() {
+        do {
+            let data = try JSONEncoder().encode(shortcutConfiguration)
+            UserDefaults.standard.set(data, forKey: "keyboardShortcutConfiguration")
+        } catch {
+            WindowAccess.logger
+                .error("Could not save keyboard shortcuts: \(error.localizedDescription, privacy: .public)")
+            activeController?.showNotice(.attention(L("ショートカット設定を保存できませんでした: %@", error.localizedDescription)))
+        }
+    }
+
+    private func setShortcutConfiguration(_ configuration: KeyboardShortcutConfiguration) {
+        shortcutConfiguration = configuration
+        shortcutContext.reset()
+        saveShortcutConfiguration()
+        if workspaceMenu != nil { updateWorkspaceMenu(workspaceMenu) }
+        if tabMenu != nil { updateTabMenu(tabMenu) }
+    }
+
     @objc private func toggleSetting(_ sender: NSMenuItem) {
         guard let rawValue = sender.representedObject as? String, let setting = Setting(rawValue: rawValue) else {
             return
@@ -279,8 +331,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch setting {
         case .closeOnRelease:
             for controller in controllers { controller.session.closesWindowsOnRelease = enabled }
-        case .controlTabSwitching:
-            shortcutContext.reset()
         case .addWindowsByDragging:
             windowDrop.isEnabled = enabled
         case .returnFullScreenWindows:
@@ -357,11 +407,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateWorkspaceMenu(_ menu: NSMenu) {
         menu.removeAllItems()
-        menu.addItem(withTitle: L("新規ワークスペース"), action: #selector(newWorkspace), keyEquivalent: "n")
+        let newWorkspaceItem = menu.addItem(
+            withTitle: L("新規ワークスペース"), action: #selector(newWorkspace), keyEquivalent: "")
+        setKeyEquivalent(for: newWorkspaceItem, action: .newWorkspace)
         menu.addItem(withTitle: L("ワークスペース名を変更…"), action: #selector(renameWorkspace), keyEquivalent: "")
         let close = menu.addItem(
-            withTitle: L("ワークスペースを閉じる"), action: #selector(closeWorkspace), keyEquivalent: "w")
-        close.keyEquivalentModifierMask = [.command, .shift]
+            withTitle: L("ワークスペースを閉じる"), action: #selector(closeWorkspace), keyEquivalent: "")
+        setKeyEquivalent(for: close, action: .closeWorkspace)
         menu.addItem(withTitle: L("ワークスペースを削除…"), action: #selector(deleteWorkspace), keyEquivalent: "")
         menu.addItem(
             withTitle: L("新しいウィンドウを自動で追加するアプリ…"),
@@ -372,17 +424,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let switchable = controllers.filter { !$0.window.isMiniaturized }.count > 1
         let nextWorkspace = menu.addItem(
             withTitle: L("次のワークスペース"), action: switchable ? #selector(selectNextWorkspace) : nil,
-            keyEquivalent: "\t")
-        nextWorkspace.keyEquivalentModifierMask = [.control, .option]
+            keyEquivalent: "")
+        setKeyEquivalent(for: nextWorkspace, action: .nextWorkspace)
         let previousWorkspace = menu.addItem(
             withTitle: L("前のワークスペース"), action: switchable ? #selector(selectPreviousWorkspace) : nil,
-            keyEquivalent: "\t")
-        previousWorkspace.keyEquivalentModifierMask = [.control, .option, .shift]
+            keyEquivalent: "")
+        setKeyEquivalent(for: previousWorkspace, action: .previousWorkspace)
         menu.addItem(
             withTitle: L("全てのワークスペースを現在のワークスペースに統合"),
             action: controllers.count > 1 ? #selector(mergeAllWorkspaces) : nil, keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: L("最小化"), action: #selector(minimizeWorkspace), keyEquivalent: "m")
+        let minimize = menu.addItem(withTitle: L("最小化"), action: #selector(minimizeWorkspace), keyEquivalent: "")
+        setKeyEquivalent(for: minimize, action: .minimizeWorkspace)
         menu.addItem(withTitle: L("最大化 / 復元"), action: #selector(maximizeWorkspace), keyEquivalent: "")
         menu.addItem(.separator())
         let active = activeController
@@ -398,32 +451,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appendClosedWorkspaces(to: menu)
     }
 
+    private func setKeyEquivalent(for item: NSMenuItem, action: KeyboardShortcutAction) {
+        guard let shortcut = shortcutConfiguration.binding(for: action) else {
+            item.keyEquivalent = ""
+            item.keyEquivalentModifierMask = []
+            return
+        }
+        item.keyEquivalent = shortcut.keyCode == 48 ? "\t" : shortcut.characters
+        var modifiers: NSEvent.ModifierFlags = []
+        if shortcut.modifiers.contains(.command) { modifiers.insert(.command) }
+        if shortcut.modifiers.contains(.control) { modifiers.insert(.control) }
+        if shortcut.modifiers.contains(.option) { modifiers.insert(.option) }
+        if shortcut.modifiers.contains(.shift) { modifiers.insert(.shift) }
+        item.keyEquivalentModifierMask = modifiers
+    }
+
     private func updateTabMenu(_ menu: NSMenu) {
         menu.removeAllItems()
-        menu.addItem(withTitle: L("新しいタブ"), action: #selector(newTab), keyEquivalent: "t")
-        menu.addItem(withTitle: L("ウィンドウを追加…"), action: #selector(showPicker), keyEquivalent: "o")
+        let newTab = menu.addItem(withTitle: L("新しいタブ"), action: #selector(newTab), keyEquivalent: "")
+        setKeyEquivalent(for: newTab, action: .newTab)
+        let addWindows = menu.addItem(
+            withTitle: L("ウィンドウを追加…"), action: #selector(showPicker), keyEquivalent: "")
+        setKeyEquivalent(for: addWindows, action: .addWindows)
         let releaseTitle = isSettingEnabled(.closeOnRelease) ? L("選択中のタブのウィンドウを閉じる") : L("選択中のタブを解除")
-        menu.addItem(withTitle: releaseTitle, action: #selector(removeSelected), keyEquivalent: "w")
-        let controlTabEnabled = isSettingEnabled(.controlTabSwitching)
+        let release = menu.addItem(withTitle: releaseTitle, action: #selector(removeSelected), keyEquivalent: "")
+        setKeyEquivalent(for: release, action: .releaseTab)
         let nextTab = menu.addItem(
-            withTitle: L("次のタブ"), action: controlTabEnabled ? #selector(selectNextTab) : nil, keyEquivalent: "\t")
+            withTitle: L("次のタブ"), action: #selector(selectNextTab), keyEquivalent: "")
         nextTab.target = self
-        nextTab.keyEquivalentModifierMask = [.control]
+        setKeyEquivalent(for: nextTab, action: .nextTab)
         let previousTab = menu.addItem(
-            withTitle: L("前のタブ"), action: controlTabEnabled ? #selector(selectPreviousTab) : nil, keyEquivalent: "\t")
+            withTitle: L("前のタブ"), action: #selector(selectPreviousTab), keyEquivalent: "")
         previousTab.target = self
-        previousTab.keyEquivalentModifierMask = [.control, .shift]
-        previousTab.isEnabled = controlTabEnabled
-        nextTab.isEnabled = controlTabEnabled
+        setKeyEquivalent(for: previousTab, action: .previousTab)
         let previousUsedTab = menu.addItem(
-            withTitle: L("直前に使ったタブ"), action: #selector(selectPreviousUsedTab), keyEquivalent: "0")
+            withTitle: L("直前に使ったタブ"), action: #selector(selectPreviousUsedTab), keyEquivalent: "")
         previousUsedTab.target = self
-        previousUsedTab.keyEquivalentModifierMask = [.control, .shift]
+        setKeyEquivalent(for: previousUsedTab, action: .previousUsedTab)
         previousUsedTab.isEnabled = activeController?.session.canSelectPreviousUsedTab == true
         let search = menu.addItem(
-            withTitle: L("ウィンドウを検索…"), action: #selector(searchWindows), keyEquivalent: "f")
+            withTitle: L("ウィンドウを検索…"), action: #selector(searchWindows), keyEquivalent: "")
         search.target = self
-        search.keyEquivalentModifierMask = [.command]
+        setKeyEquivalent(for: search, action: .findWindow)
         search.isEnabled = controllers.contains { !$0.session.tabIDs.isEmpty }
         let sortMenu = NSMenu()
         sortMenu.addItem(withTitle: L("アプリ名順"), action: #selector(sortTabsByApplicationName), keyEquivalent: "")
@@ -451,8 +520,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.representedObject = WorkspaceWindowRef(controller: controller, id: id)
                 item.state = controller.session.selectedID == id ? .mixed : .off
                 if controller === active, index < 9 {
-                    item.keyEquivalent = String(index + 1)
-                    item.keyEquivalentModifierMask = [.control, .shift]
+                    let action = KeyboardShortcutAction.allCases.first { $0.tabNumber == index + 1 }
+                    if let action { setKeyEquivalent(for: item, action: action) }
                 }
             }
         }
@@ -480,7 +549,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let settings: [(Setting, String)] = [
             (.closeOnRelease, "タブを解除するときにウィンドウも閉じる"),
-            (.controlTabSwitching, "Control+Tabでワークスペースのタブを切り替える"),
             (.addWindowsByDragging, "ウィンドウをドラッグしてワークスペースに追加する"),
             (.returnFullScreenWindows, "フルスクリーンのウィンドウもペインに戻す"),
             (.deleteEmptyWorkspaces, "空になったワークスペースを自動的に削除する"),
@@ -497,6 +565,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = setting.rawValue
             item.state = isSettingEnabled(setting) ? .on : .off
         }
+        menu.addItem(.separator())
+        let shortcuts = menu.addItem(
+            withTitle: L("キーボードショートカット…"),
+            action: #selector(showKeyboardShortcutSettings),
+            keyEquivalent: ",")
+        shortcuts.target = self
+        shortcuts.keyEquivalentModifierMask = [.command]
         let moveAction = menu.addItem(withTitle: L("ウィンドウを直接動かしたとき"), action: nil, keyEquivalent: "")
         let moveMenu = NSMenu()
         for action in ManagedWindowMoveAction.allCases {
@@ -777,6 +852,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Menu actions for the active workspace
 
     @objc private func showPicker() { activeController?.showPicker() }
+    @objc private func showKeyboardShortcutSettings() {
+        if shortcutSettingsWindow == nil {
+            shortcutSettingsWindow = KeyboardShortcutSettingsWindow(configuration: shortcutConfiguration) {
+                [weak self] in self?.setShortcutConfiguration($0)
+            }
+        }
+        shortcutSettingsWindow?.show()
+    }
     @objc private func newTab() { activeController?.newTab() }
     @objc private func removeSelected() { activeController?.removeSelected() }
     @objc private func selectNextTab() { activeController?.cycleTabs(1) }
@@ -815,10 +898,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Input monitoring
 
     private func handleShortcut(_ event: NSEvent) -> Bool {
+        guard !ShortcutRecorderField.isCapturing else { return false }
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if let direction = WorkspaceShortcutContext.workspaceDirection(
             for: event, ownPID: ProcessInfo.processInfo.processIdentifier, frontPID: frontPID,
-            managedPIDs: controllers.reduce(into: Set<pid_t>()) { $0.formUnion($1.visiblePIDs) })
+            managedPIDs: controllers.reduce(into: Set<pid_t>()) { $0.formUnion($1.visiblePIDs) },
+            previous: shortcutConfiguration.binding(for: .previousWorkspace),
+            next: shortcutConfiguration.binding(for: .nextWorkspace))
         {
             shortcutContext.reset()
             return activation.cycle(direction) != nil
@@ -828,33 +914,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let target,
            let direction = WorkspaceShortcutContext.paneDirection(
                for: event, ownPID: ProcessInfo.processInfo.processIdentifier,
-               frontPID: frontPID, visiblePIDs: target.visiblePIDs),
+               frontPID: frontPID, visiblePIDs: target.visiblePIDs,
+               previous: shortcutConfiguration.binding(for: .previousPane),
+               next: shortcutConfiguration.binding(for: .nextPane)),
            target.activateAdjacentPane(direction) {
             shortcutContext.reset()
             return true
         }
         if let target, target.session.canSelectPreviousUsedTab,
            WorkspaceShortcutContext.previouslyUsedTab(
-               for: event, ownPID: ProcessInfo.processInfo.processIdentifier,
-               frontPID: frontPID, visiblePIDs: target.visiblePIDs) {
+               for: event, ownPID: ProcessInfo.processInfo.processIdentifier, frontPID: frontPID,
+               visiblePIDs: target.visiblePIDs,
+               binding: shortcutConfiguration.binding(for: .previousUsedTab)) {
             target.selectPreviousUsedTab()
             shortcutContext.reset()
             return true
         }
         if let target,
            let number = WorkspaceShortcutContext.numberedTab(
-               for: event, ownPID: ProcessInfo.processInfo.processIdentifier,
-               frontPID: frontPID, visiblePIDs: target.visiblePIDs),
+               for: event, ownPID: ProcessInfo.processInfo.processIdentifier, frontPID: frontPID,
+               visiblePIDs: target.visiblePIDs, configuration: shortcutConfiguration),
            target.selectTab(at: number - 1) {
             shortcutContext.reset()
-            hideNumberedTabHints()
             return true
         }
         guard let target,
               let direction = shortcutContext.direction(
                   for: event, ownPID: ProcessInfo.processInfo.processIdentifier,
                   frontPID: frontPID, visiblePIDs: target.visiblePIDs,
-                  enabled: isSettingEnabled(.controlTabSwitching))
+                  next: shortcutConfiguration.binding(for: .nextTab),
+                  previous: shortcutConfiguration.binding(for: .previousTab))
         else { return false }
         target.cycleTabs(direction)
         return true
@@ -866,29 +955,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } ?? controllers.first { $0.canHandleShortcut }
     }
 
-    private func updateNumberedTabHints(for event: NSEvent) {
+    private func updateNumberedTabHints(for modifiers: NSEvent.ModifierFlags) {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let target = WorkspaceShortcutContext.showsNumberedTabHints(for: event)
-            ? shortcutTarget(frontPID: frontPID) : nil
+        let target = frontPID == ownPID ? controllers
+            .first { $0.window.isKeyWindow } : shortcutTarget(frontPID: frontPID)
+        let show = WorkspaceShortcutContext.usesNumberedTabShortcuts(
+            for: modifiers, ownPID: ownPID, frontPID: frontPID, visiblePIDs: target?.visiblePIDs ?? [],
+            enabled: shortcutConfiguration.revealTabBarWithControlShift)
         for controller in controllers {
-            controller.setNumberedTabHintsVisible(controller === target)
+            controller
+                .setNumberedTabHintsVisible(show && controller === target && controller.window.attachedSheet == nil)
         }
     }
 
-    private func hideNumberedTabHints() {
-        controllers.forEach { $0.setNumberedTabHintsVisible(false) }
+    @objc private func workspaceKeyWindowChanged(_ notification: Notification) {
+        updateNumberedTabHints(for: NSEvent.modifierFlags)
     }
 
     @objc private func frontApplicationChanged(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
             return
         }
-        hideNumberedTabHints()
         if app != .current, app.activationPolicy == .regular, let id = app.bundleIdentifier {
             RecentApplications().record(id)
         }
         shortcutContext.applicationDidActivate(app.processIdentifier)
         controllers.forEach { $0.applicationDidBecomeFrontmost(app) }
+        updateNumberedTabHints(for: NSEvent.modifierFlags)
     }
 
     private func refreshGlobalMonitor(force: Bool = false) {
@@ -918,7 +1012,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .keyDown:
                 _ = self.handleShortcut(event)
             case .flagsChanged:
-                self.updateNumberedTabHints(for: event)
+                self.updateNumberedTabHints(for: event.modifierFlags)
             default:
                 break
             }
@@ -1047,6 +1141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dragTimer?.invalidate()
         autoGrouping.stop()
         cancelWindowDrag()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }

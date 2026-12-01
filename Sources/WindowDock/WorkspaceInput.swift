@@ -6,54 +6,50 @@ struct WorkspaceShortcutContext {
 
     mutating func reset() { originPID = nil }
 
-    static func showsNumberedTabHints(for event: NSEvent) -> Bool {
-        guard event.type == .flagsChanged else { return false }
-        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        return flags == [.control, .shift]
+    static func usesNumberedTabShortcuts(
+        for modifiers: NSEvent.ModifierFlags, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>,
+        enabled: Bool
+    ) -> Bool {
+        let flags = modifiers.intersection([.command, .control, .option, .shift])
+        return enabled && flags == [.control, .shift]
+            && (frontPID == ownPID || frontPID.map(visiblePIDs.contains) == true)
     }
 
     static func previouslyUsedTab(
-        for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>) -> Bool {
-        guard event.type == .keyDown,
-              frontPID == ownPID || frontPID.map(visiblePIDs.contains) == true
-        else { return false }
-        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        return flags == [.control, .shift] && event.keyCode == 29
+        for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>,
+        binding: KeyboardShortcut?
+    ) -> Bool {
+        event.type == .keyDown && (frontPID == ownPID || frontPID.map(visiblePIDs.contains) == true)
+            && matches(event, binding: binding)
     }
 
-    static func numberedTab(for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>) -> Int? {
-        guard event.type == .keyDown else { return nil }
-        guard frontPID == ownPID || frontPID.map(visiblePIDs.contains) == true else { return nil }
-        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        guard flags == [.control, .shift] else { return nil }
-        let number: Int
-        switch event.keyCode {
-        case 18: number = 1
-        case 19: number = 2
-        case 20: number = 3
-        case 21: number = 4
-        case 23: number = 5
-        case 22: number = 6
-        case 26: number = 7
-        case 28: number = 8
-        case 25: number = 9
-        default: return nil
-        }
-        return number
-    }
-
-    static func paneDirection(
-        for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>) -> Int? {
+    static func numberedTab(
+        for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>,
+        configuration: KeyboardShortcutConfiguration
+    ) -> Int? {
         guard event.type == .keyDown,
               frontPID == ownPID || frontPID.map(visiblePIDs.contains) == true
         else { return nil }
-        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        guard flags == [.command, .control, .option, .shift] else { return nil }
-        switch event.keyCode {
-        case 123: return -1
-        case 124: return 1
-        default: return nil
+        for action in KeyboardShortcutAction.allCases {
+            if let number = action.tabNumber, configuration.matches(
+                action, keyCode: event.keyCode, modifiers: shortcutModifiers(event.modifierFlags)
+            ) {
+                return number
+            }
         }
+        return nil
+    }
+
+    static func paneDirection(
+        for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>,
+        previous: KeyboardShortcut?, next: KeyboardShortcut?
+    ) -> Int? {
+        guard event.type == .keyDown,
+              frontPID == ownPID || frontPID.map(visiblePIDs.contains) == true
+        else { return nil }
+        if matches(event, binding: previous) { return -1 }
+        if matches(event, binding: next) { return 1 }
+        return nil
     }
 
     mutating func applicationDidActivate(_ pid: pid_t) {
@@ -61,29 +57,48 @@ struct WorkspaceShortcutContext {
     }
 
     mutating func direction(
-        for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>, enabled: Bool = true) -> Int? {
-        guard enabled else { return nil }
+        for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, visiblePIDs: Set<pid_t>,
+        next: KeyboardShortcut?, previous: KeyboardShortcut?
+    ) -> Int? {
         guard event.type == .keyDown else { return nil }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags.contains(.command), event.keyCode == 48 || event.keyCode == 50 { reset() }
-        guard event.keyCode == 48, let frontPID else { return nil }
-        guard flags == [.control] || flags == [.control, .shift],
-              frontPID == ownPID || visiblePIDs.contains(frontPID) || frontPID == originPID
+        guard let frontPID, Self.matches(event, binding: next) || Self.matches(event, binding: previous) else {
+            return nil
+        }
+        guard frontPID == ownPID || visiblePIDs.contains(frontPID) || frontPID == originPID
         else { return nil }
         // AXRaise need not transfer keyboard focus. Keep a shortcut sequence usable until focus or a click changes.
         originPID = frontPID == ownPID ? nil : frontPID
-        return flags.contains(.shift) ? -1 : 1
+        return Self.matches(event, binding: previous) ? -1 : 1
     }
-    /// ⌃⌥Tab / ⌃⌥⇧Tab switch workspaces while WindowDock or a window shown in a workspace is in front.
-    static func workspaceDirection(for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, managedPIDs: Set<pid_t>)
-        -> Int?
-    {
-        guard event.type == .keyDown, event.keyCode == 48, let frontPID,
+
+    /// Switches workspaces while WindowDock or one of their windows is in front.
+    static func workspaceDirection(
+        for event: NSEvent, ownPID: pid_t, frontPID: pid_t?, managedPIDs: Set<pid_t>,
+        previous: KeyboardShortcut?, next: KeyboardShortcut?
+    ) -> Int? {
+        guard event.type == .keyDown, let frontPID,
               frontPID == ownPID || managedPIDs.contains(frontPID)
         else { return nil }
-        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        guard flags == [.control, .option] || flags == [.control, .option, .shift] else { return nil }
-        return flags.contains(.shift) ? -1 : 1
+        if matches(event, binding: previous) { return -1 }
+        if matches(event, binding: next) { return 1 }
+        return nil
+    }
+
+    private static func matches(_ event: NSEvent, binding: KeyboardShortcut?) -> Bool {
+        guard let binding else { return false }
+        return binding.matches(keyCode: event.keyCode, modifiers: shortcutModifiers(event.modifierFlags))
+    }
+
+    private static func shortcutModifiers(_ flags: NSEvent.ModifierFlags) -> KeyboardShortcut.Modifiers {
+        let flags = flags.intersection([.command, .control, .option, .shift])
+        var modifiers: KeyboardShortcut.Modifiers = []
+        if flags.contains(.command) { modifiers.insert(.command) }
+        if flags.contains(.control) { modifiers.insert(.control) }
+        if flags.contains(.option) { modifiers.insert(.option) }
+        if flags.contains(.shift) { modifiers.insert(.shift) }
+        return modifiers
     }
 }
 
@@ -102,7 +117,8 @@ struct WorkspaceWindowDragRegistration {
         _ window: WindowServerWindow,
         among registered: [WindowCandidate],
         windowID: (AXUIElement) -> CGWindowID? = WindowAccess.windowID(of:),
-        resolve: (WindowServerWindow) throws -> WindowCandidate = WindowAccess.candidate(matching:)) -> Bool {
+        resolve: (WindowServerWindow) throws -> WindowCandidate = WindowAccess.candidate(matching:)
+    ) -> Bool {
         let candidates = registered.filter { $0.application.processIdentifier == window.processID }
         guard !candidates.isEmpty else { return false }
         let ids = candidates.map { id(of: $0.element, using: windowID) }
@@ -232,7 +248,8 @@ final class WorkspaceWindowDrop {
         samplingFailed = false
         switch tracker.update(
             buttonDown: pointer.buttonDown, point: axPoint,
-            windows: windows.filter { $0.layer == 0 }, ownPID: ownPID)
+            windows: windows.filter { $0.layer == 0 }, ownPID: ownPID
+        )
         {
         case .idle:
             registration.reset()
@@ -253,13 +270,15 @@ final class WorkspaceWindowDrop {
                         } catch {
                             WindowAccess.logger
                                 .debug(
-                                    "Could not read dragged window title: \(error.localizedDescription, privacy: .public)")
+                                    "Could not read dragged window title: \(error.localizedDescription, privacy: .public)"
+                                )
                             previewTitle = (drag.window.id, drag.window.processID, nil)
                         }
                     }
                     controller.showWindowDropTarget(
                         at: point, application: NSRunningApplication(processIdentifier: drag.window.processID),
-                        title: previewTitle?.title)
+                        title: previewTitle?.title
+                    )
                 } else {
                     controller.hideWindowDropTarget()
                 }
@@ -287,7 +306,8 @@ final class WorkspaceWindowDrop {
 
     private func target(
         at point: NSPoint, drag: WorkspaceWindowDrag,
-        among controllers: [WorkspaceController]) -> WorkspaceController? {
+        among controllers: [WorkspaceController]
+    ) -> WorkspaceController? {
         var excluded: Set<CGWindowID> = [drag.window.id]
         for controller in controllers {
             if let number = controller.windowDropPanelNumber, number > 0 {
