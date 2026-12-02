@@ -5751,7 +5751,50 @@ enum WindowSessionSmoke {
         {
             failures.append("external focus replaced a pane when every pane was pinned or activated managed windows")
         }
+        failures += checkExternalFocusTabBarReveal()
         return failures
+    }
+
+    private static func checkExternalFocusTabBarReveal() -> [String] {
+        let model = Model()
+        let controller = WorkspaceController(name: "External focus tab bar", access: access(for: model))
+        defer { controller.finishClosing() }
+        controller.window.orderFrontRegardless()
+        controller.session.add(model.windows.prefix(2).map {
+            WindowCandidate(element: $0.element, application: .current, title: "Focus tab")
+        })
+        controller.setAutoHideTabs(true)
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView,
+              let panel = chrome.autoHiddenToolbarPanel, !panel.isVisible
+        else { return ["external focus fixture did not start with a hidden tab bar"] }
+        let key = NSApp.keyWindow
+        controller.followFocusedWindow(model.windows[0].element)
+        guard controller.session.selectedID == controller.session.tabIDs.first, panel.isVisible,
+              !panel.isKeyWindow, NSApp.keyWindow === key, model.focusedWindows.isEmpty
+        else { return ["switching tabs by external focus did not reveal the tab bar without taking focus"] }
+        let outside = NSPoint(x: controller.window.frame.maxX + 80, y: controller.window.frame.midY)
+        let now = ProcessInfo.processInfo.systemUptime
+        controller.updateAutoHiddenTabBar(at: outside, now: now + 1)
+        guard panel.isVisible else { return ["external focus did not keep the tab bar visible briefly"] }
+        controller.updateAutoHiddenTabBar(at: outside, now: now + 2)
+        guard !panel.isVisible else { return ["the tab bar stayed visible after an external tab switch"] }
+        controller.followFocusedWindow(model.windows[0].element)
+        controller.followFocusedWindow(model.windows[2].element)
+        guard !panel.isVisible else { return ["unchanged or unmanaged focus revealed the tab bar"] }
+        controller.window.orderOut(nil)
+        controller.followFocusedWindow(model.windows[1].element)
+        guard !panel.isVisible else { return ["external focus revealed the tab bar of a hidden workspace"] }
+
+        controller.window.orderFrontRegardless()
+        controller.session.setSplit(true)
+        guard let otherPane = controller.session.cellIndex(for: controller.session.tabIDs[0])
+        else { return ["external focus fixture did not split the two tabs"] }
+        chrome.onActivateCell?(otherPane)
+        guard panel.isVisible else { return ["clicking the other pane did not reveal its newly selected tab"] }
+        controller.updateAutoHiddenTabBar(at: outside, now: ProcessInfo.processInfo.systemUptime + 2)
+        guard controller.session.combineVisiblePanes() != nil else { return ["could not combine the two panes"] }
+        controller.followFocusedWindow(model.windows[1].element)
+        return panel.isVisible ? ["focus within the same combined tab revealed the tab bar"] : []
     }
 
     static func runNewTabChecks() -> [String] {

@@ -127,8 +127,9 @@ final class WindowSession {
     }
 
     var selectedID: UUID? { cells[activeCell] }
+    var selectedTabEntry: UUID? { activeGroupID ?? selectedID }
     var numberedTabTargets: [UUID] {
-        let currentTab = activeGroupID ?? selectedID
+        let currentTab = selectedTabEntry
         return tabEntries.filter { $0 != currentTab }
     }
 

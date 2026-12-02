@@ -348,7 +348,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         }
         workspace.onActivateCell = { [weak self] index in
             guard let self else { return }
-            self.session.activateCell(index)
+            self.revealTabBarOnSelectionChange { self.session.activateCell(index) }
             // A click can land on this window's transparent aperture instead of the managed window; hand focus over explicitly.
             if self.session.cells.indices.contains(index), let id = self.session.cells[index] {
                 self.session.select(id, activate: true)
@@ -508,7 +508,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             ungroups: session.activeGroupID != nil, enabled: session.activeGroupID != nil || canCombinePanes
         )
         updateStartPages()
-        let selectedEntry = session.activeGroupID ?? session.selectedID
+        let selectedEntry = session.selectedTabEntry
         if let selected = tabs.first(where: { $0.id == selectedEntry }) { workspace.revealTab(selected.view) }
         window.invalidateShadow()
     }
@@ -1594,7 +1594,21 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
               })?.candidate.application,
               let focused = WindowAccess.focusedWindow(application)
         else { return }
-        session.observeFocusedWindow(focused)
+        followFocusedWindow(focused)
+    }
+
+    func followFocusedWindow(_ focused: AXUIElement) {
+        revealTabBarOnSelectionChange { session.observeFocusedWindow(focused) }
+    }
+
+    private func revealTabBarOnSelectionChange(_ select: () -> Void) {
+        // Presenting the selected window can order its workspace front during the change.
+        let wasEligible = canRevealAutoHiddenTabBar
+        let previous = session.selectedTabEntry
+        select()
+        if wasEligible, let selected = session.selectedTabEntry, selected != previous {
+            revealAutoHiddenTabBarTemporarily()
+        }
     }
 
     func showNotice(_ notice: WorkspaceNotice) {
@@ -1627,7 +1641,9 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             if rect.contains(point) {
                 // Clicking a managed window directly must also bring this workspace's backdrop above other workspaces'.
                 window.orderFront(nil)
-                if session.isSplit { session.focusVisibleWindow(id) }
+                if session.isSplit {
+                    revealTabBarOnSelectionChange { session.focusVisibleWindow(id) }
+                }
                 return
             }
         }
@@ -1815,13 +1831,16 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// Long enough to ignore a pointer that only passes over the edge handle on its way elsewhere.
     static let autoHiddenTabBarRevealDelay: TimeInterval = 0.08
 
+    private var canRevealAutoHiddenTabBar: Bool {
+        autoHideTabs && !suspended && !quitting && picker == nil
+            && window.isVisible && !window.isMiniaturized && window.isOnActiveSpace && !NSApp.isHidden
+    }
+
     func updateAutoHiddenTabBar(
         at point: NSPoint, hoveringMenuBar: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime
     )
     {
-        guard autoHideTabs, !suspended, !quitting, picker == nil,
-              window.isVisible, !window.isMiniaturized, window.isOnActiveSpace, !NSApp.isHidden
-        else {
+        guard canRevealAutoHiddenTabBar else {
             tabBarHoverStart = nil
             workspace.hideAutoHiddenToolbar()
             return
@@ -1854,7 +1873,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     func revealAutoHiddenTabBarTemporarily() {
-        guard autoHideTabs else { return }
+        guard canRevealAutoHiddenTabBar else { return }
         let now = ProcessInfo.processInfo.systemUptime
         tabBarForcedVisibleUntil = now + 1.5
         tabBarLastActive = now
