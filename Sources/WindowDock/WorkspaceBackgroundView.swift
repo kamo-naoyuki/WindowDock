@@ -143,6 +143,13 @@ final class WorkspaceWindow: NSWindow {
         setFrame(frame, display: true)
         onWorkspaceFrameChange?()
     }
+
+    func moveWorkspace(to origin: NSPoint) {
+        guard origin != frame.origin else { return }
+        isApplyingWorkspaceFrame = true
+        defer { isApplyingWorkspaceFrame = false }
+        setFrameOrigin(origin)
+    }
 }
 
 private final class WorkspaceSnapPreview: NSPanel {

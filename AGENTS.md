@@ -51,6 +51,7 @@ Write development and improvement plans in Japanese as `development/<plan-name>.
   - `WorkspaceResize.swift` – workspace resize edge/grip hit areas and resized-frame math.
   - `LanguageResolver.swift` – picks the UI language from preferred languages.
   - `WindowDragTracking.swift` – `WindowServerWindow` and `WorkspaceWindowDragTracker`, which detects foreign-window drags from sampled WindowServer frames.
+  - `LiveFollowCoverageRefreshThrottle.swift` – coalesces live-follow coverage refreshes by generation.
   - `WorkspaceTabDragRoute.swift` – decides whether a dragged tab stays in its workspace, transfers to another, or does nothing.
   - `WindowHitTesting.swift` – recognizes a click on an own window that just activated the app.
   - `AudioPlayback.swift` – which applications a process playing audio counts for (itself, its responsible process, their ancestors), and how long a stopped application stays audible.
@@ -70,6 +71,7 @@ Write development and improvement plans in Japanese as `development/<plan-name>.
 | Tab bar, grid selectors, notices, drop-target UI, tab context menu (`WorkspaceChromeView`), `WorkspaceNotice`, `WorkspaceSplitLayout` | `WorkspaceChromeView.swift` |
 | Tab button (including its speaker while its window plays audio), tab-move drag session, per-pane tab drop overlay | `WorkspaceTabDrag.swift` |
 | Applications playing audio, from Core Audio process objects (macOS 14.4+; notification-driven, no polling), narrowed to windows for Chromium browsers by reading their tab strips while audible; `isPlaying(_:)` drives tab speakers (`AudioPlaybackMonitor`) | `AudioPlaybackMonitor.swift` |
+| Per-application serial, latest-position-wins AX writer for live window following | `LiveWindowMover.swift` |
 | Pane grid layout (`WorkspaceGridSize` up to 4×4, `WorkspaceGridView`) | `WorkspaceGridView.swift` |
 | Ctrl+Tab shortcut context, registered-window check for window drags (`WorkspaceWindowDragRegistration`) | `WorkspaceInput.swift` |
 | "Add windows" sheet | `WindowPicker.swift` |

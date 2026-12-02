@@ -1,6 +1,14 @@
 import AppKit
 import WindowDockCore
 
+struct LiveWindowMoveRequest {
+    let managedID: UUID
+    let windowID: CGWindowID
+    let processID: pid_t
+    let element: AXUIElement
+    let frame: CGRect
+}
+
 struct ManagedWindow {
     let id: UUID
     var candidate: WindowCandidate
@@ -101,6 +109,12 @@ final class WindowSession {
     private var lastPaneArea: CGRect?
     /// Frames recently requested for each window: a busy app can apply an earlier request after a later one.
     private var recentFrameRequests: [UUID: [(frame: CGRect, time: TimeInterval)]] = [:]
+    private var liveFollowMove: (
+        leader: UUID,
+        frames: [UUID: CGRect],
+        windowIDs: [UUID: CGWindowID],
+        visibleWindows: [(managedID: UUID, windowID: CGWindowID, processID: pid_t)]
+    )?
     private var isSynchronizing = false
     private var resyncRequested = false
     private var resyncExcluding: UUID?
@@ -166,7 +180,8 @@ final class WindowSession {
         customLayout
             ?? .grid(
                 columnWeights: gridWeights?.columns ?? Array(repeating: 1, count: gridSize.columns),
-                rowWeights: gridWeights?.rows ?? Array(repeating: 1, count: gridSize.rows))
+                rowWeights: gridWeights?.rows ?? Array(repeating: 1, count: gridSize.rows)
+            )
     }
     /// The shown preset grid's track shares, kept with its pane state so that showing it again keeps its dividers.
     private(set) var gridWeights: GridWeights?
@@ -180,11 +195,90 @@ final class WindowSession {
         windows.filter { cells.contains($0.id) }
     }
 
+    var liveFollowWindowIDs: [(managedID: UUID, windowID: CGWindowID, processID: pid_t)] {
+        liveFollowMove?.visibleWindows ?? []
+    }
+    var isLiveFollowMoveActive: Bool { liveFollowMove != nil }
+
+    func beginLiveFollowMove(excluding leaderID: UUID) {
+        guard liveFollowMove?.leader != leaderID else { return }
+        let targets = currentTargets()
+        let area = targets.values.reduce(CGRect.null) { $0.union($1) }
+        guard !area.isNull else { return }
+        let parked = parkedIDs
+        updateParkedFrames(parked)
+        lastPaneArea = area
+        let visibleIDs = Set(visibleWindows.map(\.id))
+        let order = presentationOrder + windows.filter { !visibleIDs.contains($0.id) }
+        var frames: [UUID: CGRect] = [:]
+        var windowIDs: [UUID: CGWindowID] = [:]
+        for managed in order where managed.id != leaderID {
+            let timeoutError = AXUIElementSetMessagingTimeout(managed.candidate.element, 0.3)
+            if timeoutError != .success {
+                WindowAccess.logger.error("Could not set live AX timeout: \(timeoutError.rawValue, privacy: .public)")
+            }
+            guard !access.isFullScreen(managed.candidate.element),
+                  let frame = target(for: managed.id, in: targets, area: area)
+            else { continue }
+            frames[managed.id] = frame
+            if let id = access.windowID(managed.candidate.element) { windowIDs[managed.id] = id }
+        }
+        let visible = presentationOrder.compactMap { managed -> (UUID, CGWindowID, pid_t)? in
+            guard managed.id != leaderID, frames[managed.id] != nil,
+                  let id = windowIDs[managed.id]
+            else { return nil }
+            return (managed.id, id, managed.candidate.application.processIdentifier)
+        }
+        liveFollowMove = (leaderID, frames, windowIDs, visible)
+    }
+
+    func followMove(
+        by offset: CGVector,
+        excluding leaderID: UUID
+    ) -> (frames: [UUID: CGRect], requests: [LiveWindowMoveRequest]) {
+        if liveFollowMove?.leader != leaderID { beginLiveFollowMove(excluding: leaderID) }
+        guard let liveFollowMove, liveFollowMove.leader == leaderID else { return ([:], []) }
+        var presented: [UUID: CGRect] = [:]
+        var requests: [LiveWindowMoveRequest] = []
+        var errors: [Error] = []
+        let visibleIDs = Set(visibleWindows.map(\.id))
+        let order = presentationOrder + windows.filter { !visibleIDs.contains($0.id) }
+        for managed in order where managed.id != leaderID {
+            guard let base = liveFollowMove.frames[managed.id] else { continue }
+            let frame = base.offsetBy(dx: offset.dx, dy: offset.dy)
+            guard let windowID = liveFollowMove.windowIDs[managed.id] else {
+                errors.append(WindowAccessError(operation: L("移動中ウィンドウの検出"), code: .invalidUIElement))
+                continue
+            }
+            if requestedFrames[managed.id] != frame {
+                recordFrameRequest(frame, for: managed.id)
+                requestedFrames[managed.id] = frame
+                requests.append(LiveWindowMoveRequest(
+                    managedID: managed.id, windowID: windowID,
+                    processID: managed.candidate.application.processIdentifier,
+                    element: managed.candidate.element, frame: frame
+                ))
+            }
+            presented[managed.id] = frame
+        }
+        report(errors)
+        return (presented, requests)
+    }
+
+    func liveFollowWriteFailed(for id: UUID, frame: CGRect) {
+        if requestedFrames[id] == frame { requestedFrames[id] = nil }
+    }
+
+    func endLiveFollowMove() {
+        liveFollowMove = nil
+    }
+
     func setSplit(_ enabled: Bool, layout: WorkspaceSplitLayout = .sideBySide) {
         setGrid(
             enabled
                 ? WorkspaceGridSize(columns: layout == .sideBySide ? 2 : 1, rows: layout == .stacked ? 2 : 1)
-                : .single)
+                : .single
+        )
     }
 
     func setGrid(_ size: WorkspaceGridSize) {
@@ -209,7 +303,8 @@ final class WindowSession {
             newRows: customLayout == nil ? size.rows : 1,
             windowIDs: tabIDs,
             assignments: assignments,
-            fillIDs: paneFillIDs)
+            fillIDs: paneFillIDs
+        )
         cells = result.cells
         activeCell = result.activeCell
         assignments = result.assignments
@@ -229,7 +324,8 @@ final class WindowSession {
         let result = GridReflow.reflow(
             oldColumns: cells.count, oldCells: cells, activeCell: activeCell,
             newColumns: layout.paneCount, newRows: 1,
-            windowIDs: tabIDs, assignments: assignments, fillIDs: paneFillIDs)
+            windowIDs: tabIDs, assignments: assignments, fillIDs: paneFillIDs
+        )
         pinnedCells = Set(pinnedCells.filter { $0 < layout.paneCount })
         applyPaneLayout(layout, reflow: result)
     }
@@ -243,14 +339,16 @@ final class WindowSession {
 
     private func plannedPaneSplit(
         at index: Int, axis: PaneLayout.Axis,
-        currentLayout: PaneLayout?)
+        currentLayout: PaneLayout?
+    )
         -> Result<(layout: PaneLayout, reflow: GridReflowResult<UUID>), PaneSplitRestriction> {
         let layout = currentLayout ?? paneLayout
         guard layout.isValid, layout.paneCount == cells.count,
               let split = layout.splittingPane(at: index, axis: axis),
               let result = PaneReflow.split(
                   cells: cells, activeCell: activeCell, at: index,
-                  windowIDs: paneFillIDs, assignments: assignments)
+                  windowIDs: paneFillIDs, assignments: assignments
+              )
         else { return .failure(.layout) }
         if !minimumSizes.isEmpty {
             let bounds = currentTargets().values.reduce(CGRect.null) { $0.union($1) }
@@ -260,7 +358,8 @@ final class WindowSession {
             else { return .failure(.layout) }
             if minimum.width > bounds.width || minimum.height > bounds.height {
                 let ids = split.minimumSizeBlockers(
-                    in: bounds, paneMinimums: sizes, windowMinimums: minimumSizes, assignments: result.assignments)
+                    in: bounds, paneMinimums: sizes, windowMinimums: minimumSizes, assignments: result.assignments
+                )
                 guard let apps = constraintAppNames(for: ids) else { return .failure(.layout) }
                 return .failure(.minimumSize(apps: apps))
             }
@@ -287,7 +386,8 @@ final class WindowSession {
               let removal = layout.removingPane(at: index),
               let result = PaneReflow.close(
                   cells: cells, activeCell: activeCell, at: index,
-                  destination: removal.destination, assignments: assignments)
+                  destination: removal.destination, assignments: assignments
+              )
         else {
             onMessage?(.attention(L("ペインの配置を変更できませんでした。")))
             return
@@ -465,7 +565,8 @@ final class WindowSession {
         paneGroups[group] = livePaneState
         baseState = PaneState(
             gridSize: .single, customLayout: nil, cells: [shown], activeCell: 0, pinnedCells: [],
-            lastUnpinnedCell: 0, assignments: Dictionary(uniqueKeysWithValues: others.map { ($0, 0) }))
+            lastUnpinnedCell: 0, assignments: Dictionary(uniqueKeysWithValues: others.map { ($0, 0) })
+        )
         activeGroupID = group
         onChange?()
         return group
@@ -563,7 +664,8 @@ final class WindowSession {
         PaneState(
             gridSize: gridSize, customLayout: customLayout, cells: cells, activeCell: activeCell,
             pinnedCells: pinnedCells, lastUnpinnedCell: lastUnpinnedCell, assignments: assignments,
-            gridWeights: customLayout == nil ? gridWeights : nil)
+            gridWeights: customLayout == nil ? gridWeights : nil
+        )
     }
 
     private func applyPaneState(_ state: PaneState) {
@@ -692,7 +794,8 @@ final class WindowSession {
             uniqueKeysWithValues: visibleWindows.compactMap { window in
                 guard !access.isFullScreen(window.candidate.element) else { return nil }
                 return alignedFrames[window.id].map { (window.id, $0) }
-            })
+            }
+        )
         onPresentedFrame?(selectedID.flatMap { presentedFrames[$0] })
         onPresentedFrames?(presentedFrames)
         onChange?()
@@ -739,8 +842,12 @@ final class WindowSession {
 
     /// Chooses an item of the app's Dock menu as the Dock would, and returns the new windows it opened for the start
     /// page. The Dock's own commands, such as Hide or Quit, don't wait for windows unless they launch the app.
-    func chooseDockMenuItem(_ path: DockMenuPath, in items: [DockMenuItem], of url: URL,
-                            from page: UUID) async throws -> [WindowCandidate] {
+    func chooseDockMenuItem(
+        _ path: DockMenuPath,
+        in items: [DockMenuItem],
+        of url: URL,
+        from page: UUID
+    ) async throws -> [WindowCandidate] {
         try Task.checkCancellation()
         guard isStartPage(page), cells.contains(page) else { throw CancellationError() }
         let choose = access.chooseDockMenuItem
@@ -766,8 +873,12 @@ final class WindowSession {
     }
 
     /// Waits for the app's new windows. For a running app, `request` asks it for one, its New Window command by default.
-    func launchCandidates(for app: NSRunningApplication, from page: UUID, alreadyRunning: Bool,
-                          request: (() async throws -> Void)? = nil) async throws -> [WindowCandidate] {
+    func launchCandidates(
+        for app: NSRunningApplication,
+        from page: UUID,
+        alreadyRunning: Bool,
+        request: (() async throws -> Void)? = nil
+    ) async throws -> [WindowCandidate] {
         try Task.checkCancellation()
         guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             throw WindowAccessError(operation: L("新規ウィンドウの作成"), code: .actionUnsupported)
@@ -876,14 +987,18 @@ final class WindowSession {
         add(candidates, originalFrame: nil)
     }
 
-    private func register(_ candidate: WindowCandidate, id: UUID,
-                          originalFrame: CGRect? = nil) throws -> ManagedWindow {
+    private func register(
+        _ candidate: WindowCandidate,
+        id: UUID,
+        originalFrame: CGRect? = nil
+    ) throws -> ManagedWindow {
         for attribute in [kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute] {
             try access.requireWritable(candidate.element, attribute)
         }
         let window = ManagedWindow(
             id: id, candidate: candidate, originalFrame: try originalFrame ?? access.frame(candidate.element),
-            originallyMinimized: try access.isMinimized(candidate.element))
+            originallyMinimized: try access.isMinimized(candidate.element)
+        )
         managedByID[id] = window
         onAddedApplication?(candidate.application)
         onAddedWindow?(candidate)
@@ -1411,7 +1526,8 @@ final class WindowSession {
     }
 
     private func synchronize(
-        bringToFront: Bool, raiseWindows: Bool = true, showShortcutHint: Bool = true, excluding: UUID? = nil) {
+        bringToFront: Bool, raiseWindows: Bool = true, showShortcutHint: Bool = true, excluding: UUID? = nil
+    ) {
         guard !windows.isEmpty else { return }
         // A resize event (e.g. the zoom animation) can arrive while syncing; rerun afterwards so the final frame isn't lost.
         guard !isSynchronizing else {
@@ -1439,7 +1555,8 @@ final class WindowSession {
                 let blockers = paneLayout.minimumSizeBlockers(
                     in: currentTargets().values.reduce(.null) { $0.union($1) },
                     paneMinimums: minima, windowMinimums: minimumSizes, assignments: assignments,
-                    sharedTracks: customLayout == nil ? (gridSize.columns, gridSize.rows) : nil)
+                    sharedTracks: customLayout == nil ? (gridSize.columns, gridSize.rows) : nil
+                )
                 rejectedWindows = blockers.isEmpty ? retryingWindows : blockers
                 collapseAfterConstraintFailure()
                 continue
@@ -1487,7 +1604,9 @@ final class WindowSession {
                             CGRect(
                                 origin: requested.origin,
                                 size: CGSize(
-                                    width: max(requested.width, $0.width), height: max(requested.height, $0.height)))
+                                    width: max(requested.width, $0.width), height: max(requested.height, $0.height)
+                                )
+                            )
                         } ?? requested
                     var attempts = 0
                     while !fits(actual, requested: requested),
@@ -1669,7 +1788,8 @@ final class WindowSession {
             if selectedID == id {
                 let app = constraintAppNames(for: [id]) ?? L("対象アプリ")
                 onConstraintWarningCleared?(
-                    L("%@のウィンドウがペインの大きさや位置に合わず、完全には収まりません。", app))
+                    L("%@のウィンドウがペインの大きさや位置に合わず、完全には収まりません。", app)
+                )
             }
         } catch {
             requestedFrames.removeValue(forKey: id)

@@ -65,8 +65,21 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// Until then, managed windows' frames can still be busy apps catching up with the workspace's own change.
     private var workspaceFrameSettleDeadline: TimeInterval = 0
     private static let workspaceFrameSettleInterval: TimeInterval = 1.5
-    private var lastManagedWindowFollowSync = TimeInterval.zero
+    private var managedWindowFollowThrottle = ManagedWindowFollowThrottle(framesPerSecond: 60)
+    private var managedWindowFollowFlushScheduled = false
     private var lastManagedWindowFollowFrame: CGRect?
+    var liveFollowWindowServerSamples: ([CGWindowID]) throws -> [WindowServerWindow] = WindowAccess
+        .windowServerWindows(withIDs:)
+    var liveWindowMover: LiveWindowMover
+    private var liveFollowGeneration: UInt64?
+    private var liveFollowFrames: [UUID: CGRect] = [:]
+    private var liveFollowLeaderFrame: CGRect?
+    private var liveFollowSampledGeneration: UInt64?
+    private var liveFollowSampledFrames: [CGWindowID: WindowServerWindow] = [:]
+    /// AX-acknowledged positions avoid a WindowServer query on every live coverage refresh.
+    private var liveFollowAcknowledgedFrames: [CGWindowID: WindowServerWindow] = [:]
+    private var liveFollowCoverageRefreshThrottle = LiveFollowCoverageRefreshThrottle()
+    private var reportedLiveFollowWriteFailure = false
     /// Set while the workspace frame and its panes change together, so windows are synced once at the end.
     private var deferringWorkspaceSync = false
     private var reportedManagedWindowDragSamplingFailure = false
@@ -124,6 +137,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     var managedWindowMoveAction: ManagedWindowMoveAction = .returnToPane {
         didSet {
             if oldValue != managedWindowMoveAction {
+                endLiveFollowMove(waitForPendingWrites: false)
                 managedWindowDrag = nil
                 settlingManagedWindowID = nil
                 tiledManagedWindows.removeAll()
@@ -176,6 +190,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     init(name: String, access: WindowAccessClient = WindowAccessClient(), audio: AudioPlaybackMonitor? = nil) {
         self.name = name
         session = WindowSession(access: access)
+        liveWindowMover = LiveWindowMover(setPosition: access.setPosition)
         self.audio = audio ?? .shared
         window = WorkspaceWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
@@ -758,6 +773,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspaceFrameInteractionActive = true
         // A window left out of syncing, e.g. one whose late frame was taken for a resize, follows the workspace again.
         guard let id = managedWindowDrag?.id ?? settlingManagedWindowID else { return }
+        endLiveFollowMove(waitForPendingWrites: false)
         managedWindowDrag = nil
         settlingManagedWindowID = nil
         session.expectPaneFrame(for: id)
@@ -987,14 +1003,18 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     private func startManagedWindowDrag(_ drag: ManagedWindowDrag) {
+        endLiveFollowMove(waitForPendingWrites: false)
         if let id = settlingManagedWindowID {
             settlingManagedWindowID = nil
             session.expectPaneFrame(for: id)
         }
         settledSyncGeneration += 1
-        lastManagedWindowFollowSync = 0
+        let frameRate = window.screen?.maximumFramesPerSecond ?? NSScreen.main?.maximumFramesPerSecond ?? 60
+        managedWindowFollowThrottle = ManagedWindowFollowThrottle(framesPerSecond: frameRate)
+        managedWindowFollowFlushScheduled = false
         lastManagedWindowFollowFrame = nil
         reportedManagedWindowDragSamplingFailure = false
+        reportedLiveFollowWriteFailure = false
         releasedManagedWindowMove = nil
         managedWindowDrag = drag
     }
@@ -1036,12 +1056,23 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     var isTrackingManagedWindowDrag: Bool { managedWindowDrag != nil }
+    var managedWindowDragWindowID: CGWindowID? { managedWindowDrag?.windowID }
 
     func updateManagedWindowDrag(using windows: [WindowServerWindow], mouseButtonDown: Bool) {
         guard let drag = managedWindowDrag, mouseButtonDown,
               let window = windows.first(where: { $0.id == drag.windowID && $0.processID == drag.processID })
         else { return }
         concealDraggedWindowPane(stackedWindows: windows)
+        updateManagedWindowDrag(using: window, mouseButtonDown: mouseButtonDown)
+    }
+
+    func updateManagedWindowDrag(using window: WindowServerWindow, mouseButtonDown: Bool) {
+        guard let drag = managedWindowDrag, mouseButtonDown,
+              window.id == drag.windowID, window.processID == drag.processID
+        else { return }
+        if drag.inFrontOfWorkspace == nil {
+            concealDraggedWindowPane(stackedWindows: (try? WindowAccess.windowServerWindows()) ?? [])
+        }
         // Move each edge of the AX frame as far as the WindowServer frame's, which can differ by rounding.
         let start = drag.startFrame
         let sample = window.frame
@@ -1060,12 +1091,33 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private func updateManagedWindowDrag(with frame: CGRect, mouseButtonDown: Bool) {
         guard let drag = managedWindowDrag, mouseButtonDown, frame.width > 0, frame.height > 0 else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastManagedWindowFollowSync >= 1.0 / 60 else { return }
+        guard let frame = managedWindowFollowThrottle.submit(frame, at: now) else {
+            scheduleManagedWindowFollowFlush()
+            return
+        }
+        applyManagedWindowDragFrame(frame, drag: drag)
+    }
+
+    private func scheduleManagedWindowFollowFlush() {
+        guard !managedWindowFollowFlushScheduled,
+              let delay = managedWindowFollowThrottle.timeUntilNextFrame(at: ProcessInfo.processInfo.systemUptime)
+        else { return }
+        managedWindowFollowFlushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.managedWindowFollowFlushScheduled = false
+            guard let drag = self.managedWindowDrag,
+                  let frame = self.managedWindowFollowThrottle.flush(at: ProcessInfo.processInfo.systemUptime)
+            else { return }
+            self.applyManagedWindowDragFrame(frame, drag: drag)
+        }
+    }
+
+    private func applyManagedWindowDragFrame(_ frame: CGRect, drag: ManagedWindowDrag) {
         if let last = lastManagedWindowFollowFrame,
            abs(frame.minX - last.minX) + abs(frame.minY - last.minY)
            + abs(frame.maxX - last.maxX) + abs(frame.maxY - last.maxY) < 1
         { return }
-        lastManagedWindowFollowSync = now
         lastManagedWindowFollowFrame = frame
         let start = drag.startFrame
         let widthChange = abs(frame.width - start.width)
@@ -1077,7 +1129,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         }
         if widthChange <= 2, heightChange <= 2 {
             let offset = CGVector(dx: frame.minX - start.minX, dy: frame.minY - start.minY)
-            applyLiveManagedWindowInteraction(nil, offset: hypot(offset.dx, offset.dy) >= 4 ? offset : .zero)
+            if hypot(offset.dx, offset.dy) >= 4 || session.isLiveFollowMoveActive {
+                applyLiveManagedWindowMove(offset, leaderFrame: frame, drag: drag)
+            } else {
+                applyLiveManagedWindowInteraction(nil)
+            }
         } else if widthChange <= Self.frameRounding.width, heightChange <= Self.frameRounding.height {
             // Too small to tell from an app rounding the size.
             applyLiveManagedWindowInteraction(nil)
@@ -1093,6 +1149,137 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 break
             }
         }
+    }
+
+    private func applyLiveManagedWindowMove(_ offset: CGVector, leaderFrame: CGRect, drag: ManagedWindowDrag) {
+        guard !suspended, picker == nil, !quitting else { return }
+        if drag.inFrontOfWorkspace == nil {
+            concealDraggedWindowPane(stackedWindows: (try? WindowAccess.windowServerWindows()) ?? [])
+        }
+        session.beginLiveFollowMove(excluding: drag.id)
+        window.moveWorkspace(to: NSPoint(
+            x: drag.workspaceFrame.minX + offset.dx,
+            y: drag.workspaceFrame.minY - offset.dy
+        ))
+        managedWindowDrag?.liveInteraction = nil
+        let move = session.followMove(by: offset, excluding: drag.id)
+        liveFollowFrames = move.frames
+        liveFollowLeaderFrame = leaderFrame
+        let generation = liveFollowGeneration ?? liveWindowMover.beginGeneration()
+        if liveFollowGeneration == nil {
+            liveFollowSampledGeneration = nil
+            liveFollowSampledFrames.removeAll()
+            liveFollowAcknowledgedFrames.removeAll()
+        }
+        liveFollowGeneration = generation
+        for request in move.requests {
+            liveWindowMover.submit(
+                processID: request.processID, windowID: request.windowID, element: request.element,
+                position: request.frame.origin, generation: generation
+            ) { [weak self] error in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.liveWindowMover.complete(
+                        processID: request.processID, windowID: request.windowID,
+                        position: request.frame.origin, generation: generation
+                    )
+                    if let error {
+                        WindowAccess.logger.error(
+                            "Could not move a managed window during live follow: \(error.localizedDescription, privacy: .public)"
+                        )
+                    }
+                    guard self.liveFollowGeneration == generation else { return }
+                    if let error {
+                        self.session.liveFollowWriteFailed(for: request.managedID, frame: request.frame)
+                        if !self.reportedLiveFollowWriteFailure {
+                            self.reportedLiveFollowWriteFailure = true
+                            self.showNotice(.attention(error.localizedDescription))
+                        }
+                    } else {
+                        self.liveFollowAcknowledgedFrames[request.windowID] = WindowServerWindow(
+                            id: request.windowID, processID: request.processID, frame: request.frame
+                        )
+                    }
+                    if self.session.liveFollowWindowIDs.contains(where: { $0.windowID == request.windowID }) {
+                        self.scheduleLiveFollowCoverageRefresh(generation: generation)
+                    }
+                }
+            }
+        }
+        refreshLiveFollowCoverage()
+        liveWindowMover.startPendingWrites()
+    }
+
+    private func endLiveFollowMove(waitForPendingWrites: Bool) {
+        if waitForPendingWrites {
+            _ = liveWindowMover.waitUntilIdle(timeout: 0.05)
+        }
+        if liveFollowGeneration != nil { liveWindowMover.advanceGeneration() }
+        liveFollowGeneration = nil
+        liveFollowFrames = [:]
+        liveFollowLeaderFrame = nil
+        liveFollowSampledGeneration = nil
+        liveFollowSampledFrames.removeAll()
+        liveFollowAcknowledgedFrames.removeAll()
+        session.endLiveFollowMove()
+    }
+
+    private func scheduleLiveFollowCoverageRefresh(generation: UInt64) {
+        guard liveFollowCoverageRefreshThrottle.schedule(for: generation) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 120) { [weak self] in
+            guard let self, self.liveFollowCoverageRefreshThrottle.finish(for: generation),
+                  self.liveFollowGeneration == generation
+            else { return }
+            self.refreshLiveFollowCoverage()
+        }
+    }
+
+    private func refreshLiveFollowCoverage() {
+        guard let drag = managedWindowDrag, let leaderFrame = liveFollowLeaderFrame else { return }
+        let visibleWindows = session.liveFollowWindowIDs
+        let windowIDs = visibleWindows.map(\.windowID)
+            + (drag.inFrontOfWorkspace == false ? [drag.windowID] : [])
+        let expectedPositions = liveWindowMover.expectedPositions(for: windowIDs)
+        var renderedWindows = liveFollowSampledFrames
+        renderedWindows.merge(liveFollowAcknowledgedFrames) { _, acknowledged in acknowledged }
+        if let generation = liveFollowGeneration, liveFollowSampledGeneration != generation {
+            liveFollowSampledGeneration = generation
+            do {
+                for sample in try liveFollowWindowServerSamples(windowIDs) {
+                    liveFollowSampledFrames[sample.id] = sample
+                    renderedWindows[sample.id] = sample
+                }
+            } catch {
+                managedWindowDragSamplingFailed(error)
+            }
+        }
+        if drag.inFrontOfWorkspace == false {
+            renderedWindows[drag.windowID] = WindowServerWindow(
+                id: drag.windowID, processID: drag.processID, frame: leaderFrame
+            )
+        }
+        let managedByID = Dictionary(uniqueKeysWithValues: visibleWindows.map { ($0.managedID, $0) })
+        let screenTop = NSScreen.screens.first?.frame.maxY ?? 0
+        var coverage: [Int: CGRect] = [:]
+        for (index, id) in session.cells.enumerated() {
+            guard let id else { continue }
+            let requested = id == drag.id ? leaderFrame : liveFollowFrames[id]
+            let windowID = id == drag.id ? drag.windowID : managedByID[id]?.windowID
+            let processID = id == drag.id ? drag.processID : managedByID[id]?.processID
+            guard let requested, let windowID, let processID,
+                  let rendered = renderedWindows[windowID], rendered.processID == processID,
+                  let confirmedCoverage = WindowGeometry.confirmedCoverage(
+                      for: requested, renderedFrames: [rendered.frame]
+                  )
+            else { continue }
+            var confirmed = confirmedCoverage
+            for position in expectedPositions[windowID] ?? [] {
+                confirmed = confirmed.intersection(CGRect(origin: position, size: requested.size))
+            }
+            guard !confirmed.isNull, !confirmed.isEmpty else { continue }
+            coverage[index] = WindowGeometry.screenRect(from: confirmed, primaryScreenTop: screenTop)
+        }
+        workspace.presentFrames(coverage)
     }
 
     /// Gives the workspace back its size from before its window's tile once macOS gave the dragged window back its own,
@@ -1148,6 +1335,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// Only the dragged window's pane changes size: its inner edges that are not being dragged stay where they were.
     private func applyLiveManagedWindowInteraction(_ interaction: ManagedWindowInteraction?, offset: CGVector = .zero) {
         guard let drag = managedWindowDrag else { return }
+        endLiveFollowMove(waitForPendingWrites: true)
         // Notifications can move the workspace before the WindowServer list was sampled for this drag.
         if drag.inFrontOfWorkspace == nil {
             concealDraggedWindowPane(stackedWindows: (try? WindowAccess.windowServerWindows()) ?? [])
@@ -1304,6 +1492,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     func finishManagedWindowDrag() {
         guard let drag = managedWindowDrag else { return }
+        endLiveFollowMove(waitForPendingWrites: true)
         reportedManagedWindowDragSamplingFailure = false
         guard managedWindowMoveAction == .follow,
               !suspended, !quitting, !window.isMiniaturized, picker == nil, window.attachedSheet == nil

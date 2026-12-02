@@ -177,6 +177,35 @@ struct ManagedWindowPress {
     }
 }
 
+/// Routes WindowServer samples to workspaces following a managed window.
+@MainActor
+struct ManagedWindowFollowInput {
+    var windowsWithIDs: ([CGWindowID]) throws -> [WindowServerWindow] = WindowAccess.windowServerWindows(withIDs:)
+
+    func update(using windows: [WindowServerWindow], controllers: [WorkspaceController]) {
+        controllers.filter(\.isTrackingManagedWindowDrag).forEach {
+            $0.updateManagedWindowDrag(using: windows, mouseButtonDown: true)
+        }
+    }
+
+    func updateLatestFrames(controllers: [WorkspaceController]) {
+        let tracking = controllers.filter(\.isTrackingManagedWindowDrag)
+        let ids = Set(tracking.compactMap(\.managedWindowDragWindowID))
+        guard !ids.isEmpty else { return }
+        do {
+            let windows = try windowsWithIDs(Array(ids))
+            for controller in tracking {
+                guard let id = controller.managedWindowDragWindowID,
+                      let window = windows.first(where: { $0.id == id })
+                else { continue }
+                controller.updateManagedWindowDrag(using: window, mouseButtonDown: true)
+            }
+        } catch {
+            tracking.forEach { $0.managedWindowDragSamplingFailed(error) }
+        }
+    }
+}
+
 /// Adds another app's window to a workspace when it is dragged onto the workspace's tab bar. AppKit receives no
 /// events for other apps' drags, so this samples WindowServer frames while the mouse button is down.
 @MainActor

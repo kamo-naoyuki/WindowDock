@@ -167,7 +167,8 @@ enum WindowSessionSmoke {
 
     private static func fixture(
         registering indexes: [Int] = [0, 1, 2], windowCount: Int = 4,
-        sharedModel: Model? = nil) -> (WindowSession, Model) {
+        sharedModel: Model? = nil
+    ) -> (WindowSession, Model) {
         let model = sharedModel ?? Model(windowCount: windowCount)
         let session = WindowSession(access: access(for: model))
         session.targetFrame = { model.target }
@@ -1813,8 +1814,10 @@ enum WindowSessionSmoke {
 
         func run(
             dragging number: CGWindowID, windowID: @escaping (AXUIElement) -> CGWindowID?,
-            releaseOutside: Bool = false, coveredByOverlay: Bool = false) -> (
-            shownBeforeHover: Bool, shown: Bool, finished: Bool) {
+            releaseOutside: Bool = false, coveredByOverlay: Bool = false
+        ) -> (
+            shownBeforeHover: Bool, shown: Bool, finished: Bool
+        ) {
             let coordinator = WorkspaceWindowDrop { [controller] }
             var pointer = WorkspaceWindowDrop.Pointer(location: .zero, buttonDown: false)
             var frame = start
@@ -3968,8 +3971,23 @@ enum WindowSessionSmoke {
 
     static func runManagedWindowFollowChecks() -> [String] {
         let model = Model(windowCount: 2)
-        let controller = WorkspaceController(name: "Window follow \(UUID())", access: access(for: model))
+        var client = access(for: model)
+        client.windowID = { element in
+            model.windows.firstIndex { CFEqual($0.element, element) }.map { CGWindowID($0 + 1) }
+        }
+        let controller = WorkspaceController(name: "Window follow \(UUID())", access: client)
+        var liveFollowSampleCalls = 0
         controller.managedWindowMoveAction = .follow
+        controller.liveFollowWindowServerSamples = { ids in
+            liveFollowSampleCalls += 1
+            return model.windows.enumerated().compactMap { index, window in
+                guard ids.contains(CGWindowID(index + 1)) else { return nil }
+                return WindowServerWindow(
+                    id: CGWindowID(index + 1), processID: ProcessInfo.processInfo.processIdentifier,
+                    frame: window.frame, layer: 0
+                )
+            }
+        }
         defer {
             controller.quitting = true
             controller.window.orderOut(nil)
@@ -4005,6 +4023,8 @@ enum WindowSessionSmoke {
         model.windows[0].frame.origin.y += 30
         let firstSample = WindowServerWindow(id: 1, processID: processID, frame: model.windows[0].frame)
         controller.updateManagedWindowDrag(using: [firstSample], mouseButtonDown: true)
+        _ = controller.liveWindowMover.waitUntilIdle(timeout: 1)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         let firstWorkspaceDelta = CGPoint(
             x: controller.window.frame.minX - workspaceStart.minX,
             y: controller.window.frame.minY - workspaceStart.minY
@@ -4031,6 +4051,9 @@ enum WindowSessionSmoke {
         )
         if abs(lastWorkspaceDelta.x - 90) > 1 || abs(lastWorkspaceDelta.y + 45) > 1 {
             failures.append("a later drag sample did not update the live workspace offset: \(lastWorkspaceDelta)")
+        }
+        if liveFollowSampleCalls != 1 {
+            failures.append("live-follow coverage sampled WindowServer \(liveFollowSampleCalls) times in one drag")
         }
         controller.finishManagedWindowDrag()
 
@@ -4751,12 +4774,14 @@ enum WindowSessionSmoke {
                 "right", stride(from: content.bounds.midY, to: content.bounds.minY, by: -2)
                     .map { NSPoint(x: content.bounds.maxX - 2, y: $0) }.first(where: isFreeSpace),
                 CGVector(dx: 50, dy: 0),
-                NSRect(x: lowered.minX, y: lowered.minY, width: lowered.width + 50, height: lowered.height)),
+                NSRect(x: lowered.minX, y: lowered.minY, width: lowered.width + 50, height: lowered.height)
+            ),
             (
                 "top", stride(from: content.bounds.midX, to: content.bounds.maxX - 40, by: 4)
                     .map { NSPoint(x: $0, y: content.bounds.maxY - 2) }.first(where: isFreeSpace),
                 CGVector(dx: 0, dy: 30),
-                NSRect(x: lowered.minX, y: lowered.minY, width: lowered.width, height: lowered.height + 30)),
+                NSRect(x: lowered.minX, y: lowered.minY, width: lowered.width, height: lowered.height + 30)
+            ),
         ]
         for (edge, point, offset, expected) in bandPoints {
             controller.window.setWorkspaceFrame(lowered)
@@ -4971,7 +4996,11 @@ enum WindowSessionSmoke {
     /// is dragged; otherwise the windows behind the workspace show through where the pane lags.
     static func runManagedWindowDragConcealmentChecks() -> [String] {
         let model = Model(windowCount: 2)
-        let controller = WorkspaceController(name: "Drag concealment \(UUID())", access: access(for: model))
+        var client = access(for: model)
+        client.windowID = { element in
+            model.windows.firstIndex { CFEqual($0.element, element) }.map { CGWindowID($0 + 1) }
+        }
+        let controller = WorkspaceController(name: "Drag concealment \(UUID())", access: client)
         controller.managedWindowMoveAction = .follow
         defer {
             controller.quitting = true
@@ -5008,6 +5037,14 @@ enum WindowSessionSmoke {
                 id: CGWindowID(controller.window.windowNumber), processID: processID, frame: controller.window.frame
             )
         }
+        controller.liveFollowWindowServerSamples = { ids in
+            model.windows.enumerated().compactMap { index, window in
+                guard ids.contains(CGWindowID(index + 1)) else { return nil }
+                return WindowServerWindow(
+                    id: CGWindowID(index + 1), processID: processID, frame: window.frame, layer: 0
+                )
+            }
+        }
         guard controller.beginManagedWindowDrag(windowServerWindow: leaderSample()) else {
             return ["drag-concealment fixture could not capture its leader"]
         }
@@ -5015,6 +5052,8 @@ enum WindowSessionSmoke {
         model.windows[leader].frame.origin.x += 60
         // The WindowServer lists windows front to back.
         controller.updateManagedWindowDrag(using: [leaderSample(), workspaceSample()], mouseButtonDown: true)
+        _ = controller.liveWindowMover.waitUntilIdle(timeout: 1)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         if reveals(0) {
             failures.append("the dragged window's pane let the windows behind the workspace show through")
         }
@@ -5026,6 +5065,8 @@ enum WindowSessionSmoke {
         model.windows[leader].frame.origin.x += 30
         RunLoop.current.run(until: Date().addingTimeInterval(0.03))
         controller.updateManagedWindowDrag(using: [workspaceSample(), leaderSample()], mouseButtonDown: true)
+        _ = controller.liveWindowMover.waitUntilIdle(timeout: 1)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         if !reveals(0) {
             failures.append("a dragged window behind the workspace was hidden by its pane")
         }
@@ -6113,7 +6154,8 @@ enum WindowSessionSmoke {
                         x: 200 + CGFloat(index % size.columns) * (width + 32),
                         y: 160 + CGFloat(index / size.columns) * (height + 32),
                         width: width, height: height
-                    ))
+                    )
+                )
             }
         )
     }
@@ -6406,7 +6448,8 @@ enum WindowSessionSmoke {
         failures += checkAutoHiddenWindowButtons()
         failures += checkKeyboardShortcutSettingsWindow()
         func key(
-            _ flags: NSEvent.ModifierFlags = .control, code: UInt16 = 48, characters: String = "\t") -> NSEvent {
+            _ flags: NSEvent.ModifierFlags = .control, code: UInt16 = 48, characters: String = "\t"
+        ) -> NSEvent {
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: 0, context: nil, characters: characters,
@@ -6931,5 +6974,65 @@ enum WindowSessionSmoke {
             failures.append("partial suspension could not be resumed")
         }
         return failures
+    }
+
+    static func runLiveWindowMoverChecks() -> [String] {
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stored: [CGFloat] = []
+
+            func append(_ value: CGFloat) {
+                lock.lock()
+                stored.append(value)
+                lock.unlock()
+            }
+
+            var values: [CGFloat] {
+                lock.lock()
+                defer { lock.unlock() }
+                return stored
+            }
+        }
+
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let recorder = Recorder()
+        let mover = LiveWindowMover(setPosition: { _, position in
+            if position.x == 1 {
+                started.signal()
+                _ = release.wait(timeout: .now() + 1)
+            }
+            recorder.append(position.x)
+        })
+        let element = AXUIElementCreateSystemWide()
+        let generation = mover.beginGeneration()
+        mover.submit(
+            processID: 1, windowID: 1, element: element, position: CGPoint(x: 1, y: 0),
+            generation: generation, completion: { _ in }
+        )
+        mover.startPendingWrites()
+        guard started.wait(timeout: .now() + 1) == .success else {
+            release.signal()
+            return ["live window mover did not start its first write"]
+        }
+        mover.submit(
+            processID: 1, windowID: 1, element: element, position: CGPoint(x: 2, y: 0),
+            generation: generation, completion: { _ in }
+        )
+        mover.submit(
+            processID: 1, windowID: 1, element: element, position: CGPoint(x: 3, y: 0),
+            generation: generation, completion: { _ in }
+        )
+        release.signal()
+        guard mover.waitUntilIdle(timeout: 1) else { return ["live window mover did not drain its queue"] }
+        let nextGeneration = mover.beginGeneration()
+        mover.submit(
+            processID: 1, windowID: 1, element: element, position: CGPoint(x: 4, y: 0),
+            generation: nextGeneration, completion: { _ in }
+        )
+        mover.advanceGeneration()
+        mover.startPendingWrites()
+        guard mover.waitUntilIdle(timeout: 1) else { return ["live window mover did not cancel its stale request"] }
+        return recorder.values == [1, 3] ? [] : ["live window mover did not coalesce or invalidate positions"]
     }
 }

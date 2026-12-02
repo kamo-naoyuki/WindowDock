@@ -43,7 +43,8 @@ enum WindowAccess {
         let error = AXUIElementIsAttributeSettable(element, attribute as CFString, &writable)
         guard error == .success, writable.boolValue else {
             throw WindowAccessError(
-                operation: L("%@の操作（このウィンドウは非対応）", attribute), code: error == .success ? .attributeUnsupported : error)
+                operation: L("%@の操作（このウィンドウは非対応）", attribute), code: error == .success ? .attributeUnsupported : error
+            )
         }
     }
 
@@ -102,7 +103,8 @@ enum WindowAccess {
             } catch {
                 logger
                     .error(
-                        "Could not restore Enhanced UI after a failed frame change: \(error.localizedDescription, privacy: .public)")
+                        "Could not restore Enhanced UI after a failed frame change: \(error.localizedDescription, privacy: .public)"
+                    )
             }
             throw frameError
         }
@@ -120,11 +122,13 @@ enum WindowAccess {
 
     private static func setEnhancedUI(_ enabled: Bool, on application: AXUIElement, attribute: String) throws {
         let result = AXUIElementSetAttributeValue(
-            application, attribute as CFString, enabled ? kCFBooleanTrue : kCFBooleanFalse)
+            application, attribute as CFString, enabled ? kCFBooleanTrue : kCFBooleanFalse
+        )
         guard let actual = try WindowAccess.value(application, attribute) as? Bool, actual == enabled else {
             throw WindowAccessError(
                 operation: L("拡張UI状態の変更"),
-                code: result == .success ? .cannotComplete : result)
+                code: result == .success ? .cannotComplete : result
+            )
         }
     }
 
@@ -187,14 +191,16 @@ enum WindowAccess {
         try focus(
             element, applicationElement: AXUIElementCreateApplication(application.processIdentifier),
             setAttribute: set, raiseWindow: raise,
-            activateFrontWindowOnly: { activateFrontWindowOnly(application.processIdentifier) })
+            activateFrontWindowOnly: { activateFrontWindowOnly(application.processIdentifier) }
+        )
     }
 
     static func focus(
         _ element: AXUIElement, applicationElement: AXUIElement,
         setAttribute: (AXUIElement, String, CFTypeRef) throws -> Void,
         raiseWindow: (AXUIElement) throws -> Void,
-        activateFrontWindowOnly: () -> Bool) throws {
+        activateFrontWindowOnly: () -> Bool
+    ) throws {
         try? setAttribute(element, kAXMainAttribute, kCFBooleanTrue)
         try? setAttribute(element, kAXFocusedAttribute, kCFBooleanTrue)
         // Front-window-only activation brings forward the app's frontmost window, so that must be the target.
@@ -219,7 +225,8 @@ enum WindowAccess {
         else { return nil }
         return (
             unsafeBitCast(getProcess, to: GetProcessForPIDFunction.self),
-            unsafeBitCast(setFront, to: SetFrontProcessWithOptionsFunction.self))
+            unsafeBitCast(setFront, to: SetFrontProcessWithOptionsFunction.self)
+        )
     }()
 
     /// Activates an application like clicking one of its windows: only its frontmost window comes forward.
@@ -257,7 +264,8 @@ private final class WindowNotificationContext {
     init(
         onFocusChange: @escaping @Sendable () -> Void,
         onWindowChange: @escaping @Sendable (AXUIElement) -> Void,
-        onWindowRestore: @escaping @Sendable (AXUIElement) -> Void) {
+        onWindowRestore: @escaping @Sendable (AXUIElement) -> Void
+    ) {
         self.onFocusChange = onFocusChange
         self.onWindowChange = onWindowChange
         self.onWindowRestore = onWindowRestore
@@ -265,7 +273,8 @@ private final class WindowNotificationContext {
 }
 
 private func windowObserverCallback(
-    _ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?) {
+    _ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?
+) {
     guard let refcon else { return }
     let context = Unmanaged<WindowNotificationContext>.fromOpaque(refcon).takeUnretainedValue()
     if notification as String == kAXFocusedWindowChangedNotification {
@@ -293,7 +302,8 @@ final class WindowEventObserver {
     init?(
         application: NSRunningApplication, onFocusChange: @escaping @Sendable () -> Void,
         onWindowChange: @escaping @Sendable (AXUIElement) -> Void,
-        onWindowRestore: @escaping @Sendable (AXUIElement) -> Void) {
+        onWindowRestore: @escaping @Sendable (AXUIElement) -> Void
+    ) {
         let pid = application.processIdentifier
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.3)
@@ -304,13 +314,16 @@ final class WindowEventObserver {
             return nil
         }
         let context = WindowNotificationContext(
-            onFocusChange: onFocusChange, onWindowChange: onWindowChange, onWindowRestore: onWindowRestore)
+            onFocusChange: onFocusChange, onWindowChange: onWindowChange, onWindowRestore: onWindowRestore
+        )
         let registered = Self.applicationNotifications.filter { notification in
             let error = AXObserverAddNotification(
-                createdObserver, appElement, notification as CFString, Unmanaged.passUnretained(context).toOpaque())
+                createdObserver, appElement, notification as CFString, Unmanaged.passUnretained(context).toOpaque()
+            )
             if error != .success {
                 WindowAccess.logger.debug(
-                    "Could not register \(notification, privacy: .public) for PID \(pid): \(error.rawValue)")
+                    "Could not register \(notification, privacy: .public) for PID \(pid): \(error.rawValue)"
+                )
             }
             return error == .success
         }
@@ -337,7 +350,8 @@ final class WindowEventObserver {
         for element in windows where !minimizableWindows.contains(where: { CFEqual($0, element) }) {
             let errors = Self.windowNotifications.map {
                 AXObserverAddNotification(
-                    observer, element, $0 as CFString, Unmanaged.passUnretained(context).toOpaque())
+                    observer, element, $0 as CFString, Unmanaged.passUnretained(context).toOpaque()
+                )
             }
             for error in errors where error != .success && error != .notificationAlreadyRegistered {
                 WindowAccess.logger.debug("Could not observe minimizing of a window: \(error.rawValue)")
@@ -366,7 +380,8 @@ private final class WindowCreationContext {
 }
 
 private func windowCreationCallback(
-    _ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?) {
+    _ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?
+) {
     guard let refcon else { return }
     Unmanaged<WindowCreationContext>.fromOpaque(refcon).takeUnretainedValue().onCreate(element)
 }
@@ -392,7 +407,8 @@ final class WindowCreationObserver {
         let context = WindowCreationContext(onCreate: onCreate)
         let error = AXObserverAddNotification(
             createdObserver, appElement, kAXWindowCreatedNotification as CFString,
-            Unmanaged.passUnretained(context).toOpaque())
+            Unmanaged.passUnretained(context).toOpaque()
+        )
         guard error == .success || error == .notificationAlreadyRegistered else {
             WindowAccess.logger.debug("Could not register window creation for PID \(pid): \(error.rawValue)")
             return nil
@@ -482,7 +498,8 @@ final class BrowserTabStripReader: @unchecked Sendable {
 
     func observe(
         _ pid: pid_t, onChange: @escaping @MainActor @Sendable () -> Void,
-        completion: @escaping @MainActor @Sendable (AnyObject?) -> Void) {
+        completion: @escaping @MainActor @Sendable (AnyObject?) -> Void
+    ) {
         queue.async { [queue] in
             let context = BrowserTabContext(onChange: onChange)
             let registration = BrowserTabObserver.register(pid: pid, context: context)
@@ -582,7 +599,8 @@ final class BrowserTabStripReader: @unchecked Sendable {
                     kAXTitleAttribute,
                     kAXDescriptionAttribute,
                     kAXChildrenAttribute
-                ])
+                ]
+            )
             if error == .cannotComplete { return nil }
             guard error == .success, tab[0] as? String == "AXTabButton",
                   (tab[1] as? [String])?.contains("Tab") == true
@@ -602,7 +620,8 @@ final class BrowserTabStripReader: @unchecked Sendable {
     /// Reads attributes in one call; those the element lacks are nil. The error is the element's, such as
     /// `.invalidUIElement` once it's gone or `.cannotComplete` when the app doesn't answer.
     private static func values(
-        of element: AXUIElement, _ attributes: [String]) -> (error: AXError, values: [CFTypeRef?]) {
+        of element: AXUIElement, _ attributes: [String]
+    ) -> (error: AXError, values: [CFTypeRef?]) {
         AXUIElementSetMessagingTimeout(element, 0.5)
         var result: CFArray?
         let error = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &result)
@@ -631,7 +650,8 @@ private final class BrowserTabContext {
 }
 
 private func browserTabCallback(
-    _ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?) {
+    _ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?
+) {
     guard let refcon else { return }
     let context = Unmanaged<BrowserTabContext>.fromOpaque(refcon).takeUnretainedValue()
     MainActor.assumeIsolated { context.onChange() }
@@ -657,7 +677,8 @@ private final class BrowserTabObserver {
         }
         let error = AXObserverAddNotification(
             createdObserver, appElement, kAXTitleChangedNotification as CFString,
-            Unmanaged.passUnretained(context).toOpaque())
+            Unmanaged.passUnretained(context).toOpaque()
+        )
         guard error == .success || error == .notificationAlreadyRegistered else {
             WindowAccess.logger.debug("Could not register title changes for PID \(pid): \(error.rawValue)")
             return nil
@@ -746,7 +767,29 @@ extension WindowAccess {
     static func windowServerWindows() throws -> [WindowServerWindow] {
         guard
             let entries = CGWindowListCopyWindowInfo(
-                [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+                [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+            ) as? [[String: Any]]
+        else {
+            throw WindowAccessError(operation: L("移動中ウィンドウの検出"), code: .cannotComplete)
+        }
+        return entries.compactMap { entry in
+            guard let layer = entry[kCGWindowLayer as String] as? Int,
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let id = entry[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
+                  let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds),
+                  !frame.isEmpty, !frame.isInfinite
+            else { return nil }
+            return WindowServerWindow(id: id, processID: pid, frame: frame, layer: layer)
+        }
+    }
+
+    static func windowServerWindows(withIDs ids: [CGWindowID]) throws -> [WindowServerWindow] {
+        guard !ids.isEmpty else { return [] }
+        var pointers: [UnsafeRawPointer?] = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+        guard let array = CFArrayCreate(nil, &pointers, pointers.count, nil),
+              let entries = CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]]
         else {
             throw WindowAccessError(operation: L("移動中ウィンドウの検出"), code: .cannotComplete)
         }
@@ -910,7 +953,8 @@ extension WindowAccess {
     /// Windows that any workspace already manages are never taken, even when they are the app's only other window.
     static func reresolve(
         _ stale: WindowCandidate, among windows: [WindowCandidate],
-        isClaimed: (WindowCandidate) -> Bool) -> WindowCandidate? {
+        isClaimed: (WindowCandidate) -> Bool
+    ) -> WindowCandidate? {
         let unclaimed = windows.filter { !isClaimed($0) }
         let titled = unclaimed.filter { $0.title == stale.title }
         if titled.count == 1 { return titled[0] }
@@ -948,7 +992,8 @@ extension WindowAccess {
                 }
             } catch {
                 logger.error(
-                    "\(app.localizedName ?? "App", privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    "\(app.localizedName ?? "App", privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
                 scan.failedApplications.append(app.localizedName ?? "App")
             }
         }
@@ -1080,7 +1125,8 @@ extension WindowAccess {
                 performsAction: submenu.isEmpty && (identified ? row[2] != nil : !title.isEmpty),
                 isChecked: !(row[3] as? String ?? "").isEmpty,
                 isAlternate: row[4].map { !CFEqual($0, element) } ?? false,
-                submenu: submenu)
+                submenu: submenu
+            )
         }
     }
 

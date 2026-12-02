@@ -30,7 +30,8 @@ private final class TabLayoutDragInfo: NSObject, NSDraggingInfo {
     func enumerateDraggingItems(
         options: NSDraggingItemEnumerationOptions, for view: NSView?,
         classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
-        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
 }
 
 private final class TitlebarControlProbe: NSButton {
@@ -96,11 +97,13 @@ private final class MenuTrackingProbe: NSObject {
         self.fallback = fallback
         menu = nil
         NotificationCenter.default.addObserver(
-            self, selector: #selector(began(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+            self, selector: #selector(began(_:)), name: NSMenu.didBeginTrackingNotification, object: nil
+        )
         defer { NotificationCenter.default.removeObserver(self) }
         // Never leave a menu open waiting for a person if tracking was not reported.
         let guardTimer = Timer(
-            timeInterval: 3, target: self, selector: #selector(cancelFallback), userInfo: nil, repeats: false)
+            timeInterval: 3, target: self, selector: #selector(cancelFallback), userInfo: nil, repeats: false
+        )
         RunLoop.main.add(guardTimer, forMode: .common)
         defer { guardTimer.invalidate() }
         open()
@@ -369,7 +372,8 @@ enum TabLayoutSmoke {
                 dockChoices.append((path, url))
                 return [WindowCandidate(element: AXUIElementCreateApplication(910_900), application: .current,
                                         title: "Dock window")]
-            }, applications: { apps }, autoGroup: autoGroup)
+            }, applications: { apps }, autoGroup: autoGroup
+        )
         let size = NSSize(width: 420, height: 360)
         let host = NSHostingView(rootView: page.frame(width: size.width, height: size.height)
             .environment(\.accessibilityEnabled, true))
@@ -436,7 +440,8 @@ enum TabLayoutSmoke {
                 guard let event = NSEvent.mouseEvent(
                     with: type, location: NSPoint(x: frame.midX, y: frame.midY), modifierFlags: modifiers,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                    eventNumber: 1, clickCount: 1, pressure: 1) else { return false }
+                    eventNumber: 1, clickCount: 1, pressure: 1
+                ) else { return false }
                 NSApp.postEvent(event, atStart: true)
             }
             while let event = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp],
@@ -532,17 +537,18 @@ enum TabLayoutSmoke {
             }
             let tracking = Tracking()
             let observer = NotificationCenter.default.addObserver(
-                forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
-                    guard let menu = note.object as? NSMenu, menu.supermenu == nil else { return }
-                    tracking.menus.append(menu)
-                    // The menu tracks in a nested run loop, so choose from it with a timer that runs there.
-                    let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
-                        if let item = tracking.pick(menu), let owner = item.menu {
-                            owner.performActionForItem(at: owner.index(of: item))
-                        }
-                        menu.cancelTracking()
+                forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
+            ) { note in
+                guard let menu = note.object as? NSMenu, menu.supermenu == nil else { return }
+                tracking.menus.append(menu)
+                // The menu tracks in a nested run loop, so choose from it with a timer that runs there.
+                let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
+                    if let item = tracking.pick(menu), let owner = item.menu {
+                        owner.performActionForItem(at: owner.index(of: item))
                     }
-                    RunLoop.main.add(timer, forMode: .common)
+                    menu.cancelTracking()
+                }
+                RunLoop.main.add(timer, forMode: .common)
             }
             defer { NotificationCenter.default.removeObserver(observer) }
             func describe(_ menu: NSMenu) -> [String] {
@@ -648,7 +654,8 @@ enum TabLayoutSmoke {
                                       return LauncherApplication(
                                           url: url,
                                           name: FileManager.default.displayName(atPath: url.path),
-                                          lastUsed: nil)
+                                          lastUsed: nil
+                                      )
                                   }
                               })
         let windows = (0 ..< 2).map {
@@ -762,7 +769,8 @@ enum TabLayoutSmoke {
                     || visible.origin != viewport.origin || visible.height != viewport.height {
                     failures
                         .append(
-                            "slot \(slot): next × moved from \(point) to \(center), viewport \(viewport) → \(chrome.tabs.visibleRect)")
+                            "slot \(slot): next × moved from \(point) to \(center), viewport \(viewport) → \(chrome.tabs.visibleRect)"
+                        )
                 }
             }
         }
@@ -869,7 +877,8 @@ enum TabLayoutSmoke {
             if chrome.tabs.secondRow != nil || chrome.tabs.visibleRect.height >= 64 {
                 failures
                     .append(
-                        "\(position): wrapping did not collapse: split=\(String(describing: chrome.tabs.secondRow)), strip=\(chrome.tabs.bounds), visible=\(chrome.tabs.visibleRect), widths=\(groups.map { $0.view.frame.width })")
+                        "\(position): wrapping did not collapse: split=\(String(describing: chrome.tabs.secondRow)), strip=\(chrome.tabs.bounds), visible=\(chrome.tabs.visibleRect), widths=\(groups.map { $0.view.frame.width })"
+                    )
             }
         }
         return failures
@@ -995,11 +1004,13 @@ enum TabLayoutSmoke {
         let compactPadding = compactTab.width - tabs[0].select.frame.width
         if compactTab.height >= regularTab.height || compactPadding >= regularPadding {
             failures.append(
-                "compact tabs kept their size: height \(compactTab.height) (was \(regularTab.height)), padding \(compactPadding) (was \(regularPadding))")
+                "compact tabs kept their size: height \(compactTab.height) (was \(regularTab.height)), padding \(compactPadding) (was \(regularPadding))"
+            )
         }
         if chrome.tabs.visibleRect.width <= regularViewport + 100 {
             failures.append(
-                "compact tab bar did not give the tabs the name's and controls' room: \(chrome.tabs.visibleRect.width) (was \(regularViewport))")
+                "compact tab bar did not give the tabs the name's and controls' room: \(chrome.tabs.visibleRect.width) (was \(regularViewport))"
+            )
         }
         guard let handle = chrome.compactControlsHandleScreenFrame else {
             return failures + ["compact tab bar had no handle for its controls"]
@@ -1025,7 +1036,8 @@ enum TabLayoutSmoke {
             failures.append("showing the compact tab bar controls moved the tabs")
         }
         let selectorPoint = chrome.convert(
-            chrome.convert(chrome.columnSelector.bounds, from: chrome.columnSelector), to: chrome.superview)
+            chrome.convert(chrome.columnSelector.bounds, from: chrome.columnSelector), to: chrome.superview
+        )
         if let hit = chrome.hitTest(NSPoint(x: selectorPoint.midX, y: selectorPoint.midY)),
            hit === chrome.columnSelector || hit.isDescendant(of: chrome.columnSelector) {
         } else {
@@ -1034,14 +1046,16 @@ enum TabLayoutSmoke {
         let start = Date()
         chrome.updateCompactControlsHover(
             at: center(chrome.columnSelector),
-            now: start.addingTimeInterval(WorkspaceChromeView.compactControlsHideDelay * 2))
+            now: start.addingTimeInterval(WorkspaceChromeView.compactControlsHideDelay * 2)
+        )
         let away = NSPoint(x: host.frame.minX + 20, y: host.frame.minY + 20)
         chrome.updateCompactControlsHover(at: away, now: start)
         if !chrome.compactControlsRevealed {
             failures.append("compact tab bar controls hid while the pointer was on them or right after it left")
         }
         chrome.updateCompactControlsHover(
-            at: away, now: start.addingTimeInterval(WorkspaceChromeView.compactControlsHideDelay + 0.05))
+            at: away, now: start.addingTimeInterval(WorkspaceChromeView.compactControlsHideDelay + 0.05)
+        )
         if chrome.compactControlsRevealed || !chrome.columnSelector.isHiddenOrHasHiddenAncestor {
             failures.append("compact tab bar controls stayed after the pointer left them")
         }
@@ -1095,7 +1109,8 @@ enum TabLayoutSmoke {
             || abs(tabs[0].view.frame.width - tabs[0].select.frame.width - regularPadding) > 0.5
             || abs(chrome.tabs.visibleRect.width - regularViewport) > 1 {
             failures.append(
-                "turning the compact tab bar off did not restore the tabs: \(tabs[0].view.frame), viewport \(chrome.tabs.visibleRect.width) (was \(regularTab), \(regularViewport))")
+                "turning the compact tab bar off did not restore the tabs: \(tabs[0].view.frame), viewport \(chrome.tabs.visibleRect.width) (was \(regularTab), \(regularViewport))"
+            )
         }
         return failures
     }
@@ -1427,7 +1442,8 @@ enum TabLayoutSmoke {
         var failures: [String] = []
         let first = WorkspaceTabItem(
             id: UUID(), title: "First", toolTip: "Safari — First", selected: true, displayed: true, pinned: true,
-            tabSwitchTarget: true)
+            tabSwitchTarget: true
+        )
         let middle = WorkspaceTabItem(id: UUID(), title: "Middle", selected: false)
         let last = WorkspaceTabItem(id: UUID(), title: "Last", selected: false)
         func settle() {
@@ -1488,24 +1504,27 @@ enum TabLayoutSmoke {
                         || entry.contains(where: { $0.width < width - 1 }) == reduce {
                         failures
                             .append(
-                                "vertical=\(vertical): new tab should pop at \(center), not fly in: \(entry.prefix(4))")
+                                "vertical=\(vertical): new tab should pop at \(center), not fly in: \(entry.prefix(4))"
+                            )
                     }
                 }
                 if next.last?.view !== neighbor || max(abs(before - after), abs(firstBefore - firstAfter)) < 25
                     || sawSlide == reduce || (!vertical && (sawPlus == reduce || abs(plusBefore - plusAfter) < 25)) {
                     failures
                         .append(
-                            "vertical=\(vertical) add=\(adding): first \(firstBefore)→\(firstAfter), last \(before)→\(after), slide=\(sawSlide); + \(plusBefore)→\(plusAfter), slide=\(sawPlus); reduce=\(reduce), samples=\(samples.prefix(4))")
+                            "vertical=\(vertical) add=\(adding): first \(firstBefore)→\(firstAfter), last \(before)→\(after), slide=\(sawSlide); + \(plusBefore)→\(plusAfter), slide=\(sawPlus); reduce=\(reduce), samples=\(samples.prefix(4))"
+                        )
                 }
             }
         }
         let groups = chrome.setTabs([first, last]).map(\.view)
         for group in groups {
             guard group.trackingAreas.contains(where: {
-                $0.owner === group && $0.options.contains([.mouseEnteredAndExited, .inVisibleRect])
-            }), let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
-                                                   timestamp: 0, windowNumber: host.windowNumber,
-                                                   context: nil, eventNumber: 1, trackingNumber: 0, userData: nil),
+                      $0.owner === group && $0.options.contains([.mouseEnteredAndExited, .inVisibleRect])
+                  }), let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                         timestamp: 0, windowNumber: host.windowNumber,
+                                                         context: nil, eventNumber: 1, trackingNumber: 0,
+                                                         userData: nil),
                 let exit = NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [],
                                                   timestamp: 0, windowNumber: host.windowNumber,
                                                   context: nil, eventNumber: 2, trackingNumber: 0, userData: nil)
@@ -1584,7 +1603,8 @@ enum TabLayoutSmoke {
         }
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 100, y: 100, width: 1120, height: 760),
-            styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+            styleMask: [.borderless, .resizable], backing: .buffered, defer: false
+        )
         host.isReleasedWhenClosed = false
         let chrome = WorkspaceChromeView(frame: .zero)
         host.contentView = chrome
@@ -1629,9 +1649,11 @@ enum TabLayoutSmoke {
         settle()
         let shortTitle = chrome.appendTab(title: "Tools", selected: false)
         let iconTitle = chrome.appendTab(
-            title: "Tools", icon: NSImage(size: NSSize(width: 16, height: 16)), selected: false)
+            title: "Tools", icon: NSImage(size: NSSize(width: 16, height: 16)), selected: false
+        )
         let longTitle = chrome.appendTab(
-            title: String(repeating: "Long application window title ", count: 4), selected: true)
+            title: String(repeating: "Long application window title ", count: 4), selected: true
+        )
         checkVisible("mixed title lengths")
         let shortWidth = shortTitle.select.bounds.width
         let longWidth = longTitle.select.bounds.width
@@ -1722,7 +1744,8 @@ enum TabLayoutSmoke {
         chrome.onReleaseTabs = { released.append($0) }
         let rightClick = NSEvent.mouseEvent(
             with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        )!
         let targetTab = (chrome.tabs.arrangedSubviews[1] as! WorkspaceTabGroup).arrangedSubviews.first as! NSButton
         let releaseMenu = targetTab.menu(for: rightClick)
         chrome.closesWindowsOnRelease = true
@@ -1748,7 +1771,8 @@ enum TabLayoutSmoke {
                 if released != [TabReleaseRequest(ids: indexes.map { releaseIDs[$0] }, closeWindows: closeWindows)] {
                     failures
                         .append(
-                            "tab context menu performed the wrong action or targeted the wrong windows for \(title)")
+                            "tab context menu performed the wrong action or targeted the wrong windows for \(title)"
+                        )
                 }
             }
         }
@@ -1759,7 +1783,8 @@ enum TabLayoutSmoke {
         chrome.setTabs([
             WorkspaceTabItem(
                 id: pinID, title: "Pin target", toolTip: nil, icon: nil, selected: false,
-                canPinTab: true),
+                canPinTab: true
+            ),
         ])
         let pinButton = (chrome.tabs.arrangedSubviews[0] as! WorkspaceTabGroup).arrangedSubviews.first as! NSButton
         pinButton.tag = 0
@@ -1778,9 +1803,11 @@ enum TabLayoutSmoke {
         }
         chrome.setTabs([
             WorkspaceTabItem(
-                id: UUID(), title: "Pane pin", toolTip: nil, icon: nil, selected: false, pinned: true),
+                id: UUID(), title: "Pane pin", toolTip: nil, icon: nil, selected: false, pinned: true
+            ),
             WorkspaceTabItem(
-                id: UUID(), title: "Tab pin", toolTip: nil, icon: nil, selected: false, tabPinned: true),
+                id: UUID(), title: "Tab pin", toolTip: nil, icon: nil, selected: false, tabPinned: true
+            ),
         ])
         func pinIndicator(_ index: Int) -> NSImageView? {
             (chrome.tabs.arrangedSubviews[index] as? WorkspaceTabGroup)?.subviews.compactMap { $0 as? NSImageView }
@@ -1825,7 +1852,8 @@ enum TabLayoutSmoke {
             || chrome.autoHiddenToolbarPanel?.frame.height != 34
         {
             failures.append(
-                "auto-hidden toolbar panel did not cover the workspace's top edge: \(String(describing: chrome.autoHiddenToolbarPanel?.frame)) host=\(host.frame)")
+                "auto-hidden toolbar panel did not cover the workspace's top edge: \(String(describing: chrome.autoHiddenToolbarPanel?.frame)) host=\(host.frame)"
+            )
         }
         // Like the embedded tab bar, dragging empty space in the auto-hidden bar moves the workspace; the bar now
         // reaches the workspace's left edge, which resizes it instead.
@@ -1833,33 +1861,36 @@ enum TabLayoutSmoke {
            let screen = NSScreen.screens.first
         {
             let emptyPoint = stride(
-                from: content.bounds.minX + WorkspaceResize.edgeThickness + 2, to: content.bounds.maxX, by: 4)
-                .map { NSPoint(x: $0, y: content.bounds.midY) }
-                .first { point in
-                    guard let hit = content.hitTest(point), hit !== content,
-                          !String(describing: type(of: hit)).contains("DragSpace")
-                    else { return false }
-                    var view: NSView? = hit
-                    while let current = view, current !== content {
-                        if current is NSControl { return false }
-                        view = current.superview
-                    }
-                    return true
+                from: content.bounds.minX + WorkspaceResize.edgeThickness + 2, to: content.bounds.maxX, by: 4
+            )
+            .map { NSPoint(x: $0, y: content.bounds.midY) }
+            .first { point in
+                guard let hit = content.hitTest(point), hit !== content,
+                      !String(describing: type(of: hit)).contains("DragSpace")
+                else { return false }
+                var view: NSView? = hit
+                while let current = view, current !== content {
+                    if current is NSControl { return false }
+                    view = current.superview
                 }
+                return true
+            }
             let hostFrame = host.frame
             if let emptyPoint,
                let down = NSEvent.mouseEvent(
                    with: .leftMouseDown, location: emptyPoint, modifierFlags: [],
                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
-                   context: nil, eventNumber: 30, clickCount: 1, pressure: 1)
+                   context: nil, eventNumber: 30, clickCount: 1, pressure: 1
+               )
             {
                 let start = panel.convertPoint(toScreen: emptyPoint)
                 let queued = [CGEventType.leftMouseDragged, .leftMouseUp].compactMap { type in
                     CGEvent(
                         mouseEventSource: nil, mouseType: type,
                         mouseCursorPosition: CGPoint(x: start.x + 60, y: screen.frame.maxY - (start.y - 40)),
-                        mouseButton: .left)
-                        .flatMap { NSEvent(cgEvent: $0) }
+                        mouseButton: .left
+                    )
+                    .flatMap { NSEvent(cgEvent: $0) }
                 }
                 queued.forEach { NSApp.postEvent($0, atStart: false) }
                 panel.sendEvent(down)
@@ -1867,10 +1898,12 @@ enum TabLayoutSmoke {
                     matching: [.leftMouseDragged, .leftMouseUp],
                     until: Date(),
                     inMode: .default,
-                    dequeue: true) != nil {}
+                    dequeue: true
+                ) != nil {}
                 if host.frame != hostFrame.offsetBy(dx: 60, dy: -40) {
                     failures.append(
-                        "dragging empty space in the auto-hidden tab bar did not move the workspace: \(host.frame) from \(hostFrame)")
+                        "dragging empty space in the auto-hidden tab bar did not move the workspace: \(host.frame) from \(hostFrame)"
+                    )
                 }
                 host.setFrame(hostFrame, display: false)
                 chrome.updateToolbarPanelFrame()
@@ -1911,7 +1944,8 @@ enum TabLayoutSmoke {
             chrome.beginTabDrag(source: source, token: "geometry", anchor: anchor)
             board.setString("geometry", forType: workspaceTabDragType)
             let destination = target.select.convert(
-                NSPoint(x: target.select.bounds.midX, y: target.select.bounds.midY), to: nil)
+                NSPoint(x: target.select.bounds.midX, y: target.select.bounds.midY), to: nil
+            )
             let info = TabLayoutDragInfo(board: board, source: source, window: host, location: destination)
             _ = target.select.draggingUpdated(info)
             let actualAnchor = group.convert(anchorInGroup, to: nil)
@@ -1940,7 +1974,8 @@ enum TabLayoutSmoke {
             board.setString("single-pane", forType: workspaceTabDragType)
             let pane = chrome.gridAreas[0]
             let panePoint = host.convertPoint(
-                toScreen: pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil))
+                toScreen: pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
+            )
             _ = chrome.updateFloatingTab(pasteboard: board, source: source, screenPoint: panePoint)
             if pane.subviews.contains(where: { $0 is WorkspaceTabDropOverlay })
                 || chrome.tabDragPreviewPanel?.isVisible != true
@@ -1968,7 +2003,8 @@ enum TabLayoutSmoke {
                 let point = chrome.convert(localPoint, from: area)
                 let color = bitmap.colorAt(
                     x: Int(point.x * CGFloat(bitmap.pixelsWide) / chrome.bounds.width),
-                    y: Int((chrome.bounds.height - point.y) * CGFloat(bitmap.pixelsHigh) / chrome.bounds.height))
+                    y: Int((chrome.bounds.height - point.y) * CGFloat(bitmap.pixelsHigh) / chrome.bounds.height)
+                )
                 if let alpha = color?.alphaComponent {
                     if transparent ? alpha > 0.01 : alpha < 0.99 {
                         failures.append("moving pane blanked safe overlap or exposed its uncovered edge")
@@ -1982,7 +2018,8 @@ enum TabLayoutSmoke {
         }
         let probeHost = WorkspaceWindow(
             contentRect: NSRect(x: 150, y: 150, width: 500, height: 400),
-            styleMask: .borderless, backing: .buffered, defer: false)
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
         probeHost.isReleasedWhenClosed = false
         let probe = FrameChangeProbe(frame: .zero)
         probeHost.contentView = probe
@@ -2011,7 +2048,8 @@ enum TabLayoutSmoke {
                 let y = probeArea.frame.midY
                 let color = bitmap.colorAt(
                     x: Int(x * CGFloat(bitmap.pixelsWide) / probe.bounds.width),
-                    y: Int((probe.bounds.height - y) * CGFloat(bitmap.pixelsHigh) / probe.bounds.height))
+                    y: Int((probe.bounds.height - y) * CGFloat(bitmap.pixelsHigh) / probe.bounds.height)
+                )
                 if (color?.alphaComponent ?? 0) < 0.99 {
                     failures.append("fast native move left its exposed edge transparent before moving")
                 }
@@ -2028,12 +2066,14 @@ enum TabLayoutSmoke {
         probeHost.close()
         if WorkspaceController(name: "Smoke").window.isMovable {
             failures.append(
-                "workspace windows use server-side titlebar dragging, which skips the pre-move transparency mask")
+                "workspace windows use server-side titlebar dragging, which skips the pre-move transparency mask"
+            )
         }
         let titleHost = WorkspaceWindow(
             contentRect: NSRect(x: 150, y: 150, width: 500, height: 400),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered, defer: false)
+            backing: .buffered, defer: false
+        )
         titleHost.isReleasedWhenClosed = false
         titleHost.isMovable = false
         titleHost.titlebarAppearsTransparent = true
@@ -2048,7 +2088,8 @@ enum TabLayoutSmoke {
            let down = NSEvent.mouseEvent(
                with: .leftMouseDown, location: pressPoint, modifierFlags: [],
                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: titleHost.windowNumber,
-               context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+               context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+           )
         {
             var queuedEvents: [NSEvent] = []
             for (offset, type) in [
@@ -2059,9 +2100,10 @@ enum TabLayoutSmoke {
             ] {
                 let screenPoint = CGPoint(x: pressScreen.x + offset, y: screen.frame.maxY - pressScreen.y)
                 if let cgEvent = CGEvent(
-                    mouseEventSource: nil, mouseType: type,
-                    mouseCursorPosition: screenPoint, mouseButton: .left),
-                    let event = NSEvent(cgEvent: cgEvent)
+                       mouseEventSource: nil, mouseType: type,
+                       mouseCursorPosition: screenPoint, mouseButton: .left
+                   ),
+                   let event = NSEvent(cgEvent: cgEvent)
                 {
                     queuedEvents.append(event)
                 }
@@ -2081,16 +2123,20 @@ enum TabLayoutSmoke {
         }
         let control = TitlebarControlProbe(
             frame: NSRect(
-                x: 320, y: titleHost.contentLayoutRect.maxY + 1, width: 100, height: 20))
+                x: 320, y: titleHost.contentLayoutRect.maxY + 1, width: 100, height: 20
+            )
+        )
         titleProbe.addSubview(control)
         if let event = NSEvent.mouseEvent(
             with: .leftMouseDown, location: NSPoint(x: control.frame.midX, y: control.frame.midY),
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: titleHost.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1) {
+            windowNumber: titleHost.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1
+        ) {
             titleHost.sendEvent(event)
             if control.mouseDownCount != 1 || titleProbe.finishedChanges != 3 {
                 failures.append(
-                    "titlebar control clicks=\(control.mouseDownCount), frame changes=\(titleProbe.finishedChanges)")
+                    "titlebar control clicks=\(control.mouseDownCount), frame changes=\(titleProbe.finishedChanges)"
+                )
             }
         } else {
             failures.append("could not create a titlebar control click")
@@ -2105,16 +2151,18 @@ enum TabLayoutSmoke {
                   let down = NSEvent.mouseEvent(
                       with: .leftMouseDown, location: point, modifierFlags: [],
                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: titleHost.windowNumber,
-                      context: nil, eventNumber: resizeEventNumber, clickCount: 1, pressure: 1)
+                      context: nil, eventNumber: resizeEventNumber, clickCount: 1, pressure: 1
+                  )
             else { return nil }
             let start = titleHost.convertPoint(toScreen: point)
             var queued: [NSEvent] = []
             for type in [CGEventType.leftMouseDragged, .leftMouseUp] {
                 let location = CGPoint(x: start.x + delta.width, y: screen.frame.maxY - (start.y + delta.height))
                 if let cgEvent = CGEvent(
-                    mouseEventSource: nil, mouseType: type,
-                    mouseCursorPosition: location, mouseButton: .left),
-                    let event = NSEvent(cgEvent: cgEvent)
+                       mouseEventSource: nil, mouseType: type,
+                       mouseCursorPosition: location, mouseButton: .left
+                   ),
+                   let event = NSEvent(cgEvent: cgEvent)
                 {
                     queued.append(event)
                 }
@@ -2127,16 +2175,20 @@ enum TabLayoutSmoke {
         let resizeChecks: [(String, (NSRect) -> NSPoint, NSSize, (NSRect) -> NSRect)] = [
             (
                 "top edge", { NSPoint(x: $0.midX, y: $0.maxY - 2) }, NSSize(width: 0, height: 30),
-                { NSRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height + 30) }),
+                { NSRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height + 30) }
+            ),
             (
                 "top-right corner", { NSPoint(x: $0.maxX - 2, y: $0.maxY - 2) }, NSSize(width: 20, height: 20),
-                { NSRect(x: $0.minX, y: $0.minY, width: $0.width + 20, height: $0.height + 20) }),
+                { NSRect(x: $0.minX, y: $0.minY, width: $0.width + 20, height: $0.height + 20) }
+            ),
             (
                 "right edge over a pane cell", { NSPoint(x: $0.maxX - 6, y: $0.midY) }, NSSize(width: 25, height: 0),
-                { NSRect(x: $0.minX, y: $0.minY, width: $0.width + 25, height: $0.height) }),
+                { NSRect(x: $0.minX, y: $0.minY, width: $0.width + 25, height: $0.height) }
+            ),
             (
                 "bottom-right grip", { NSPoint(x: $0.maxX - 12, y: 12) }, NSSize(width: 30, height: -20),
-                { NSRect(x: $0.minX, y: $0.minY - 20, width: $0.width + 30, height: $0.height + 20) }),
+                { NSRect(x: $0.minX, y: $0.minY - 20, width: $0.width + 30, height: $0.height + 20) }
+            ),
         ]
         for (label, point, delta, expected) in resizeChecks {
             let before = titleHost.frame
@@ -2144,7 +2196,8 @@ enum TabLayoutSmoke {
             let after = dragTitleHost(from: point(titleProbe.bounds), by: delta)
             if after != expected(before) || paneCell.mouseDownCount != 0 {
                 failures.append(
-                    "\(label) moved or was swallowed instead of resizing: \(before) -> \(String(describing: after))")
+                    "\(label) moved or was swallowed instead of resizing: \(before) -> \(String(describing: after))"
+                )
             }
         }
         let beforeCenterClick = titleHost.frame
@@ -2152,17 +2205,20 @@ enum TabLayoutSmoke {
         if let event = NSEvent.mouseEvent(
             with: .leftMouseDown, location: NSPoint(x: titleProbe.bounds.midX, y: titleProbe.bounds.midY),
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: titleHost.windowNumber, context: nil, eventNumber: 30, clickCount: 1, pressure: 1) {
+            windowNumber: titleHost.windowNumber, context: nil, eventNumber: 30, clickCount: 1, pressure: 1
+        ) {
             titleHost.sendEvent(event)
             if paneCell.mouseDownCount != 1 || titleHost.frame != beforeCenterClick {
                 failures.append(
-                    "a click inside a pane was taken by workspace resizing: clicks=\(paneCell.mouseDownCount) \(beforeCenterClick) -> \(titleHost.frame)")
+                    "a click inside a pane was taken by workspace resizing: clicks=\(paneCell.mouseDownCount) \(beforeCenterClick) -> \(titleHost.frame)"
+                )
             }
         }
         titleHost.close()
         let otherHost = WorkspaceWindow(
             contentRect: NSRect(x: 1400, y: 120, width: 900, height: 600),
-            styleMask: .borderless, backing: .buffered, defer: false)
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
         otherHost.isReleasedWhenClosed = false
         let otherChrome = WorkspaceChromeView(frame: .zero)
         otherHost.contentView = otherChrome
@@ -2210,7 +2266,8 @@ enum TabLayoutSmoke {
         }
         otherChrome.showWindowDropTarget(
             at: otherHost.convertPoint(toScreen: tabPoint), requiresPermission: false,
-            application: .current, title: "Dragged window")
+            application: .current, title: "Dragged window"
+        )
         if let preview = otherChrome.windowDropPreview {
             if otherChrome.tabs.arrangedSubviews.firstIndex(of: preview) != 1
                 || preview.alphaValue >= 1 || otherChrome.windowDropPanel?.isVisible != true
@@ -2225,13 +2282,15 @@ enum TabLayoutSmoke {
             }
             otherChrome.layoutSubtreeIfNeeded()
             let previewPoint = otherHost.convertPoint(
-                toScreen: preview.convert(NSPoint(x: preview.bounds.midX, y: preview.bounds.midY), to: nil))
+                toScreen: preview.convert(NSPoint(x: preview.bounds.midX, y: preview.bounds.midY), to: nil)
+            )
             if otherChrome.tabInsertionIndex(at: previewPoint) != 1 {
                 failures.append("the preview did not preserve the insertion index under the pointer")
             }
             let last = otherChrome.tabs.arrangedSubviews.last!
             let endPoint = otherHost.convertPoint(
-                toScreen: last.convert(NSPoint(x: last.bounds.maxX - 1, y: last.bounds.midY), to: nil))
+                toScreen: last.convert(NSPoint(x: last.bounds.maxX - 1, y: last.bounds.midY), to: nil)
+            )
             otherChrome.showWindowDropTarget(at: endPoint, requiresPermission: false)
             if otherChrome.tabs.arrangedSubviews.last !== preview
                 || otherChrome.tabInsertionIndex(at: endPoint) != 3
@@ -2269,7 +2328,8 @@ enum TabLayoutSmoke {
         _ = destinationButton.draggingUpdated(tabInfo)
         if !highlightedPanes().isEmpty || otherChrome.windowDropPanel?.isVisible != true {
             failures.append(
-                "returning to the destination tab strip did not replace the pane highlight with the insertion line")
+                "returning to the destination tab strip did not replace the pane highlight with the insertion line"
+            )
         }
         if !otherChrome.performDragOperation(cellInfo) || received?.2 != 0 || received?.1 != nil {
             failures.append("cross-workspace pane drop did not select the destination pane")
@@ -2281,7 +2341,8 @@ enum TabLayoutSmoke {
         let singlePane = otherChrome.gridAreas[0]
         let singlePanePoint = singlePane.convert(NSPoint(x: singlePane.bounds.midX, y: singlePane.bounds.midY), to: nil)
         let singlePaneInfo = TabLayoutDragInfo(
-            board: board, source: source, window: otherHost, location: singlePanePoint)
+            board: board, source: source, window: otherHost, location: singlePanePoint
+        )
         let expectedIndex = otherChrome.tabInsertionIndex(at: otherHost.convertPoint(toScreen: singlePanePoint))
         if singlePane.subviews.contains(where: { $0 is WorkspaceTabDropOverlay })
             || otherChrome.draggingUpdated(singlePaneInfo) != .move || otherChrome.windowDropPanel?.isVisible != true
@@ -2300,7 +2361,8 @@ enum TabLayoutSmoke {
         received = nil
         let emptyInfo = TabLayoutDragInfo(
             board: board, source: source, window: otherHost,
-            location: NSPoint(x: 150, y: otherChrome.bounds.maxY - 16))
+            location: NSPoint(x: 150, y: otherChrome.bounds.maxY - 16)
+        )
         if otherChrome.draggingEntered(emptyInfo) != .move || !otherChrome.performDragOperation(emptyInfo)
             || received?.1 != 0 || received?.2 != nil
         {
@@ -2345,10 +2407,12 @@ enum TabLayoutSmoke {
                 (destination, CGEventType.leftMouseDragged),
             ] {
                 if let cg = CGEvent(
-                    mouseEventSource: nil, mouseType: type,
-                    mouseCursorPosition: CGPoint(x: point.x, y: screen.frame.maxY - point.y), mouseButton: .left),
-                    let event = NSEvent(
-                        cgEvent: cg) {
+                       mouseEventSource: nil, mouseType: type,
+                       mouseCursorPosition: CGPoint(x: point.x, y: screen.frame.maxY - point.y), mouseButton: .left
+                   ),
+                   let event = NSEvent(
+                       cgEvent: cg
+                   ) {
                     events.append(event)
                 }
             }
@@ -2358,18 +2422,21 @@ enum TabLayoutSmoke {
                     with: .keyDown, location: .zero, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber,
                     context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-                    isARepeat: false, keyCode: 53)
+                    isARepeat: false, keyCode: 53
+                )
             } else {
                 completion = CGEvent(
                     mouseEventSource: nil, mouseType: .leftMouseUp,
                     mouseCursorPosition: CGPoint(x: destination.x, y: screen.frame.maxY - destination.y),
-                    mouseButton: .left).flatMap { NSEvent(cgEvent: $0) }
+                    mouseButton: .left
+                ).flatMap { NSEvent(cgEvent: $0) }
             }
             guard events.count == 2, let completion,
                   let down = NSEvent.mouseEvent(
                       with: .leftMouseDown, location: press, modifierFlags: [],
                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber,
-                      context: nil, eventNumber: 3, clickCount: 1, pressure: 1)
+                      context: nil, eventNumber: 3, clickCount: 1, pressure: 1
+                  )
             else {
                 failures.append("could not create tab mouse tracking events")
                 return
@@ -2401,7 +2468,9 @@ enum TabLayoutSmoke {
         let neighbor = chrome.tabs.arrangedSubviews[1]
         let neighborPoint = host.convertPoint(
             toScreen: neighbor.convert(
-                NSPoint(x: neighbor.bounds.maxX - 5, y: neighbor.bounds.midY), to: nil))
+                NSPoint(x: neighbor.bounds.maxX - 5, y: neighbor.bounds.midY), to: nil
+            )
+        )
         replayTabDrag(to: neighborPoint, escape: false)
         if committedOrder != [1, 0] {
             failures.append("application-controlled mouse tracking no longer committed local tab reordering")
@@ -2414,7 +2483,10 @@ enum TabLayoutSmoke {
         replayTabDrag(
             to: host.convertPoint(
                 toScreen: ownPane.convert(
-                    NSPoint(x: ownPane.bounds.midX, y: ownPane.bounds.midY), to: nil)), escape: false)
+                    NSPoint(x: ownPane.bounds.midX, y: ownPane.bounds.midY), to: nil
+                )
+            ), escape: false
+        )
         if movedCell != 0 {
             failures.append("application-controlled mouse tracking no longer committed local pane moves")
         }
@@ -2438,7 +2510,8 @@ enum TabLayoutSmoke {
         replayTabDrag(to: host.convertPoint(toScreen: NSPoint(x: destinationX, y: onlyPaneY)), escape: false)
         if movedCell != nil || committedOrder != nil {
             failures.append(
-                "releasing a tab over the only pane unexpectedly reordered or moved it: moved=\(String(describing: movedCell)) order=\(String(describing: committedOrder))")
+                "releasing a tab over the only pane unexpectedly reordered or moved it: moved=\(String(describing: movedCell)) order=\(String(describing: committedOrder))"
+            )
         }
         // Another app activated during the drag may receive its mouse-up; tracking must end once the button is up.
         let completionsBeforeLostRelease = mouseCompletions.count
@@ -2450,8 +2523,9 @@ enum TabLayoutSmoke {
             trackingHung = true
             let point = CGPoint(x: outside.x, y: screen.frame.maxY - outside.y)
             if let up = CGEvent(
-                mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
-                .flatMap({ NSEvent(cgEvent: $0) }) {
+                mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left
+            )
+            .flatMap({ NSEvent(cgEvent: $0) }) {
                 NSApp.postEvent(up, atStart: false)
             }
         }
@@ -2467,10 +2541,12 @@ enum TabLayoutSmoke {
         autoHideController.setAutoHideTabs(true)
         let revealPoint = NSPoint(
             x: autoHideController.autoHideHoverFrame.midX,
-            y: autoHideController.autoHideHoverFrame.midY)
+            y: autoHideController.autoHideHoverFrame.midY
+        )
         let outsidePoint = NSPoint(
             x: autoHideController.window.frame.maxX + 80,
-            y: autoHideController.window.frame.maxY - 2)
+            y: autoHideController.window.frame.maxY - 2
+        )
         let hoverStart = ProcessInfo.processInfo.systemUptime
         autoHideController.updateAutoHiddenTabBar(at: revealPoint, now: hoverStart)
         if autoHideController.isAutoHiddenToolbarVisible {
@@ -2527,7 +2603,8 @@ enum TabLayoutSmoke {
             checkMenuKeepsToolbar("workspace menu with a pane submenu", fallback: workspaceMenu) {
                 workspaceMenu?.popUp(
                     positioning: nil, at: NSPoint(x: 0, y: autoHideChrome.workspaceButton.bounds.height),
-                    in: autoHideChrome.workspaceButton)
+                    in: autoHideChrome.workspaceButton
+                )
             }
             checkMenuKeepsToolbar("column selector", fallback: autoHideChrome.columnSelector.menu) {
                 autoHideChrome.columnSelector.performClick(nil)
@@ -2583,7 +2660,8 @@ enum TabLayoutSmoke {
         failures += positionChecks()
         if failures.isEmpty {
             print(
-                "PASS: tab layout, icon-only tabs, cross-workspace drops, actual tab mouse release/Escape, and movement masks")
+                "PASS: tab layout, icon-only tabs, cross-workspace drops, actual tab mouse release/Escape, and movement masks"
+            )
             exit(0)
         }
         failures.forEach { fputs("FAIL: \($0)\n", stderr) }
@@ -2595,7 +2673,8 @@ enum TabLayoutSmoke {
         var failures: [String] = []
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 100, y: 100, width: 720, height: 480),
-            styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+            styleMask: [.borderless, .resizable], backing: .buffered, defer: false
+        )
         host.isReleasedWhenClosed = false
         let chrome = WorkspaceChromeView(frame: .zero)
         host.contentView = chrome
@@ -2677,10 +2756,12 @@ enum TabLayoutSmoke {
                 board.setString("vertical-reorder", forType: workspaceTabDragType)
                 chrome.beginTabDrag(source: source, token: "vertical-reorder")
                 let destination = host.convertPoint(
-                    toScreen: last.convert(NSPoint(x: last.bounds.midX, y: last.bounds.minY + 1), to: nil))
+                    toScreen: last.convert(NSPoint(x: last.bounds.midX, y: last.bounds.minY + 1), to: nil)
+                )
                 _ = chrome.updateFloatingTab(pasteboard: board, source: source, screenPoint: destination)
                 let dropped = chrome.performTabReorder(
-                    pasteboard: board, source: source, screenPoint: destination)
+                    pasteboard: board, source: source, screenPoint: destination
+                )
                 var expected = originalOrder
                 expected.append(expected.remove(at: 18))
                 if !dropped || committed != expected {
@@ -2701,12 +2782,14 @@ enum TabLayoutSmoke {
                 chrome.revealTab(target)
                 settle()
                 let incomingPoint = host.convertPoint(
-                    toScreen: target.convert(NSPoint(x: target.bounds.midX, y: target.bounds.maxY - 1), to: nil))
+                    toScreen: target.convert(NSPoint(x: target.bounds.midX, y: target.bounds.maxY - 1), to: nil)
+                )
                 let expectedIndex = chrome.tabInsertionIndex(at: incomingPoint)
                 _ = chrome.updateFloatingTab(pasteboard: incomingBoard, source: incoming, screenPoint: incomingPoint)
                 if chrome.windowDropPanel?.frame.height != 3 || (chrome.windowDropPanel?.frame.width ?? 0) < 40
                     || !chrome.completeTabDrop(
-                        pasteboard: incomingBoard, source: incoming, screenPoint: incomingPoint)
+                        pasteboard: incomingBoard, source: incoming, screenPoint: incomingPoint
+                    )
                     || receivedIndex != expectedIndex
                 {
                     failures.append("\(position): incoming tab marker or insertion index was incorrect")
@@ -2737,7 +2820,8 @@ enum TabLayoutSmoke {
             }
             if let panel = chrome.autoHiddenToolbarPanel {
                 chrome.showWindowDropTarget(
-                    at: NSPoint(x: panel.frame.midX, y: panel.frame.midY), requiresPermission: false)
+                    at: NSPoint(x: panel.frame.midX, y: panel.frame.midY), requiresPermission: false
+                )
                 if chrome.windowDropPreview == nil || chrome.windowDropPanel?.frame != panel.frame {
                     failures.append("\(position): auto-hidden window drop preview was not shown on its bar")
                 }

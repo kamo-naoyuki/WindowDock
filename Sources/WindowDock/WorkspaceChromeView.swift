@@ -122,7 +122,8 @@ private final class WorkspaceWindowButtonGroup: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil
+        ))
     }
 
     required init?(coder: NSCoder) { nil }
@@ -336,7 +337,8 @@ private final class WorkspaceControlHover: NSView {
         setAccessibilityElement(false)
         button.addSubview(self)
         button.addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil
+        ))
         enabledObservation = button.observe(\.isEnabled) { [weak self] _, _ in self?.needsDisplay = true }
     }
 
@@ -369,7 +371,8 @@ private final class WorkspaceCompactControlsHandle: NSView {
         super.init(frame: frame)
         addTrackingArea(NSTrackingArea(
             rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self,
-            userInfo: nil))
+            userInfo: nil
+        ))
     }
 
     required init?(coder: NSCoder) { nil }
@@ -444,10 +447,12 @@ private struct TabBarMetrics {
 
     static let regular = TabBarMetrics(
         tabHeight: 32, titleHeight: 28, leadingInset: 8, trailingInset: 4, titleSpacing: 4, toolbarSpacing: 4,
-        toolbarInset: 6)
+        toolbarInset: 6
+    )
     static let compact = TabBarMetrics(
         tabHeight: 26, titleHeight: 22, leadingInset: 4, trailingInset: 2, titleSpacing: 2, toolbarSpacing: 2,
-        toolbarInset: 2)
+        toolbarInset: 2
+    )
 }
 
 struct TabReleaseRequest: Equatable {
@@ -551,7 +556,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     private(set) var combineButtonUngroups = false
     let addButton = makeButton(symbol: "plus", title: L("新しいタブ"), width: 26)
     let combineButton = makeButton(
-        symbol: "rectangle.stack.badge.plus", title: L("表示中のペインを1つのタブにまとめる"), width: 26)
+        symbol: "rectangle.stack.badge.plus", title: L("表示中のペインを1つのタブにまとめる"), width: 26
+    )
     let permissionButton = makeButton(symbol: "gearshape", title: L("権限設定"), width: 26)
     let columnSelector = NSPopUpButton(frame: .zero, pullsDown: false)
     let rowSelector = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -563,7 +569,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     private let titlebarControls = WorkspaceWindowButtonGroup()
     private static let titlebarControlsWidth: CGFloat = 64
     private lazy var titlebarControlsWidth = titlebarControls.widthAnchor.constraint(
-        equalToConstant: Self.titlebarControlsWidth)
+        equalToConstant: Self.titlebarControlsWidth
+    )
     /// Stand-ins for the native window buttons, shown in the revealed bar while the top tab bar is auto-hidden.
     private var autoHiddenWindowButtons: [NSButton] = []
     private let toolbarHost = NSView()
@@ -632,7 +639,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     private let notice = NSTextField(labelWithString: "")
     var currentNoticeText: String? { notice.isHidden ? nil : notice.stringValue }
     private let empty = WorkspaceEmptyLabel(
-        wrappingLabelWithString: L("別のウィンドウをここへ移動して離す\nまたは、上の ＋ から追加\n\n異なるアプリをタブで切り替えられます。"))
+        wrappingLabelWithString: L("別のウィンドウをここへ移動して離す\nまたは、上の ＋ から追加\n\n異なるアプリをタブで切り替えられます。")
+    )
     private var noticeHeight: NSLayoutConstraint!
     private var maximumTabWidth: NSLayoutConstraint!
     private var preferredTabWidth: NSLayoutConstraint!
@@ -680,7 +688,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                 contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
-                defer: false)
+                defer: false
+            )
             panel.level = .floating
             panel.backgroundColor = .clear
             panel.isOpaque = false
@@ -706,7 +715,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             tabPreviewImageView = imageView
         }
         tabPreviewImageView?.image = NSImage(
-            cgImage: image, size: NSSize(width: image.width, height: image.height))
+            cgImage: image, size: NSSize(width: image.width, height: image.height)
+        )
         let panel = tabPreviewPanel!
         panel.setContentSize(NSSize(width: image.width, height: image.height))
         let size = panel.frame.size
@@ -764,7 +774,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             let handled = tabReorderGesture.handle(
                 deltaY: delta,
                 phase: event.phase,
-                momentumPhase: event.momentumPhase)
+                momentumPhase: event.momentumPhase
+            )
             if let direction = handled.direction { _ = reorderTab(id, by: direction) }
             return handled.consumed
         }
@@ -775,7 +786,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let handled = tabWheelGesture.handle(
             deltaY: event.deltaY,
             phase: event.phase,
-            momentumPhase: event.momentumPhase)
+            momentumPhase: event.momentumPhase
+        )
         if let direction = handled.direction { onTabScroll?(direction) }
         return handled.consumed
     }
@@ -1124,7 +1136,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             contentRect: .zero,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false)
+            defer: false
+        )
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.allowsToolTipsWhenApplicationIsInactive = true
@@ -1183,7 +1196,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let availableWidth = max(
             0,
             bounds.width - fixedControlsWidth - toolbarGaps
-                - toolbar.edgeInsets.left - toolbar.edgeInsets.right)
+                - toolbar.edgeInsets.left - toolbar.edgeInsets.right
+        )
         let pinnedCount = tabSizing.filter { tabItems[$0.id]?.tabPinned == true }.count
         let regularCount = tabSizing.count - pinnedCount + (windowDropPreviewWidth == nil ? 0 : 1)
         let pinnedTotalWidth = CGFloat(pinnedCount)
@@ -1195,7 +1209,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             count: regularCount, available: regularAvailableWidth, chrome: fixedGroupWidth, spacing: tabs.spacing,
             wrap: wrapsCrowdedTabs,
             maximumContent: showsTabIconsOnly ? WindowGeometry.iconOnlyTabContentWidth
-                : WindowGeometry.maximumTabContentWidth)
+                : WindowGeometry.maximumTabContentWidth
+        )
         setSecondRow(layout.secondRow.map { $0 + pinnedCount })
         let targetWidth = min(availableWidth, pinnedTotalWidth + dividerSpacing + layout.viewport)
         if abs(maximumTabWidth.constant - targetWidth) > 0.5 {
@@ -1341,7 +1356,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         workspaceButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         workspaceButton.widthAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true
         let minimumName = workspaceButton.widthAnchor.constraint(
-            greaterThanOrEqualToConstant: Self.minimumWorkspaceNameWidth)
+            greaterThanOrEqualToConstant: Self.minimumWorkspaceNameWidth
+        )
         minimumName.priority = NSLayoutConstraint.Priority(480)
         minimumName.isActive = true
         let bar = NSStackView(views: [
@@ -1367,7 +1383,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         bar.addSubview(clippedTabDivider, positioned: .above, relativeTo: nil)
         // Anchored to the tabs rather than the workspace name, which the compact tab bar hides.
         clippedTabDividerLeading = clippedTabDivider.leadingAnchor.constraint(
-            equalTo: tabScroll.leadingAnchor, constant: 1 - bar.spacing)
+            equalTo: tabScroll.leadingAnchor, constant: 1 - bar.spacing
+        )
         NSLayoutConstraint.activate([
             clippedTabDividerLeading,
             clippedTabDivider.centerYAnchor.constraint(equalTo: tabScroll.centerYAnchor),
@@ -1470,7 +1487,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             noticeTop = notice.topAnchor.constraint(equalTo: toolbarHost.bottomAnchor, constant: 1)
         } else {
             noticeTop = notice.topAnchor.constraint(
-                equalTo: topAnchor, constant: tabBarPosition == .top ? handleInset : 34)
+                equalTo: topAnchor, constant: tabBarPosition == .top ? handleInset : 34
+            )
         }
         placementConstraints = host + [
             noticeTop,
@@ -1478,15 +1496,18 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             tabBarPosition == .left && !autoHideTabBar
                 ? stage.leadingAnchor.constraint(equalTo: toolbarHost.trailingAnchor, constant: 3)
                 : stage.leadingAnchor.constraint(
-                    equalTo: leadingAnchor, constant: tabBarPosition == .left ? handleInset : 3),
+                    equalTo: leadingAnchor, constant: tabBarPosition == .left ? handleInset : 3
+                ),
             tabBarPosition == .right && !autoHideTabBar
                 ? stage.trailingAnchor.constraint(equalTo: toolbarHost.leadingAnchor, constant: -3)
                 : stage.trailingAnchor.constraint(
-                    equalTo: trailingAnchor, constant: tabBarPosition == .right ? -handleInset : -3),
+                    equalTo: trailingAnchor, constant: tabBarPosition == .right ? -handleInset : -3
+                ),
             tabBarPosition == .bottom && !autoHideTabBar
                 ? stage.bottomAnchor.constraint(equalTo: toolbarHost.topAnchor, constant: -3)
                 : stage.bottomAnchor.constraint(
-                    equalTo: bottomAnchor, constant: tabBarPosition == .bottom ? -handleInset : -3),
+                    equalTo: bottomAnchor, constant: tabBarPosition == .bottom ? -handleInset : -3
+                ),
         ]
         NSLayoutConstraint.activate(placementConstraints)
     }
@@ -1512,7 +1533,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let rows = rowSelector.indexOfSelectedItem
         let requested = WorkspaceGridSize(
             columns: columns < 4 ? columns + 1 : gridSize.columns,
-            rows: rows < 4 ? rows + 1 : gridSize.rows)
+            rows: rows < 4 ? rows + 1 : gridSize.rows
+        )
         updateGridSelectors()
         if requested != gridSize || stage.customLayout != nil { onGridChange?(requested) }
     }
@@ -1562,7 +1584,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let pin = menu.addItem(
             withTitle: L("ペインを固定"),
             action: gridAreas.count > 1 ? #selector(togglePanePin(_:)) : nil,
-            keyEquivalent: "")
+            keyEquivalent: ""
+        )
         pin.target = self
         pin.tag = index
         pin.state = isPanePinned?(index) == true ? .on : .off
@@ -1608,7 +1631,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let title = ungroups ? L("タブのまとめを解除") : L("表示中のペインを1つのタブにまとめる")
         combineButton.image = NSImage(
             systemSymbolName: ungroups ? "rectangle.stack.badge.minus" : "rectangle.stack.badge.plus",
-            accessibilityDescription: title)
+            accessibilityDescription: title
+        )
         combineButton.toolTip = title
         combineButton.setAccessibilityLabel(title)
     }
@@ -1654,7 +1678,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             showDropFeedback(
                 frame: toolbarScreenFrame ?? toolbarHostScreenFrame,
                 color: NSColor.systemOrange.withAlphaComponent(0.96),
-                message: L("追加にはアクセシビリティの許可が必要です"))
+                message: L("追加にはアクセシビリティの許可が必要です")
+            )
             addButton.contentTintColor = .controlAccentColor
             return
         }
@@ -1679,7 +1704,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             preview.isFloating = true
             preview.spacing = metrics.titleSpacing
             preview.edgeInsets = NSEdgeInsets(
-                top: 0, left: metrics.leadingInset, bottom: 0, right: metrics.trailingInset)
+                top: 0, left: metrics.leadingInset, bottom: 0, right: metrics.trailingInset
+            )
             preview.wantsLayer = true
             preview.layer?.cornerRadius = 7
             preview.layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
@@ -1760,7 +1786,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         windowDropPreviewImage?.image = image
         windowDropPreviewImage?.frame = NSRect(
             x: frame.minX - clipped.minX, y: frame.minY - clipped.minY,
-            width: frame.width, height: frame.height)
+            width: frame.width, height: frame.height
+        )
         windowDropPreviewImage?.isHidden = false
         windowDropPanel?.displayIfNeeded()
     }
@@ -1804,13 +1831,15 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             return WindowGeometry.tabInsertionIndex(
                 at: -point.y,
                 tabFrames: realTabs.map { NSRect(x: -$0.frame.maxY, y: 0, width: $0.frame.height, height: 0) },
-                visibleMinX: -tabs.visibleRect.maxY, visibleMaxX: -tabs.visibleRect.minY)
+                visibleMinX: -tabs.visibleRect.maxY, visibleMaxX: -tabs.visibleRect.minY
+            )
         }
         let row = tabs.row(at: point.y)
         let preceding = tabs.arrangedSubviews.prefix(row.startIndex).filter { $0 !== windowDropPreview }.count
         return preceding + WindowGeometry.tabInsertionIndex(
             at: point.x, tabFrames: row.filter { $0 !== windowDropPreview }.map(\.frame),
-            visibleMinX: tabs.visibleRect.minX, visibleMaxX: tabs.visibleRect.maxX)
+            visibleMinX: tabs.visibleRect.minX, visibleMaxX: tabs.visibleRect.maxX
+        )
     }
 
     func tabRowContains(_ screenPoint: NSPoint) -> Bool {
@@ -1864,7 +1893,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                 index: index,
                 tabFrames: frames.map { NSRect(x: -$0.maxY, y: 0, width: $0.height, height: 0) },
                 emptyX: -(emptyTabBarAnchor?.minY ?? toolbar.bounds.maxY) + 6,
-                visibleMinX: -stripRect.maxY, visibleMaxX: -stripRect.minY, lineWidth: 3)
+                visibleMinX: -stripRect.maxY, visibleMaxX: -stripRect.minY, lineWidth: 3
+            )
             let marker = NSRect(x: stripRect.minX, y: -y - 3, width: stripRect.width, height: 3)
             showDropFeedback(frame: toolbarWindow.convertToScreen(toolbar.convert(marker, to: nil)), color: color)
             addButton.contentTintColor = nil
@@ -1876,10 +1906,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let x = WindowGeometry.tabInsertionLineX(
             index: index - row.startIndex, tabFrames: frames,
             emptyX: (emptyTabBarAnchor?.maxX ?? toolbar.edgeInsets.left) + 6,
-            visibleMinX: stripRect.minX, visibleMaxX: stripRect.maxX, lineWidth: 3)
+            visibleMinX: stripRect.minX, visibleMaxX: stripRect.maxX, lineWidth: 3
+        )
         let markerHeight = metrics.titleHeight
         let markerRect = NSRect(
-            x: x, y: (frames.first?.midY ?? barRect.midY) - markerHeight / 2, width: 3, height: markerHeight)
+            x: x, y: (frames.first?.midY ?? barRect.midY) - markerHeight / 2, width: 3, height: markerHeight
+        )
         let frame = toolbarWindow.convertToScreen(toolbar.convert(markerRect, to: nil))
         showDropFeedback(frame: frame, color: color)
         addButton.contentTintColor = nil
@@ -1889,7 +1921,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         if windowDropPanel == nil {
             let panel = NSPanel(
                 contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered, defer: false)
+                backing: .buffered, defer: false
+            )
             panel.title = L("ウィンドウを追加")
             panel.level = .floating
             panel.ignoresMouseEvents = true
@@ -1938,7 +1971,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let point = destination.convertPoint(toScreen: sender.draggingLocation)
         _ = updateFloatingTab(
             pasteboard: sender.draggingPasteboard, source: sender.draggingSource as? NSButton,
-            screenPoint: point)
+            screenPoint: point
+        )
         return .move
     }
 
@@ -1956,7 +1990,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let point = destination.convertPoint(toScreen: sender.draggingLocation)
         return completeTabDrop(
             pasteboard: sender.draggingPasteboard, source: sender.draggingSource as? NSButton,
-            screenPoint: point)
+            screenPoint: point
+        )
     }
 
     func beginTabDrag(
@@ -2101,7 +2136,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             let row = tabs.row(at: pointInTabs.y)
             if let slot = row.indices
                 .min(by: { abs(row[$0].frame.midX - frame.midX) < abs(row[$1].frame.midX - frame.midX) }),
-                slot != index {
+               slot != index {
                 moveDragPlaceholder(placeholder, to: slot)
             }
             return true
@@ -2146,7 +2181,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             let frame = NSRect(origin: .zero, size: image.size)
             let panel = NSPanel(
                 contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered, defer: false)
+                backing: .buffered, defer: false
+            )
             panel.level = .floating
             panel.ignoresMouseEvents = true
             panel.hidesOnDeactivate = false
@@ -2170,7 +2206,9 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         tabDragPreviewPanel?.setFrameOrigin(
             NSPoint(
                 x: screenPoint.x - dragAnchorInGroup.x,
-                y: screenPoint.y - dragAnchorInGroup.y))
+                y: screenPoint.y - dragAnchorInGroup.y
+            )
+        )
         tabDragPreviewPanel?.orderFront(nil)
     }
 
@@ -2271,7 +2309,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             && tabItems[tabSizing[button.tag].id]?.paneGroup == true
         if isPaneGroup {
             let ungroup = menu.addItem(
-                withTitle: L("タブのまとめを解除"), action: #selector(ungroupTabFromMenu(_:)), keyEquivalent: "")
+                withTitle: L("タブのまとめを解除"), action: #selector(ungroupTabFromMenu(_:)), keyEquivalent: ""
+            )
             ungroup.target = self
             ungroup.tag = button.tag
         } else {
@@ -2286,7 +2325,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             let pin = menu.addItem(
                 withTitle: L("タブを固定"),
                 action: #selector(setTabPinFromMenu(_:)),
-                keyEquivalent: "")
+                keyEquivalent: ""
+            )
             pin.target = self
             pin.state = tabPinned ? .on : .off
             pin.representedObject = TabPinRequest(id: id, pinned: !tabPinned)
@@ -2301,11 +2341,13 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let own = all.intersection(IndexSet(integer: button.tag))
         func addRelease(_ title: String, _ indexes: IndexSet, closeWindows: Bool) {
             let item = NSMenuItem(
-                title: L(title), action: indexes.isEmpty ? nil : #selector(releaseTabsFromMenu(_:)), keyEquivalent: "")
+                title: L(title), action: indexes.isEmpty ? nil : #selector(releaseTabsFromMenu(_:)), keyEquivalent: ""
+            )
             item.target = self
             item.representedObject = TabReleaseRequest(
                 ids: indexes.map { tabSizing[$0].id },
-                closeWindows: closeWindows)
+                closeWindows: closeWindows
+            )
             menu.addItem(item)
         }
         addRelease("タブを解除", own, closeWindows: false)
@@ -2413,7 +2455,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let transform = CGAffineTransform(
             a: start.width / end.width, b: 0, c: 0, d: start.height / end.height,
             tx: start.minX - end.minX + layer.anchorPoint.x * (start.width - end.width),
-            ty: start.minY - end.minY + layer.anchorPoint.y * (start.height - end.height))
+            ty: start.minY - end.minY + layer.anchorPoint.y * (start.height - end.height)
+        )
         let motion = CABasicAnimation(keyPath: "transform")
         motion.duration = 0.18
         motion.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -2539,7 +2582,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             guard let self else { return }
             let reordersOnly = self.tabItems[id]?.paneGroup == true
             self.beginTabDrag(
-                source: button, token: token, anchor: anchor, previewImage: image, reordersOnly: reordersOnly)
+                source: button, token: token, anchor: anchor, previewImage: image, reordersOnly: reordersOnly
+            )
             button.onDragEnd = { [weak self] board, point, cancelled in
                 if reordersOnly {
                     self?.finishTabDrag(commit: !cancelled)
@@ -2583,7 +2627,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         pin.translatesAutoresizingMaskIntoConstraints = false
         pin.toolTip = L("固定中")
         let close = Self.makeButton(
-            WorkspaceTabCloseButton(frame: .zero), symbol: "xmark", title: "×", width: 18)
+            WorkspaceTabCloseButton(frame: .zero), symbol: "xmark", title: "×", width: 18
+        )
         let group = WorkspaceTabGroup(views: [select, close])
         group.detachesHiddenViews = true
         group.onHover = { [weak self] isHovering in self?.onTabHover?(id, isHovering) }
@@ -2624,14 +2669,16 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         ])
         return Tab(
             id: id, view: group, select: select, close: close, pin: pin, constraint: selectWidth,
-            titleHeight: titleHeight, groupHeight: groupHeight, pinTrailing: pinTrailing)
+            titleHeight: titleHeight, groupHeight: groupHeight, pinTrailing: pinTrailing
+        )
     }
 
     private func applyMetrics(to tab: Tab) {
         let metrics = metrics
         tab.view.spacing = metrics.titleSpacing
         tab.view.edgeInsets = NSEdgeInsets(
-            top: 0, left: metrics.leadingInset, bottom: 0, right: metrics.trailingInset)
+            top: 0, left: metrics.leadingInset, bottom: 0, right: metrics.trailingInset
+        )
         tab.pinTrailing.constant = -metrics.pinOffset
         tab.titleHeight.constant = metrics.titleHeight
         tab.groupHeight.constant = metrics.tabHeight

@@ -27,7 +27,8 @@ private final class TabDragInfo: NSObject, NSDraggingInfo {
     func enumerateDraggingItems(
         options: NSDraggingItemEnumerationOptions, for view: NSView?,
         classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
-        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
 }
 
 private final class TabClickTarget: NSObject {
@@ -144,6 +145,7 @@ enum WorkspaceBackgroundSmoke {
                     + WindowSessionSmoke.runOwnWorkspaceResizeFollowChecks()
                     + WindowSessionSmoke.runManagedWindowLiveResizeChecks()
                     + WindowSessionSmoke.runManagedWindowDragConcealmentChecks()
+                    + WindowSessionSmoke.runLiveWindowMoverChecks()
                     + WindowSessionSmoke.runToolbarPressFollowChecks()
                     + WindowSessionSmoke.runManagedWindowMinimizeFollowChecks()
             } else if autoGroupOnly {
