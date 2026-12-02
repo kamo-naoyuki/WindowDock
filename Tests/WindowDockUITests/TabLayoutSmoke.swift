@@ -1162,6 +1162,259 @@ enum TabLayoutSmoke {
         return []
     }
 
+    /// The tab bar opacity setting lists opaque and lower levels, checks the chosen one, remembers it, and reports each
+    /// choice; an unknown stored value falls back to opaque.
+    @MainActor
+    private static func checkTabBarOpacitySettings() -> [String] {
+        let suite = "WindowDockTabBarOpacitySmoke-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["could not create isolated settings"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var failures: [String] = []
+        let settings = TabBarOpacitySettings(defaults: defaults)
+        var reported: [CGFloat] = []
+        settings.onChange = { reported.append($0) }
+        let levels = TabBarOpacitySettings.levels
+        if levels.count < 3 || levels.first != 1 || levels != levels.sorted(by: >) || Set(levels).count != levels.count
+            || levels.contains(where: { $0 <= 0 })
+        {
+            failures.append("the tab bar opacity levels were not opaque followed by lower ones: \(levels)")
+        }
+        if settings.opacity != 1 { failures.append("the tab bar was not opaque by default: \(settings.opacity)") }
+        let menu = settings.menu()
+        let titles = menu.items.map(\.title)
+        if titles.count != levels.count || titles.first != L("不透明") || Set(titles).count != titles.count
+            || menu.items.map(\.state) != levels.map({ $0 == 1 ? NSControl.StateValue.on : .off })
+        {
+            failures.append("the tab bar opacity menu did not list every level with opaque checked: \(titles)")
+        }
+        for (index, level) in levels.enumerated().reversed() where menu.items.indices.contains(index) {
+            let item = menu.items[index]
+            if let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+            let states = settings.menu().items.map(\.state)
+            if TabBarOpacitySettings(defaults: defaults).opacity != level || reported.last != level
+                || states != states.indices.map({ $0 == index ? NSControl.StateValue.on : .off })
+            {
+                failures.append("the tab bar opacity \(titles[index]) was not remembered, checked, or reported")
+            }
+        }
+        defaults.set(55, forKey: "tabBarOpacity")
+        if TabBarOpacitySettings(defaults: defaults).opacity != 1 {
+            failures.append("an unknown stored tab bar opacity did not fall back to opaque")
+        }
+        return failures
+    }
+
+    /// Below opaque, the tab bar blurs what is behind the workspace beneath its tabs, embedded or auto-hidden, while
+    /// the panes stay opaque and the bar still takes its clicks. Each lower level covers the blur with less of the
+    /// bar's color or fades the blur itself.
+    @MainActor
+    private static func checkTabBarOpacity() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 930, height: 600),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        host.orderBack(nil)
+        defer {
+            chrome.tabBarOpacity = 1
+            chrome.setAutoHideTabBar(false)
+            chrome.setTabBarPosition(.top)
+            host.close()
+        }
+        _ = chrome.setTabs([
+            WorkspaceTabItem(id: UUID(), title: "Selected document", selected: true),
+            WorkspaceTabItem(id: UUID(), title: "Other document", selected: false),
+        ])
+        let bar = chrome.addButton.superview!
+        func settle() {
+            chrome.layoutSubtreeIfNeeded()
+            bar.window?.contentView?.layoutSubtreeIfNeeded()
+            bar.window?.displayIfNeeded()
+            CATransaction.flush()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        /// The visible material that blurs what is behind the window under the whole bar.
+        func material() -> NSVisualEffectView? {
+            guard let root = bar.window?.contentView else { return nil }
+            let frame = bar.convert(bar.bounds, to: nil)
+            var views = [root]
+            while let view = views.popLast() {
+                if let effect = view as? NSVisualEffectView, !effect.isHiddenOrHasHiddenAncestor,
+                   effect.blendingMode == .behindWindow, effect.state == .active,
+                   effect.convert(effect.bounds, to: nil).insetBy(dx: -0.5, dy: -0.5).contains(frame) {
+                    return effect
+                }
+                views += view.subviews
+            }
+            return nil
+        }
+        /// The opacity of what the view itself paints, without its subviews.
+        func ownAlpha(of view: NSView, at point: NSPoint) -> CGFloat {
+            let size = view.bounds.size
+            let bitmap = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+            guard let bitmap, let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return .nan }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            view.draw(view.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            let y = view.isFlipped ? point.y : size.height - point.y
+            let drawn = bitmap.colorAt(x: Int(point.x), y: Int(y))?.alphaComponent ?? .nan
+            let filled = view.layer?.backgroundColor?.alpha ?? 0
+            return 1 - (1 - drawn) * (1 - filled)
+        }
+        /// The opacity the view and its ancestors apply to what the view shows.
+        func appliedAlpha(_ view: NSView) -> CGFloat {
+            sequence(first: view, next: \.superview).reduce(1) { $0 * $1.alphaValue }
+        }
+        /// How much the views in front of the material, other than the tabs, cover it in the middle of the bar.
+        func cover(over material: NSView) -> CGFloat {
+            guard let root = bar.window?.contentView else { return .nan }
+            let frame = bar.convert(bar.bounds, to: nil)
+            var order: [NSView] = []
+            var pending = [root]
+            while let view = pending.popLast() {
+                order.append(view)
+                pending += view.subviews.reversed()
+            }
+            guard let start = order.firstIndex(of: material) else { return .nan }
+            var uncovered: CGFloat = 1
+            for view in order[(start + 1)...] where !view.isHiddenOrHasHiddenAncestor
+                && !view.isDescendant(of: material) && !view.isDescendant(of: bar) && !bar.isDescendant(of: view)
+                && view.convert(view.bounds, to: nil).insetBy(dx: -0.5, dy: -0.5).contains(frame)
+            {
+                let point = view.convert(NSPoint(x: frame.midX, y: frame.midY), from: nil)
+                uncovered *= 1 - ownAlpha(of: view, at: point) * appliedAlpha(view)
+            }
+            return 1 - uncovered
+        }
+        func center(_ rect: NSRect) -> NSPoint { NSPoint(x: rect.midX, y: rect.midY) }
+        struct Look: CustomStringConvertible {
+            var blur: CGFloat
+            var cover: CGFloat
+            var description: String { String(format: "blur %.2f, cover %.2f", blur, cover) }
+        }
+        var failures: [String] = []
+        /// How the bar looks at `opacity`, where `background` paints the opaque bar at `point`.
+        func measure(_ label: String, opacity: CGFloat, background: NSView, at point: NSPoint) -> Look? {
+            chrome.tabBarOpacity = opacity
+            settle()
+            let painted = ownAlpha(of: background, at: point)
+            guard opacity < 1 else {
+                if material() != nil || painted < 0.99 {
+                    failures.append("\(label): the opaque tab bar was see-through")
+                }
+                return nil
+            }
+            guard let material = material() else {
+                failures.append("\(label): the tab bar at \(opacity) did not blur what is behind the workspace")
+                return nil
+            }
+            if bar.isDescendant(of: material) {
+                failures.append("\(label): the tabs at \(opacity) were inside the material, which grays them out")
+            }
+            if painted > 0.01 {
+                failures.append("\(label): the tab bar at \(opacity) still painted an opaque background")
+            }
+            return Look(blur: appliedAlpha(material), cover: cover(over: material))
+        }
+        /// Each higher level hides more of what is behind the bar, while none below opaque hides it all.
+        func checkLevels(_ label: String, _ looks: [(opacity: CGFloat, look: Look)]) {
+            for (low, high) in zip(looks, looks.dropFirst()) {
+                let (a, b) = (low.look, high.look)
+                if !(b.blur >= a.blur - 0.01 && b.cover >= a.cover - 0.01
+                    && (b.blur > a.blur + 0.01 || b.cover > a.cover + 0.01))
+                {
+                    failures.append("\(label): \(high.opacity) (\(b)) was not more opaque than \(low.opacity) (\(a))")
+                }
+            }
+            if let lowest = looks.first, !(lowest.look.blur > 0.01) {
+                failures.append("\(label): the tab bar at \(lowest.opacity) no longer blurred: \(lowest.look)")
+            }
+            if let highest = looks.last, !(highest.look.cover < 0.99) {
+                failures.append("\(label): the tab bar at \(highest.opacity) hid the blur entirely: \(highest.look)")
+            }
+        }
+
+        let levels = TabBarOpacitySettings.levels.sorted()
+        let barCenter = center(chrome.convert(bar.bounds, from: bar))
+        let stageCenter = center(chrome.convert(chrome.stage.bounds, from: chrome.stage))
+        var embedded: [(opacity: CGFloat, look: Look)] = []
+        for opacity in levels {
+            if let look = measure("embedded", opacity: opacity, background: chrome, at: barCenter) {
+                embedded.append((opacity, look))
+            }
+            if ownAlpha(of: chrome, at: stageCenter) < 0.99 {
+                failures.append("the tab bar at \(opacity) made the panes translucent too")
+            }
+        }
+        checkLevels("embedded", embedded)
+
+        // On the right, the bar covers the workspace's resize grip in the bottom-right corner.
+        chrome.setTabBarPosition(.right)
+        for opacity in levels {
+            chrome.tabBarOpacity = opacity
+            settle()
+            if opacity < 1, material() == nil { failures.append("the tab bar at \(opacity) on the right was opaque") }
+            guard let bitmap = chrome.bitmapImageRepForCachingDisplay(in: chrome.bounds) else { continue }
+            chrome.cacheDisplay(in: chrome.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / chrome.bounds.width
+            func luminance(_ point: NSPoint) -> CGFloat {
+                let pixel = bitmap.colorAt(x: Int(point.x * scale), y: Int((chrome.bounds.height - point.y) * scale))
+                guard let color = pixel?.usingColorSpace(.deviceRGB) else { return .nan }
+                return 0.2126 * color.redComponent + 0.7152 * color.greenComponent + 0.0722 * color.blueComponent
+            }
+            let corner = NSPoint(x: chrome.bounds.maxX, y: chrome.bounds.minY)
+            let beside = luminance(NSPoint(x: corner.x - 16, y: corner.y + 16))
+            let line = [3.0, 4.5, 6].map { luminance(NSPoint(x: corner.x - 12 + $0, y: corner.y + 3 + $0)) }
+            if !line.contains(where: { abs($0 - beside) > 0.1 }) {
+                failures.append("the tab bar at \(opacity) hid the resize grip: grip \(line), bar \(beside)")
+            }
+        }
+        chrome.setTabBarPosition(.top)
+
+        chrome.setAutoHideTabBar(true)
+        chrome.setAutoHiddenToolbarVisible(true)
+        settle()
+        if let panel = chrome.autoHiddenToolbarPanel, let content = panel.contentView {
+            let addButton = chrome.addButton
+            let add = addButton.window!.convertToScreen(addButton.convert(addButton.bounds, to: nil))
+            let empty = NSPoint(x: add.maxX + 10, y: add.midY)
+            let middle = center(content.bounds)
+            var hidden: [(opacity: CGFloat, look: Look)] = []
+            for opacity in levels {
+                if let look = measure("auto-hidden", opacity: opacity, background: content, at: middle) {
+                    hidden.append((opacity, look))
+                }
+                if ownAlpha(of: chrome, at: NSPoint(x: chrome.bounds.midX, y: chrome.bounds.maxY - 12)) < 0.99 {
+                    failures.append("auto-hiding the tab bar at \(opacity) left a see-through strip in the workspace")
+                }
+                if NSWindow.windowNumber(at: empty, belowWindowWithWindowNumber: 0) != panel.windowNumber {
+                    failures.append("clicks on an empty part of the auto-hidden tab bar at \(opacity) went through it")
+                }
+            }
+            checkLevels("auto-hidden", hidden)
+        } else {
+            failures.append("the auto-hidden tab bar had no panel")
+        }
+        // The bar keeps its opacity when it returns to the workspace.
+        if let lowest = embedded.first {
+            chrome.tabBarOpacity = lowest.opacity
+            chrome.setAutoHideTabBar(false)
+            if let look = measure("shown again", opacity: lowest.opacity, background: chrome, at: barCenter),
+               abs(look.blur - lowest.look.blur) > 0.01 || abs(look.cover - lowest.look.cover) > 0.01
+            {
+                failures.append("the tab bar back in the workspace looked different: \(look), not \(lowest.look)")
+            }
+        }
+        chrome.setAutoHideTabBar(false)
+        _ = measure("shown again", opacity: 1, background: chrome, at: barCenter)
+        return failures
+    }
+
     @MainActor
     private static func checkTabStripFeedback() -> [String] {
         let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 960, height: 640),
@@ -1338,6 +1591,7 @@ enum TabLayoutSmoke {
         chrome.workspaceButton.title = "Workspace"
         var failures = checkTabStripFeedback() + checkCloseSlotsAndWrapping() + checkIconOnlyTabs()
             + checkCompactTabBar() + checkAutoHiddenTabAppearance()
+            + checkTabBarOpacitySettings() + checkTabBarOpacity()
 
         func settle() {
             for _ in 0 ..< 4 {

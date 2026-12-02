@@ -1562,6 +1562,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         syncIfVisible()
     }
 
+    func setTabBarOpacity(_ opacity: CGFloat) {
+        workspace.tabBarOpacity = opacity
+    }
+
     func setTabBarPosition(_ position: TabBarPosition) {
         guard position != tabBarPosition else { return }
         workspace.setTabBarPosition(position)

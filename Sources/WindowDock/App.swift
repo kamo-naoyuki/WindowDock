@@ -42,6 +42,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var shortcutConfiguration = KeyboardShortcutConfiguration.defaults
     private var shortcutSettingsWindow: KeyboardShortcutSettingsWindow?
     private let tabOutsideDropSettings = TabOutsideDropSettings()
+    private lazy var tabBarOpacitySettings: TabBarOpacitySettings = {
+        let settings = TabBarOpacitySettings()
+        settings.onChange = { [weak self] opacity in
+            for controller in self?.controllers ?? [] { controller.setTabBarOpacity(opacity) }
+        }
+        return settings
+    }()
     private var dragTimer: Timer?
     private var leftMousePress = LeftMousePress()
     private let managedWindowPress = ManagedWindowPress()
@@ -565,6 +572,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = setting.rawValue
             item.state = isSettingEnabled(setting) ? .on : .off
         }
+        menu.addItem(withTitle: L("タブバーの不透明度"), action: nil, keyEquivalent: "").submenu =
+            tabBarOpacitySettings.menu()
         menu.addItem(.separator())
         let shortcuts = menu.addItem(
             withTitle: L("キーボードショートカット…"),
@@ -676,6 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.setWrapsCrowdedTabs(isSettingEnabled(.wrapCrowdedTabs))
         controller.setShowsTabIconsOnly(isSettingEnabled(.showTabIconsOnly))
         controller.setCompactTabBar(isSettingEnabled(.compactTabBar))
+        controller.setTabBarOpacity(tabBarOpacitySettings.opacity)
         controller.setSwitchesTabsOnHover(isSettingEnabled(.switchTabsOnHover))
         controller.onClose = { [weak self] in self?.close($0) }
         controller.onSessionChange = { [weak self] controller in self?.persist(controller) }

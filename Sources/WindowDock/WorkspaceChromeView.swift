@@ -41,6 +41,55 @@ enum TabBarPosition: String, Codable, CaseIterable {
     }
 }
 
+/// How opaque the tab bar is; below opaque, it shows a blur of what is behind the workspace.
+@MainActor
+final class TabBarOpacitySettings: NSObject {
+    private static let key = "tabBarOpacity"
+    /// Opaque first, then the lower levels offered.
+    static let levels: [CGFloat] = [1, 0.8, 0.6, 0.4, 0.2]
+    private let defaults: UserDefaults
+    var onChange: ((CGFloat) -> Void)?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    var opacity: CGFloat {
+        guard let value = defaults.object(forKey: Self.key) else { return 1 }
+        guard let percent = value as? Int, let level = Self.level(percent: percent) else {
+            WindowAccess.logger.error("Invalid tab bar opacity: \(String(describing: value), privacy: .public)")
+            return 1
+        }
+        return level
+    }
+
+    func menu() -> NSMenu {
+        let menu = NSMenu()
+        let current = opacity
+        for level in Self.levels {
+            let title = level == 1 ? L("不透明") : "\(Self.percent(level))%"
+            let item = menu.addItem(withTitle: title, action: #selector(selectOpacity(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = Self.percent(level)
+            item.state = level == current ? .on : .off
+        }
+        return menu
+    }
+
+    private static func percent(_ level: CGFloat) -> Int { Int((level * 100).rounded()) }
+
+    private static func level(percent: Int) -> CGFloat? { levels.first { Self.percent($0) == percent } }
+
+    @objc private func selectOpacity(_ sender: NSMenuItem) {
+        guard let percent = sender.representedObject as? Int, let level = Self.level(percent: percent) else {
+            WindowAccess.logger.error("Invalid tab bar opacity menu selection")
+            return
+        }
+        defaults.set(percent, forKey: Self.key)
+        onChange?(level)
+    }
+}
+
 private final class WorkspaceEmptyLabel: NSTextField {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -168,9 +217,25 @@ private final class WorkspaceToolbarPanel: NSPanel {
     }
 }
 
-/// Paints the auto-hidden tab bar like the regular one; a vibrant material would gray out its tabs.
+/// Paints the auto-hidden tab bar like the regular one. Below opaque, its backdrop sits beneath the tabs rather than
+/// around them, since a vibrant ancestor would gray them out.
 private final class WorkspaceToolbarPanelBackground: NSView {
     weak var chrome: WorkspaceChromeView?
+    private let backdrop = WorkspaceTabBarBackdrop()
+    var opacity: CGFloat = 1 {
+        didSet {
+            backdrop.opacity = opacity
+            needsDisplay = true
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        backdrop.frame = bounds
+        addSubview(backdrop)
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     /// Clicks on empty parts of the bar reach the workspace view when the bar is embedded; do the same here.
     override func mouseDown(with event: NSEvent) {
@@ -178,8 +243,77 @@ private final class WorkspaceToolbarPanelBackground: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        (opacity < 1 ? NSColor.clear : .windowBackgroundColor).setFill()
+        dirtyRect.fill(using: .copy)
+    }
+}
+
+/// Shows a blur of what is behind the window under a tab bar that is not opaque. Down to `blurOnly` the bar's color
+/// covers less and less of the blur; below it, the blur itself fades.
+private final class WorkspaceTabBarBackdrop: NSView {
+    private static let blurOnly: CGFloat = 0.6
+    private let material = WorkspaceTabBarMaterial()
+    private let tint = WorkspaceTabBarTint()
+    var opacity: CGFloat = 1 {
+        didSet { applyOpacity() }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        autoresizingMask = [.width, .height]
+        for view in [material, tint] {
+            view.frame = bounds
+            view.autoresizingMask = [.width, .height]
+            addSubview(view)
+        }
+        applyOpacity()
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private func applyOpacity() {
+        isHidden = opacity >= 1
+        material.alphaValue = min(opacity / Self.blurOnly, 1)
+        tint.alphaValue = max((opacity - Self.blurOnly) / (1 - Self.blurOnly), 0)
+        tint.isHidden = tint.alphaValue <= 0
+    }
+}
+
+/// Blurs what is behind the window under a tab bar that is not opaque.
+private final class WorkspaceTabBarMaterial: NSVisualEffectView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        material = .hudWindow
+        blendingMode = .behindWindow
+        // The workspace usually stays inactive while its windows are used.
+        state = .active
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// The tab bar's color over the blur. Outside the material, since its subviews become vibrant.
+private final class WorkspaceTabBarTint: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.setFill()
-        dirtyRect.fill()
+        // Views don't clip to their bounds, so the dirty rect can reach beyond the bar.
+        dirtyRect.intersection(bounds).fill()
+    }
+}
+
+/// Redraws the workspace's resize grip over the tab bar's backdrop where the bar covers it.
+private final class WorkspaceResizeGripMark: NSView {
+    weak var chrome: WorkspaceChromeView?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let chrome else { return }
+        WorkspaceBackgroundView.strokeResizeGrip(in: convert(chrome.bounds, from: chrome))
     }
 }
 
@@ -373,6 +507,10 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     var compactTabBar = false {
         didSet { if compactTabBar != oldValue { applyCompactTabBar() } }
     }
+    /// Below 1, the tab bar shows a blur of what is behind the workspace under the tabs; the panes stay opaque.
+    var tabBarOpacity: CGFloat = 1 {
+        didSet { if tabBarOpacity != oldValue { applyTabBarOpacity() } }
+    }
     let stage = WorkspaceGridView(frame: .zero)
     var gridSize: WorkspaceGridSize { stage.gridSize }
     var gridAreas: [NSView] { stage.areas }
@@ -429,6 +567,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     /// Stand-ins for the native window buttons, shown in the revealed bar while the top tab bar is auto-hidden.
     private var autoHiddenWindowButtons: [NSButton] = []
     private let toolbarHost = NSView()
+    private let toolbarBackdrop = WorkspaceTabBarBackdrop()
+    private let toolbarGripMark = WorkspaceResizeGripMark()
     private let dragSpace = WorkspaceToolbarDragSpace()
     private var dragSpaceWidths: [NSLayoutConstraint] = []
     private let compactHandle = WorkspaceCompactControlsHandle()
@@ -451,7 +591,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     private lazy var horizontalViewportHeight = tabScroll.heightAnchor.constraint(equalToConstant: 32)
     private lazy var horizontalHostHeight = toolbarHost.heightAnchor.constraint(equalToConstant: 34)
     private var toolbarPanel: WorkspaceToolbarPanel?
-    private var toolbarPanelContent: NSView?
+    private var toolbarPanelContent: WorkspaceToolbarPanelBackground?
     private let autoHideHandle = WorkspaceAutoHideHandle()
     private static let autoHideHandleThickness: CGFloat = 6
     var isAutoHideHandleVisible: Bool { !autoHideHandle.isHiddenOrHasHiddenAncestor && autoHideHandle.window != nil }
@@ -592,6 +732,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         updateTabWidths()
         updateClippedTabDivider()
         updateToolbarPanelFrame()
+        updateToolbarGripMark()
         autoHideHandle.frame = autoHideHandleRect
     }
 
@@ -774,6 +915,26 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         needsLayout = true
         layoutSubtreeIfNeeded()
         updateToolbarPanelFrame()
+    }
+
+    private func applyTabBarOpacity() {
+        toolbarBackdrop.opacity = tabBarOpacity
+        toolbarPanelContent?.opacity = tabBarOpacity
+        updateToolbarGripMark()
+        needsDisplay = true
+    }
+
+    override var translucentBackgroundRect: NSRect? {
+        tabBarOpacity < 1 && !toolbarHost.isHidden ? toolbarHost.frame : nil
+    }
+
+    /// Along the bottom or right edge, the bar's backdrop covers the resize grip.
+    private func updateToolbarGripMark() {
+        let grip = toolbarHost.convert(WorkspaceResize.grip(in: bounds), from: self).intersection(toolbarHost.bounds)
+        toolbarGripMark.isHidden = tabBarOpacity >= 1 || grip.isEmpty
+        guard !grip.isEmpty, toolbarGripMark.frame != grip else { return }
+        toolbarGripMark.frame = grip
+        toolbarGripMark.needsDisplay = true
     }
 
     private func configureCompactControls() {
@@ -977,6 +1138,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
 
         let content = WorkspaceToolbarPanelBackground()
         content.chrome = self
+        content.opacity = tabBarOpacity
         panel.contentView = content
         toolbarPanel = panel
         toolbarPanelContent = content
@@ -1248,6 +1410,11 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         autoHideHandle.isHidden = true
         addSubview(autoHideHandle)
         bar.translatesAutoresizingMaskIntoConstraints = false
+        toolbarGripMark.chrome = self
+        toolbarGripMark.autoresizingMask = [.minXMargin, .maxYMargin]
+        toolbarGripMark.isHidden = true
+        toolbarHost.addSubview(toolbarBackdrop)
+        toolbarHost.addSubview(toolbarGripMark)
         toolbarHost.addSubview(bar)
         toolbarConstraints = [
             bar.leadingAnchor.constraint(equalTo: toolbarHost.leadingAnchor),

@@ -195,6 +195,10 @@ private let translations: [String: [String]] = [
     "タブバーをコンパクトにする": [
         "Compact Tab Bar", "紧凑标签栏", "탭 막대를 간결하게 표시", "Barra de pestañas compacta",
     ],
+    "タブバーの不透明度": [
+        "Tab Bar Opacity", "标签栏不透明度", "탭 막대 불투명도", "Opacidad de la barra de pestañas",
+    ],
+    "不透明": ["Opaque", "不透明", "불투명", "Opaca"],
     "タブが収まらないときは2段にする": [
         "Wrap crowded tabs into two rows", "标签页放不下时分为两行", "탭이 모두 들어가지 않으면 두 줄로 표시",
         "Usar dos filas cuando no quepan las pestañas",

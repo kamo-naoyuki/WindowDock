@@ -395,16 +395,31 @@ class WorkspaceBackgroundView: NSView {
         needsDisplay = true
     }
 
+    /// Left unpainted for a translucent material that a subview shows there.
+    var translucentBackgroundRect: NSRect? { nil }
+
     override func draw(_ dirtyRect: NSRect) {
         NSColor.clear.setFill()
         dirtyRect.fill(using: .copy)
         let background = NSBezierPath(rect: bounds)
-        for visible in visibleContentRects {
-            background.appendRect(visible)
+        let apertures = visibleContentRects
+        var holes = apertures
+        if let translucent = translucentBackgroundRect?.intersection(bounds), !translucent.isEmpty {
+            holes += apertures.reduce([translucent]) { pieces, aperture in
+                pieces.flatMap { Self.subtract(aperture, from: $0) }
+            }
+        }
+        for hole in holes {
+            background.appendRect(hole)
             background.windingRule = .evenOdd
         }
         NSColor.windowBackgroundColor.setFill()
         background.fill()
+        Self.strokeResizeGrip(in: bounds)
+    }
+
+    /// The lines marking the resize grip in the bottom-right corner of `bounds`.
+    static func strokeResizeGrip(in bounds: NSRect) {
         NSColor.secondaryLabelColor.setStroke()
         let grip = NSBezierPath()
         for offset in [CGFloat(4), 8, 12] {
