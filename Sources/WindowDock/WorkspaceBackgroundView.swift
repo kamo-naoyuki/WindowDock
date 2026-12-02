@@ -145,6 +145,36 @@ final class WorkspaceWindow: NSWindow {
     }
 }
 
+private final class WorkspaceSnapPreview: NSPanel {
+    init() {
+        super.init(
+            contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+        )
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        level = .floating
+        collectionBehavior = [.transient, .ignoresCycle]
+        animationBehavior = .none
+
+        let preview = NSView()
+        preview.wantsLayer = true
+        preview.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
+        preview.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor
+        preview.layer?.borderWidth = 3
+        contentView = preview
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(frame: NSRect) {
+        if self.frame != frame { setFrame(frame, display: true) }
+        orderFrontRegardless()
+    }
+}
+
 class WorkspaceBackgroundView: NSView {
     /// Called when the user starts moving, resizing or maximizing the workspace with the mouse.
     var onFrameInteractionBegin: (() -> Void)?
@@ -246,6 +276,9 @@ class WorkspaceBackgroundView: NSView {
             return
         }
         let startFrame = window.frame
+        var didDrag = false
+        var snapPreview: WorkspaceSnapPreview?
+        defer { snapPreview?.orderOut(nil) }
         while let next = NSApp.nextEvent(
             matching: [.leftMouseDragged, .leftMouseUp],
             until: .distantFuture,
@@ -268,12 +301,33 @@ class WorkspaceBackgroundView: NSView {
                     maximumTop: window.screen?.visibleFrame.maxY ?? .greatestFiniteMagnitude
                 )
             }
+            if next.type == .leftMouseDragged { didDrag = true }
+            let snapFrame = didDrag && edges.isEmpty ? workspaceSnapFrame(at: mouse, window: window) : nil
+            if next.type == .leftMouseDragged, edges.isEmpty {
+                if let snapFrame {
+                    if snapPreview == nil { snapPreview = WorkspaceSnapPreview() }
+                    snapPreview?.show(frame: snapFrame)
+                } else {
+                    snapPreview?.orderOut(nil)
+                }
+            }
             window.setWorkspaceFrame(frame)
             if next.type == .leftMouseUp {
+                snapPreview?.orderOut(nil)
+                if let snapFrame {
+                    window.setWorkspaceFrame(snapFrame)
+                }
                 onFrameInteractionEnd?(event.window === window || window.frame != startFrame)
                 break
             }
         }
+    }
+
+    private func workspaceSnapFrame(at point: NSPoint, window: WorkspaceWindow) -> NSRect? {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(point) })
+            ?? window.screen
+        else { return nil }
+        return WorkspaceSnap.frame(at: point, visibleFrame: screen.visibleFrame, minimumSize: window.minSize)
     }
 
     override func resetCursorRects() {

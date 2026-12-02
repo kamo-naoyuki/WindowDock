@@ -29,6 +29,16 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         var liveInteraction: ManagedWindowInteraction?
         /// Whether the WindowServer last listed the window in front of the workspace; nil until it was checked.
         var inFrontOfWorkspace: Bool?
+        /// Whether the press was inside the window away from its resize edges, e.g. on its title bar to move it.
+        var pressedInside = false
+    }
+    /// A shown window's shape before macOS tiled it. Dragging the window by its title bar makes macOS give it back the
+    /// size it had, and its workspace then gets back its own.
+    private struct UntiledShape {
+        let windowSize: CGSize
+        let workspaceSize: NSSize
+        /// The window's pane origin from the workspace's top-left, in Accessibility coordinates.
+        let paneOffset: CGVector
     }
 
     private var restorePrompt: RestorePrompt? {
@@ -43,6 +53,13 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
     /// A window that was resized with the mouse, left out of syncing until its app finishes resizing it.
     private var settlingManagedWindowID: UUID?
+    /// Shown windows that macOS tiled, e.g. after they were dropped on a screen edge, and whose workspace took the tile.
+    private var tiledManagedWindows: [UUID: UntiledShape] = [:]
+    /// A shown window just released after a move: macOS tiles a window dropped on a screen edge after the release.
+    private var releasedManagedWindowMove: (id: UUID, untiled: UntiledShape, deadline: TimeInterval)?
+    private static let releasedManagedWindowTileInterval: TimeInterval = 3
+    /// Presses this close to a window's edges can resize it rather than move it.
+    private static let windowResizeMargin: CGFloat = 8
     /// Set while the user moves, resizes or maximizes the workspace itself, which its windows follow.
     private var workspaceFrameInteractionActive = false
     /// Until then, managed windows' frames can still be busy apps catching up with the workspace's own change.
@@ -109,6 +126,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             if oldValue != managedWindowMoveAction {
                 managedWindowDrag = nil
                 settlingManagedWindowID = nil
+                tiledManagedWindows.removeAll()
+                releasedManagedWindowMove = nil
             }
             if managedWindowMoveAction == .nothing {
                 displacedWindowTimer?.invalidate()
@@ -828,6 +847,12 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         guard managedWindowMoveAction == .follow else { return false }
         // Frames that differ right after the workspace's own change are its windows catching up; they are refitted.
         let settling = isSettlingWorkspaceFrame
+        if let released = releasedManagedWindowMove {
+            releasedManagedWindowMove = nil
+            if !settling, ProcessInfo.processInfo.systemUptime < released.deadline,
+               followTile(of: released.id, untiled: released.untiled)
+            { return true }
+        }
         for id in session.cells.compactMap({ $0 }) {
             guard let managed = session.managedByID[id],
                   !session.access.isFullScreen(managed.candidate.element),
@@ -852,8 +877,77 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         return false
     }
 
+    /// Follows macOS tiling a shown window after it was released, e.g. into half the screen when it was dropped on a
+    /// screen edge: the workspace takes the tile, or gets back its size from before an earlier tile once the window gets
+    /// back its own. Returns false when the window was neither tiled nor given back its size.
+    private func followTile(of id: UUID, untiled: UntiledShape) -> Bool {
+        guard session.cells.contains(id), let managed = session.managedByID[id],
+              let aligned = session.alignedFrame(for: id),
+              let frame = try? session.access.frame(managed.candidate.element),
+              !WindowGeometry.fits(frame, requested: aligned, tolerance: 1),
+              let primaryScreen = NSScreen.screens.first
+        else { return false }
+        if Self.hasSize(frame.size, untiled.windowSize) {
+            guard tiledManagedWindows.removeValue(forKey: id) != nil,
+                  let restored = untiledWorkspaceFrame(untiled, at: frame)
+            else { return false }
+            setFollowedWorkspaceFrame(restored)
+            return true
+        }
+        let tile = WindowGeometry.screenRect(from: frame, primaryScreenTop: primaryScreen.frame.maxY)
+        for visibleFrame in NSScreen.screens.map(\.visibleFrame) {
+            guard let target = WorkspaceSnap.frame(
+                forWindowTile: tile, visibleFrame: visibleFrame, minimumSize: window.minSize
+            ) else { continue }
+            tiledManagedWindows[id] = untiled
+            if WindowGeometry.fits(target, requested: visibleFrame, tolerance: 1) {
+                // Filling the screen maximizes the workspace, as zooming the window does.
+                return applyManagedWindowInteraction(
+                    .maximize, id: id, workspaceFrame: window.frame, pane: aligned, workspaceContent: aligned
+                )
+            }
+            setFollowedWorkspaceFrame(target)
+            return true
+        }
+        return false
+    }
+
+    private func setFollowedWorkspaceFrame(_ frame: NSRect) {
+        window.setWorkspaceFrame(frame)
+        settledSyncGeneration += 1
+        session.realign(raiseWindows: false)
+    }
+
+    private func untiledShape(of drag: ManagedWindowDrag) -> UntiledShape {
+        let workspace = WindowGeometry.accessibilityRect(
+            from: drag.workspaceFrame, primaryScreenTop: NSScreen.screens.first?.frame.maxY ?? 0
+        )
+        return UntiledShape(
+            windowSize: drag.startFrame.size, workspaceSize: drag.workspaceFrame.size,
+            paneOffset: CGVector(dx: drag.pane.minX - workspace.minX, dy: drag.pane.minY - workspace.minY)
+        )
+    }
+
+    /// The workspace frame from before its window's tile, placed so that the window's pane lies at `windowFrame`.
+    private func untiledWorkspaceFrame(_ untiled: UntiledShape, at windowFrame: CGRect) -> NSRect? {
+        guard let primaryScreen = NSScreen.screens.first else { return nil }
+        return WindowGeometry.screenRect(
+            from: CGRect(
+                x: windowFrame.minX - untiled.paneOffset.dx, y: windowFrame.minY - untiled.paneOffset.dy,
+                width: untiled.workspaceSize.width, height: untiled.workspaceSize.height
+            ),
+            primaryScreenTop: primaryScreen.frame.maxY
+        )
+    }
+
+    private static func hasSize(_ size: CGSize, _ expected: CGSize) -> Bool {
+        abs(size.width - expected.width) <= frameRounding.width
+            && abs(size.height - expected.height) <= frameRounding.height
+    }
+
+    /// `pressLocation` is where the press reached the window, in Accessibility coordinates.
     @discardableResult
-    func beginManagedWindowDrag(windowServerWindow: WindowServerWindow) -> Bool {
+    func beginManagedWindowDrag(windowServerWindow: WindowServerWindow, pressLocation: CGPoint? = nil) -> Bool {
         guard managedWindowMoveAction == .follow, managedWindowDrag == nil,
               let window = session.windows.first(where: {
                   session.access.windowID($0.candidate.element) == windowServerWindow.id
@@ -869,11 +963,19 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             else { return false }
             // The user now handles the window itself, so its changes are followed even right after the workspace's.
             workspaceFrameSettleDeadline = 0
+            // macOS gives back no other size than the window has.
+            if let untiled = tiledManagedWindows[window.id], Self.hasSize(frame.size, untiled.windowSize) {
+                tiledManagedWindows[window.id] = nil
+            }
             startManagedWindowDrag(ManagedWindowDrag(
                 id: window.id, element: window.candidate.element, windowID: windowServerWindow.id,
                 processID: windowServerWindow.processID, startFrame: frame,
                 startWindowServerFrame: windowServerWindow.frame, workspaceFrame: self.window.frame,
-                pane: geometry.pane, workspaceContent: geometry.workspaceContent
+                pane: geometry.pane, workspaceContent: geometry.workspaceContent,
+                pressedInside: pressLocation.map {
+                    windowServerWindow.frame.insetBy(dx: Self.windowResizeMargin, dy: Self.windowResizeMargin)
+                        .contains($0)
+                } ?? false
             ))
             return true
         } catch {
@@ -893,6 +995,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         lastManagedWindowFollowSync = 0
         lastManagedWindowFollowFrame = nil
         reportedManagedWindowDragSamplingFailure = false
+        releasedManagedWindowMove = nil
         managedWindowDrag = drag
     }
 
@@ -967,6 +1070,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let start = drag.startFrame
         let widthChange = abs(frame.width - start.width)
         let heightChange = abs(frame.height - start.height)
+        if drag.pressedInside, let untiled = tiledManagedWindows[drag.id] {
+            // macOS gives a tiled window dragged by its title bar back its size from before the tile, animating it.
+            if Self.hasSize(frame.size, untiled.windowSize) { return untileDraggedWindow(at: frame, untiled: untiled) }
+            if widthChange > 2 || heightChange > 2 { return }
+        }
         if widthChange <= 2, heightChange <= 2 {
             let offset = CGVector(dx: frame.minX - start.minX, dy: frame.minY - start.minY)
             applyLiveManagedWindowInteraction(nil, offset: hypot(offset.dx, offset.dy) >= 4 ? offset : .zero)
@@ -985,6 +1093,33 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 break
             }
         }
+    }
+
+    /// Gives the workspace back its size from before its window's tile once macOS gave the dragged window back its own,
+    /// placing it around the window, and follows the rest of the drag from there.
+    private func untileDraggedWindow(at frame: CGRect, untiled: UntiledShape) {
+        guard let drag = managedWindowDrag, let restored = untiledWorkspaceFrame(untiled, at: frame) else { return }
+        tiledManagedWindows[drag.id] = nil
+        window.setWorkspaceFrame(restored)
+        guard let geometry = paneGeometry(for: drag.id) else { return }
+        // Later WindowServer samples are measured from the one matching `frame`.
+        let start = drag.startFrame
+        let sampleStart = drag.startWindowServerFrame
+        let minX = sampleStart.minX + frame.minX - start.minX
+        let minY = sampleStart.minY + frame.minY - start.minY
+        let maxX = sampleStart.maxX + frame.maxX - start.maxX
+        let maxY = sampleStart.maxY + frame.maxY - start.maxY
+        managedWindowDrag = ManagedWindowDrag(
+            id: drag.id, element: drag.element, windowID: drag.windowID, processID: drag.processID,
+            startFrame: frame, startWindowServerFrame: CGRect(
+                x: minX,
+                y: minY,
+                width: maxX - minX,
+                height: maxY - minY
+            ),
+            workspaceFrame: window.frame, pane: geometry.pane, workspaceContent: geometry.workspaceContent,
+            inFrontOfWorkspace: drag.inFrontOfWorkspace, pressedInside: drag.pressedInside
+        )
     }
 
     /// Keeps the dragged window's pane opaque while the window is drawn in front of the workspace: the workspace lags
@@ -1081,8 +1216,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         }
     }
 
-    private static func isInnerEdge(_ edge: WorkspaceResizeEdges, of pane: CGRect,
-                                    in workspaceContent: CGRect) -> Bool {
+    private static func isInnerEdge(
+        _ edge: WorkspaceResizeEdges,
+        of pane: CGRect,
+        in workspaceContent: CGRect
+    ) -> Bool {
         abs(position(of: edge, in: pane) - position(of: edge, in: workspaceContent)) > 1
     }
 
@@ -1174,28 +1312,47 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             return
         }
         var settles = drag.liveInteraction != nil || window.frame != drag.workspaceFrame
+        let moved = drag.liveInteraction == nil && window.frame != drag.workspaceFrame
+        let untiled = tiledManagedWindows[drag.id] ?? untiledShape(of: drag)
+        let tileDeadline = ProcessInfo.processInfo.systemUptime + Self.releasedManagedWindowTileInterval
         do {
             let frame = try session.access.frame(drag.element)
-            let interaction = classifyManagedWindowInteraction(
-                start: drag.startFrame, current: frame, pane: drag.pane, workspaceContent: drag.workspaceContent
-            )
-            switch interaction {
-            case .move(let offset):
-                applyLiveManagedWindowInteraction(nil, offset: offset)
-                managedWindowDrag = nil
-                if applyManagedWindowInteraction(
-                    interaction, id: drag.id, workspaceFrame: drag.workspaceFrame, pane: drag.pane,
-                    workspaceContent: drag.workspaceContent
-                ) { return }
-            case .resizeWorkspace, .moveDivider:
-                // The app may still be resizing the window, so leave it alone until it settles.
-                applyLiveManagedWindowInteraction(interaction)
+            if drag.pressedInside, tiledManagedWindows[drag.id] != nil,
+               abs(frame.width - drag.startFrame.width) > 2 || abs(frame.height - drag.startFrame.height) > 2
+            {
+                // macOS is still giving the tiled window back its size from before the tile; follow it once it settles.
+                releasedManagedWindowMove = (drag.id, untiled, tileDeadline)
                 settles = true
-            case .maximize:
-                applyLiveManagedWindowInteraction(nil)
-                settles = true
-            case .ignore:
-                if settles { applyLiveManagedWindowInteraction(nil) }
+            } else {
+                let interaction = classifyManagedWindowInteraction(
+                    start: drag.startFrame, current: frame, pane: drag.pane, workspaceContent: drag.workspaceContent
+                )
+                switch interaction {
+                case .move(let offset):
+                    applyLiveManagedWindowInteraction(nil, offset: offset)
+                    managedWindowDrag = nil
+                    // macOS tiles a window dropped on a screen edge after the release.
+                    releasedManagedWindowMove = (drag.id, untiled, tileDeadline)
+                    if applyManagedWindowInteraction(
+                        interaction, id: drag.id, workspaceFrame: drag.workspaceFrame, pane: drag.pane,
+                        workspaceContent: drag.workspaceContent
+                    ) { return }
+                case .resizeWorkspace, .moveDivider:
+                    // The app may still be resizing the window, so leave it alone until it settles.
+                    applyLiveManagedWindowInteraction(interaction)
+                    settles = true
+                case .maximize:
+                    applyLiveManagedWindowInteraction(nil)
+                    settles = true
+                case .ignore:
+                    if moved {
+                        // macOS can already be tiling the window dropped on a screen edge, so the workspace stays where
+                        // the window was dropped until it settles.
+                        releasedManagedWindowMove = (drag.id, untiled, tileDeadline)
+                    } else if settles {
+                        applyLiveManagedWindowInteraction(nil)
+                    }
+                }
             }
         } catch {
             WindowAccess.logger
@@ -1703,8 +1860,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         autoGrouping?.chooseApplications(for: self)
     }
 
-    func collectRestoration(_ saved: SavedWorkspace, excluding: [WindowCandidate],
-                            completion: @escaping ([WindowCandidate]) -> Void) {
+    func collectRestoration(
+        _ saved: SavedWorkspace,
+        excluding: [WindowCandidate],
+        completion: @escaping ([WindowCandidate]) -> Void
+    ) {
         guard !quitting, restorePrompt == nil, picker == nil, ensureWindowAccess() else { return completion([]) }
         let prompt = RestorePrompt(workspace: saved, excluding: excluding, completion: completion)
         restorePrompt = prompt

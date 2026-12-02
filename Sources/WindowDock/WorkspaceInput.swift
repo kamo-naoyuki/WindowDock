@@ -165,7 +165,10 @@ struct ManagedWindowPress {
         else { return }
         do {
             guard let window = try windows().first(where: { $0.id == windowID }) else { return }
-            _ = controller.beginManagedWindowDrag(windowServerWindow: window)
+            let primaryScreenTop = NSScreen.screens.first?.frame.maxY ?? 0
+            _ = controller.beginManagedWindowDrag(
+                windowServerWindow: window, pressLocation: CGPoint(x: point.x, y: primaryScreenTop - point.y)
+            )
         } catch {
             WindowAccess.logger
                 .error("Could not begin managed-window sampling: \(error.localizedDescription, privacy: .public)")

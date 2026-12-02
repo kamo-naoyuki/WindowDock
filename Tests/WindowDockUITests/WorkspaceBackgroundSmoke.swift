@@ -43,7 +43,8 @@ enum WorkspaceBackgroundSmoke {
         if CommandLine.arguments.contains("--activation-helper") || CommandLine.arguments
             .contains("--resizable-helper") {
             WindowSessionSmoke.runActivationHelper(
-                application, resizable: CommandLine.arguments.contains("--resizable-helper"))
+                application, resizable: CommandLine.arguments.contains("--resizable-helper")
+            )
             application.run()
             return
         }
@@ -138,6 +139,7 @@ enum WorkspaceBackgroundSmoke {
             } else if windowFollowOnly {
                 failures = WindowSessionSmoke.runManagedWindowFollowChecks()
                     + WindowSessionSmoke.runManagedWindowSettledFollowChecks()
+                    + WindowSessionSmoke.runManagedWindowTileFollowChecks()
                     + WindowSessionSmoke.runManagedWindowLateFrameChecks()
                     + WindowSessionSmoke.runOwnWorkspaceResizeFollowChecks()
                     + WindowSessionSmoke.runManagedWindowLiveResizeChecks()
@@ -228,7 +230,8 @@ enum WorkspaceBackgroundSmoke {
                         ?
                         "PASS: front-window-only app activation, Dock menu workspace switch, titlebar focus, auto-hidden tab bar click, tab drop key and activation refit"
                         :
-                        "PASS: window drop feedback, 2D grid, tab moves, picker, lifecycle, compact layout, masking, resize and tab speakers")
+                        "PASS: window drop feedback, 2D grid, tab moves, picker, lifecycle, compact layout, masking, resize and tab speakers"
+                )
                 exit(0)
             }
             for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
@@ -253,13 +256,15 @@ enum WorkspaceBackgroundSmoke {
         }
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 120, y: 120, width: 900, height: 600),
-            styleMask: .borderless, backing: .buffered, defer: false)
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
         host.isReleasedWhenClosed = false
         let chrome = WorkspaceChromeView(frame: host.contentLayoutRect)
         host.contentView = chrome
         let target = NSWindow(
             contentRect: NSRect(x: 50, y: 80, width: 400, height: 300),
-            styleMask: .titled, backing: .buffered, defer: false)
+            styleMask: .titled, backing: .buffered, defer: false
+        )
         target.isReleasedWhenClosed = false
         // The open animation scales the window, so early WindowServer samples would look like a resize.
         target.animationBehavior = .none
@@ -304,7 +309,8 @@ enum WorkspaceBackgroundSmoke {
                 }
             } else {
                 failures.append(
-                    "actual WindowServer geometry changes were not detected without NSEvent delivery (\(initial.frame) -> \(moved.frame))")
+                    "actual WindowServer geometry changes were not detected without NSEvent delivery (\(initial.frame) -> \(moved.frame))"
+                )
             }
             if case .released = tracker.update(buttonDown: false, point: end, windows: after, ownPID: -1) {
             } else {
@@ -313,7 +319,9 @@ enum WorkspaceBackgroundSmoke {
             let previousKey = NSApp.keyWindow
             let dropPoint = host.convertPoint(
                 toScreen: chrome.addButton.convert(
-                    NSPoint(x: chrome.addButton.bounds.midX, y: chrome.addButton.bounds.midY), to: nil))
+                    NSPoint(x: chrome.addButton.bounds.midX, y: chrome.addButton.bounds.midY), to: nil
+                )
+            )
             chrome.showWindowDropTarget(at: dropPoint, requiresPermission: false)
             flush()
             if chrome.windowDropPreview == nil || NSApp.keyWindow !== previousKey {
@@ -358,7 +366,8 @@ enum WorkspaceBackgroundSmoke {
             WindowCandidate(
                 element: AXUIElementCreateApplication(pid_t(910_000 + $0)),
                 application: .current,
-                title: "Choice \($0)")
+                title: "Choice \($0)"
+            )
         }
         var submitted: [[String]] = []
         let grid = WindowChoiceGrid(windows: candidates, previews: nil) {
@@ -433,7 +442,8 @@ enum WorkspaceBackgroundSmoke {
             WindowCandidate(
                 element: AXUIElementCreateApplication(pid_t(910_000 + $0)),
                 application: .current,
-                title: "Picker \($0)")
+                title: "Picker \($0)"
+            )
         }
         func descendants(of view: NSView) -> [NSView] {
             view.subviews.flatMap { [$0] + descendants(of: $0) }
@@ -441,7 +451,8 @@ enum WorkspaceBackgroundSmoke {
         for scenario in 0 ..< 4 {
             let host = NSWindow(
                 contentRect: NSRect(x: 120, y: 120, width: 720, height: 480),
-                styleMask: .titled, backing: .buffered, defer: false)
+                styleMask: .titled, backing: .buffered, defer: false
+            )
             host.isReleasedWhenClosed = false
             var received: [[WindowCandidate]] = []
             let available = scenario == 3 ? [] : candidates
@@ -468,7 +479,8 @@ enum WorkspaceBackgroundSmoke {
                     "\($0.title):\($0.keyEquivalent.debugDescription)"
                 }
                 failures.append(
-                    "picker controls were not found: tables=\(views.compactMap { $0 as? NSTableView }.count), buttons=\(buttons)")
+                    "picker controls were not found: tables=\(views.compactMap { $0 as? NSTableView }.count), buttons=\(buttons)"
+                )
                 continue
             }
             if scenario == 3 {
@@ -516,7 +528,8 @@ enum WorkspaceBackgroundSmoke {
             contentRect: NSRect(x: 120, y: 120, width: 420, height: 360),
             styleMask: [.borderless, .closable, .miniaturizable, .resizable],
             backing: .buffered,
-            defer: false)
+            defer: false
+        )
         host.title = "WindowDock rendering test"
         host.isReleasedWhenClosed = false
         host.isOpaque = false
@@ -532,14 +545,16 @@ enum WorkspaceBackgroundSmoke {
             contentRect: host.convertToScreen(stage.frame),
             styleMask: .titled,
             backing: .buffered,
-            defer: false)
+            defer: false
+        )
         target.isReleasedWhenClosed = false
         target.backgroundColor = .systemGreen
         let backgroundTarget = NSWindow(
             contentRect: host.convertToScreen(stage.frame),
             styleMask: .titled,
             backing: .buffered,
-            defer: false)
+            defer: false
+        )
         backgroundTarget.isReleasedWhenClosed = false
         backgroundTarget.backgroundColor = .systemBlue
         // Keep unrelated desktop windows from occluding the fixture's native hit tests.
@@ -686,7 +701,8 @@ enum WorkspaceBackgroundSmoke {
             from: movedFrame,
             delta: NSSize(width: 80, height: -40),
             edges: [.right, .bottom],
-            minimumSize: minimum)
+            minimumSize: minimum
+        )
         host.setWorkspaceFrame(expanded)
         flush()
         if host.frame.size != NSSize(width: movedFrame.width + 80, height: movedFrame.height + 40)
@@ -721,7 +737,8 @@ enum WorkspaceBackgroundSmoke {
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 160, y: 140, width: 1000, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered, defer: false)
+            backing: .buffered, defer: false
+        )
         host.isReleasedWhenClosed = false
         host.isOpaque = false
         host.backgroundColor = .clear
@@ -803,7 +820,8 @@ enum WorkspaceBackgroundSmoke {
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 160, y: 140, width: 1000, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered, defer: false)
+            backing: .buffered, defer: false
+        )
         host.isReleasedWhenClosed = false
         host.isOpaque = false
         host.backgroundColor = .clear
@@ -907,7 +925,8 @@ enum WorkspaceBackgroundSmoke {
         var failures: [String] = []
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 120, y: 120, width: 1120, height: 760),
-            styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+            styleMask: [.borderless, .resizable], backing: .buffered, defer: false
+        )
         host.isReleasedWhenClosed = false
         host.isOpaque = false
         host.backgroundColor = .clear
@@ -1009,7 +1028,8 @@ enum WorkspaceBackgroundSmoke {
         if gridChanges != 0 { failures.append("programmatic grid update sent a user callback") }
         chrome.columnSelector.selectItem(at: 1)
         _ = NSApp.sendAction(
-            chrome.columnSelector.action!, to: chrome.columnSelector.target, from: chrome.columnSelector)
+            chrome.columnSelector.action!, to: chrome.columnSelector.target, from: chrome.columnSelector
+        )
         if gridChanges != 1 || chrome.gridSize != WorkspaceGridSize(columns: 4, rows: 4) {
             failures.append("user selector did not request exactly one grid change")
         }
@@ -1043,7 +1063,8 @@ enum WorkspaceBackgroundSmoke {
                 NSEvent.mouseEvent(
                     with: type, location: location, modifierFlags: [], timestamp: 0,
                     windowNumber: host.windowNumber, context: nil,
-                    eventNumber: 1, clickCount: 1, pressure: 1)!
+                    eventNumber: 1, clickCount: 1, pressure: 1
+                )!
             }
             NSApp.postEvent(event(.leftMouseDragged, endWindow), atStart: false)
             NSApp.postEvent(event(.leftMouseUp, endWindow), atStart: false)
@@ -1052,14 +1073,16 @@ enum WorkspaceBackgroundSmoke {
         let first = chrome.gridAreas[0].frame
         drag(
             from: NSPoint(x: first.maxX + chrome.stage.dividerThickness / 2, y: first.midY),
-            to: NSPoint(x: first.maxX - 100, y: first.midY))
+            to: NSPoint(x: first.maxX - 100, y: first.midY)
+        )
         if chrome.gridAreas[0].frame.width < 650 || chrome.gridAreas[1].frame.width < 200 {
             failures.append("column divider bypassed learned minimums")
         }
         let afterColumn = chrome.gridAreas[0].frame
         drag(
             from: NSPoint(x: afterColumn.midX, y: afterColumn.minY - chrome.stage.dividerThickness / 2),
-            to: NSPoint(x: afterColumn.midX, y: afterColumn.minY - 80))
+            to: NSPoint(x: afterColumn.midX, y: afterColumn.minY - 80)
+        )
         if chrome.gridAreas[0].frame.height < 400 || chrome.gridAreas[2].frame.height < 150
             || chrome.gridAreas[0].frame.height <= afterColumn.height || changes == 0
         {
@@ -1079,7 +1102,8 @@ enum WorkspaceBackgroundSmoke {
         let resized = chrome.gridAreas[0].frame
         drag(
             from: NSPoint(x: resized.maxX + chrome.stage.dividerThickness / 2, y: resized.midY),
-            to: NSPoint(x: 0, y: resized.midY))
+            to: NSPoint(x: 0, y: resized.midY)
+        )
         if chrome.gridAreas[0].frame.width > 101 {
             failures.append("replacement minimums retained a stale column constraint")
         }
@@ -1093,14 +1117,15 @@ enum WorkspaceBackgroundSmoke {
         let click = NSEvent.mouseEvent(
             with: .leftMouseDown, location: area.convert(NSPoint(x: 10, y: 10), to: nil),
             modifierFlags: [], timestamp: 0, windowNumber: host.windowNumber,
-            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        )!
         area.mouseDown(with: click)
         if activated != 3 { failures.append("empty cell click did not select its row-major index") }
         chrome.showManagedWindows(true)
         if chrome.acceptsWindowDrop(at: center) { failures.append("occupied stage accepted a drop") }
         guard
             let nested = PaneLayout.pane.splittingPane(at: 0, axis: .horizontal)?
-            .splittingPane(at: 1, axis: .vertical)
+                .splittingPane(at: 1, axis: .vertical)
         else { return failures + ["could not construct nested layout fixture"] }
         chrome.setCustomLayout(nested, activeCell: 1)
         chrome.layoutSubtreeIfNeeded()
@@ -1130,13 +1155,16 @@ enum WorkspaceBackgroundSmoke {
         let dividerY = nestedFrames[1].minY - chrome.stage.dividerThickness / 2
         hit(
             chrome.stage.convert(NSPoint(x: nestedFrames[0].midX, y: dividerY), to: chrome),
-            expected: targets[0], label: "no divider across the unsplit left pane")
+            expected: targets[0], label: "no divider across the unsplit left pane"
+        )
         hit(
             chrome.stage.convert(NSPoint(x: nestedFrames[1].midX, y: dividerY), to: chrome),
-            expected: host, label: "nested right divider")
+            expected: host, label: "nested right divider"
+        )
         drag(
             from: NSPoint(x: nestedFrames[1].midX, y: dividerY),
-            to: NSPoint(x: nestedFrames[1].midX, y: dividerY - 1000))
+            to: NSPoint(x: nestedFrames[1].midX, y: dividerY - 1000)
+        )
         if chrome.gridAreas[0].frame != nestedFrames[0] || abs(chrome.gridAreas[2].frame.height - 200) > 0.5 {
             failures.append("nested divider drag changed the left pane or bypassed its child's minimum size")
         }
@@ -1148,7 +1176,8 @@ enum WorkspaceBackgroundSmoke {
         var failures: [String] = []
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 120, y: 120, width: 900, height: 600),
-            styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+            styleMask: [.borderless, .resizable], backing: .buffered, defer: false
+        )
         host.isReleasedWhenClosed = false
         host.isOpaque = false
         host.backgroundColor = .clear
@@ -1178,7 +1207,8 @@ enum WorkspaceBackgroundSmoke {
             targets.forEach { $0.close() }
         }
         chrome.presentFrames(
-            Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($0.offset, $0.element.frame) }))
+            Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($0.offset, $0.element.frame) })
+        )
         targets.forEach { $0.orderFrontRegardless() }
         targets[0].makeKeyAndOrderFront(nil)
         host.orderFront(nil)
@@ -1210,7 +1240,8 @@ enum WorkspaceBackgroundSmoke {
             NSEvent.mouseEvent(
                 with: type, location: location, modifierFlags: [], timestamp: 0,
                 windowNumber: host.windowNumber, context: nil,
-                eventNumber: 1, clickCount: 1, pressure: 1)!
+                eventNumber: 1, clickCount: 1, pressure: 1
+            )!
         }
         NSApp.postEvent(mouse(.leftMouseUp, location), atStart: false)
         tab.select.mouseDown(with: mouse(.leftMouseDown, location))
@@ -1252,7 +1283,8 @@ enum WorkspaceBackgroundSmoke {
         func hover(_ location: NSPoint) {
             _ = chrome.updateFloatingTab(
                 pasteboard: board, source: tab.select,
-                screenPoint: host.convertPoint(toScreen: location))
+                screenPoint: host.convertPoint(toScreen: location)
+            )
         }
         checkHighlight(nil, "starting a tab drag")
         for (index, area) in chrome.gridAreas.enumerated() {
@@ -1286,7 +1318,8 @@ enum WorkspaceBackgroundSmoke {
             || !chrome.tabs.arrangedSubviews.contains(paneSourceGroup) || paneSourceGroup.frame != paneSourceFrame
         {
             failures.append(
-                "dragging below the tab row did not pin the source and show the floating preview (alpha=\(paneSourceGroup.alphaValue), preview=\(String(describing: chrome.tabDragPreviewPanel?.isVisible)), inTabs=\(chrome.tabs.arrangedSubviews.contains(paneSourceGroup)), frame=\(paneSourceGroup.frame) vs \(paneSourceFrame))")
+                "dragging below the tab row did not pin the source and show the floating preview (alpha=\(paneSourceGroup.alphaValue), preview=\(String(describing: chrome.tabDragPreviewPanel?.isVisible)), inTabs=\(chrome.tabs.arrangedSubviews.contains(paneSourceGroup)), frame=\(paneSourceGroup.frame) vs \(paneSourceFrame))"
+            )
         }
         hover(location)
         checkHighlight(nil, "returning to the tab bar")
@@ -1312,7 +1345,8 @@ enum WorkspaceBackgroundSmoke {
         chrome.beginTabDrag(source: tab.select, token: "swap-token")
         board.setString("swap-token", forType: type)
         let targetPoint = targetTab.select.convert(
-            NSPoint(x: targetTab.select.bounds.maxX - 1, y: targetTab.select.bounds.midY), to: nil)
+            NSPoint(x: targetTab.select.bounds.maxX - 1, y: targetTab.select.bounds.midY), to: nil
+        )
         let swap = TabDragInfo(pasteboard: board, source: tab.select, window: host, location: targetPoint)
         if targetTab.select.draggingEntered(swap) != .move || targetTab.select.draggingUpdated(swap) != .move
             || floatingGroup.frame.minX == initialX || reordered.count != 0
@@ -1347,7 +1381,7 @@ enum WorkspaceBackgroundSmoke {
         }
         guard
             let nested = PaneLayout.pane.splittingPane(at: 0, axis: .horizontal)?
-            .splittingPane(at: 1, axis: .vertical)
+                .splittingPane(at: 1, axis: .vertical)
         else { return failures + ["could not construct nested drop fixture"] }
         chrome.setCustomLayout(nested, activeCell: 0)
         let nestedTab = chrome.appendTab(title: "Nested drop", selected: true).select
@@ -1386,7 +1420,8 @@ enum WorkspaceBackgroundSmoke {
             contentRect: NSRect(x: 120, y: 120, width: 960, height: 640),
             styleMask: [.borderless, .closable, .miniaturizable, .resizable],
             backing: .buffered,
-            defer: false)
+            defer: false
+        )
         host.isReleasedWhenClosed = false
         host.isOpaque = false
         host.backgroundColor = .clear
@@ -1558,7 +1593,8 @@ enum WorkspaceBackgroundSmoke {
         if !wait(until: { monitor.audibleApplications.contains(getpid()) }) {
             failures.append(
                 "a child process playing audio did not mark this application as playing"
-                    + (player.isRunning ? "" : " (afplay exited with \(player.terminationStatus))"))
+                    + (player.isRunning ? "" : " (afplay exited with \(player.terminationStatus))")
+            )
         }
         player.terminate()
         player.waitUntilExit()
@@ -1575,7 +1611,8 @@ enum WorkspaceBackgroundSmoke {
             contentRect: NSRect(x: 120, y: 120, width: 1120, height: 760),
             styleMask: [.borderless, .closable, .miniaturizable, .resizable],
             backing: .buffered,
-            defer: false)
+            defer: false
+        )
         host.isReleasedWhenClosed = false
         host.isOpaque = false
         host.backgroundColor = .clear
@@ -1589,7 +1626,8 @@ enum WorkspaceBackgroundSmoke {
         let initialGap = initialAddFrame.minX - controlsFrame.maxX
         if controlsFrame.minX < 64 || initialGap < 0 || initialGap > 8 {
             failures.append(
-                "empty tabs: add button is not beside the workspace name after the traffic lights, gap=\(initialGap)")
+                "empty tabs: add button is not beside the workspace name after the traffic lights, gap=\(initialGap)"
+            )
         }
         for index in 1 ... 3 {
             let tab = chrome.appendTab(title: "Application \(index) — A longer window title", selected: index == 1).view
@@ -1652,7 +1690,8 @@ enum WorkspaceBackgroundSmoke {
             let addGap = addFrame.minX - visibleTabs.maxX
             if addGap < 0 || addGap > 8 {
                 failures.append(
-                    "compact \(size): add button is not beside the right edge of overflowing tabs, gap=\(addGap)")
+                    "compact \(size): add button is not beside the right edge of overflowing tabs, gap=\(addGap)"
+                )
             }
             let tabTop = chrome.bounds.maxY - firstFrame.maxY
             if tabTop < 0 || tabTop > 2 {
@@ -1699,7 +1738,8 @@ enum WorkspaceBackgroundSmoke {
                 failures.append("compact \(size): notice toggling resizes the stage (sync feedback loop)")
             }
             print(
-                "Compact \(Int(size.width))×\(Int(size.height)): viewport \(Int(stage.width))×\(Int(stage.height)), tabs \(tabTop)pt from top")
+                "Compact \(Int(size.width))×\(Int(size.height)): viewport \(Int(stage.width))×\(Int(stage.height)), tabs \(tabTop)pt from top"
+            )
         }
         chrome.clearTabs()
         chrome.layoutSubtreeIfNeeded()
@@ -1708,7 +1748,8 @@ enum WorkspaceBackgroundSmoke {
                 - chrome.convert(chrome.workspaceButton.bounds, from: chrome.workspaceButton).maxX
         if clearedGap < 0 || clearedGap > 8 {
             failures.append(
-                "add button did not return beside the workspace name after all tabs were removed, gap=\(clearedGap)")
+                "add button did not return beside the workspace name after all tabs were removed, gap=\(clearedGap)"
+            )
         }
         return failures
     }

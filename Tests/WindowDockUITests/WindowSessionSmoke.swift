@@ -185,7 +185,9 @@ enum WindowSessionSmoke {
                 WindowCandidate(
                     element: model.windows[index].element,
                     application: .current,
-                    title: "Test \(index)"))
+                    title: "Test \(index)"
+                )
+            )
         }
         model.operations.removeAll()
         model.changeCount = 0
@@ -423,7 +425,8 @@ enum WindowSessionSmoke {
         {
             failures.append(
                 "ungrouping the shown combined tab did not bring back the normal panes: \(session.gridSize), "
-                    + "\(session.cells.map { $0.flatMap(ids.firstIndex) })")
+                    + "\(session.cells.map { $0.flatMap(ids.firstIndex) })"
+            )
         }
         session.select(ids[0])
         if session.activeGroupID != nil || session.gridSize != single || session.cells != [ids[0]] {
@@ -468,11 +471,13 @@ enum WindowSessionSmoke {
         restored.restorePaneGroups([
             PaneState(
                 gridSize: halves, customLayout: nil, cells: [restoredIDs[1], restoredIDs[0]], activeCell: 1,
-                pinnedCells: [], lastUnpinnedCell: 1, assignments: [:]),
+                pinnedCells: [], lastUnpinnedCell: 1, assignments: [:]
+            ),
             // Windows already in a combined tab cannot join another one.
             PaneState(
                 gridSize: halves, customLayout: nil, cells: [restoredIDs[0], nil], activeCell: 0,
-                pinnedCells: [], lastUnpinnedCell: 0, assignments: [:]),
+                pinnedCells: [], lastUnpinnedCell: 0, assignments: [:]
+            ),
         ])
         guard let restoredGroup = restored.tabEntries.first(where: restored.isPaneGroup) else {
             return failures + ["restoring a combined tab did not create it"]
@@ -628,7 +633,8 @@ enum WindowSessionSmoke {
                     "\(label) did not turn the one-pane combined tab into normal tabs in place: "
                         + "\(session.cells.map { $0.flatMap(ids.firstIndex) }), selected "
                         + "\(session.selectedID.flatMap(ids.firstIndex).map(String.init) ?? "none"), "
-                        + "\(session.tabEntries.count) tabs")
+                        + "\(session.tabEntries.count) tabs"
+                )
             }
             if presented != 0 {
                 failures.append("\(label) switched the shown tab while ending the combined tab")
@@ -660,7 +666,8 @@ enum WindowSessionSmoke {
         restored.restorePaneGroups([
             PaneState(
                 gridSize: .single, customLayout: nil, cells: [restoredIDs[1]], activeCell: 0,
-                pinnedCells: [], lastUnpinnedCell: 0, assignments: [:]),
+                pinnedCells: [], lastUnpinnedCell: 0, assignments: [:]
+            ),
         ])
         if restored.tabEntries.contains(where: restored.isPaneGroup) {
             failures.append("a saved combined tab with one pane was restored as a combined tab")
@@ -704,7 +711,8 @@ enum WindowSessionSmoke {
             NSEvent.mouseEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil,
-                eventNumber: 1, clickCount: 1, pressure: 1)!
+                eventNumber: 1, clickCount: 1, pressure: 1
+            )!
         }
         func combineItem() -> NSMenuItem? {
             let menu = controller.activePaneMenu()
@@ -739,8 +747,8 @@ enum WindowSessionSmoke {
         chrome.showsTabIconsOnly = true
         if let iconTab = tabButtons().first,
            iconTab.image?.isTemplate != false || !iconTab.title.isEmpty || iconTab
-           .accessibilityLabel() != "Pane 0|Pane 1"
-           || (iconTab.cell as? WorkspaceTabButtonCell)?.combinedWindows.isEmpty != true
+               .accessibilityLabel() != "Pane 0|Pane 1"
+               || (iconTab.cell as? WorkspaceTabButtonCell)?.combinedWindows.isEmpty != true
         {
             failures.append("an icon-only combined tab did not show its windows' icons under its windows' names")
         }
@@ -757,7 +765,8 @@ enum WindowSessionSmoke {
         controller.session.select(group)
         do {
             let saved = try JSONDecoder().decode(
-                SavedWorkspace.self, from: JSONEncoder().encode(controller.savedWorkspace()))
+                SavedWorkspace.self, from: JSONEncoder().encode(controller.savedWorkspace())
+            )
             if saved.windows.map(\.title) != ["Pane 0", "Pane 1", "Pane 2", "Pane 3"]
                 || saved.columns != 1 || saved.rows != 1
                 || saved.paneGroups != [
@@ -834,7 +843,8 @@ enum WindowSessionSmoke {
         {
             failures.append(
                 "a narrow combined tab did not show every window's icon and part of its name: \(drawn), "
-                    + "\(drawnIcons) icons, width \(longTab.bounds.width)")
+                    + "\(drawnIcons) icons, width \(longTab.bounds.width)"
+            )
         }
         let base = controller.session.basePaneState
         NSApp.sendAction(combineAction, to: chrome.combineButton.target, from: chrome.combineButton)
@@ -885,7 +895,7 @@ enum WindowSessionSmoke {
             chrome.layoutSubtreeIfNeeded()
             guard let original = controller.session.cells[1],
                   let hidden = controller.session.windows
-                  .first(where: { controller.session.cellIndex(for: $0.id) == nil })
+                      .first(where: { controller.session.cellIndex(for: $0.id) == nil })
             else { return failures + ["selection feedback fixture had no hidden tab"] }
             let ids = controller.session.windows.map(\.id)
             func tab(for id: UUID) -> WorkspaceTabGroup? {
@@ -959,9 +969,11 @@ enum WindowSessionSmoke {
                 observations[pid] = observation
                 completion(observation)
             },
-            forget: { _ in })
+            forget: { _ in }
+        )
         let audio = AudioPlaybackMonitor(
-            hold: 0, playingApplications: { playing }, browserTabs: tabSource, mouseDown: { mouseDown })
+            hold: 0, playingApplications: { playing }, browserTabs: tabSource, mouseDown: { mouseDown }
+        )
         let controller = WorkspaceController(name: "Audio indicator", access: access(for: model), audio: audio)
         defer {
             controller.quitting = true
@@ -1074,7 +1086,8 @@ enum WindowSessionSmoke {
         controller.session.add(
             model.windows.map {
                 WindowCandidate(element: $0.element, application: .current, title: "Nested probe")
-            })
+            }
+        )
         let singlePaneMenu = controller.activePaneMenu()
         singlePaneMenu.update()
         if singlePaneMenu.item(withTitle: L("ペインを固定"))?.isEnabled != false {
@@ -1087,7 +1100,8 @@ enum WindowSessionSmoke {
             NSEvent.mouseEvent(
                 with: type, location: location, modifierFlags: [], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil,
-                eventNumber: 1, clickCount: 1, pressure: 1)!
+                eventNumber: 1, clickCount: 1, pressure: 1
+            )!
         }
         func perform(_ title: String, in menu: NSMenu?) {
             guard let item = menu?.item(withTitle: L(title)), let action = item.action,
@@ -1154,7 +1168,8 @@ enum WindowSessionSmoke {
         let snapshot = SavedWorkspace(
             name: controller.name, windows: [], columns: 2, rows: 1,
             autoHideTabs: true, paneLayout: controller.session.customLayout,
-            pinnedPanes: [1])
+            pinnedPanes: [1]
+        )
         do {
             let decoded = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(snapshot))
             restored.restoreLayout(decoded)
@@ -1164,7 +1179,8 @@ enum WindowSessionSmoke {
                 || restoredChrome.gridAreas.map(\.frame) != chrome.gridAreas.map(\.frame)
             {
                 failures.append(
-                    "saving and restoring a nested layout lost its shape, ratios, pin, or auto-hide setting")
+                    "saving and restoring a nested layout lost its shape, ratios, pin, or auto-hide setting"
+                )
             }
             func showsGrid(columns: Int, rows: Int) -> Bool {
                 restoredChrome.columnSelector.indexOfSelectedItem == columns - 1
@@ -1189,7 +1205,8 @@ enum WindowSessionSmoke {
                 failures.append("aligning the row dividers did not show 2×2 again")
             }
             let legacy = try JSONDecoder().decode(
-                SavedWorkspace.self, from: Data(#"{"name":"Legacy","windows":[],"columns":2,"rows":2}"#.utf8))
+                SavedWorkspace.self, from: Data(#"{"name":"Legacy","windows":[],"columns":2,"rows":2}"#.utf8)
+            )
             restored.restoreLayout(legacy)
             if restored.session.customLayout != nil || restoredChrome.gridAreas.count != 4 || restored.autoHideTabs {
                 failures.append("a legacy columns/rows save did not restore as a regular grid")
@@ -1231,13 +1248,15 @@ enum WindowSessionSmoke {
         controller.session.add(
             model.windows.map {
                 WindowCandidate(element: $0.element, application: .current, title: "Nested limit probe")
-            })
+            }
+        )
         let ids = controller.session.windows.map(\.id)
         let selected = controller.session.selectedID
         let rightClick = NSEvent.mouseEvent(
             with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: controller.window.windowNumber, context: nil,
-            eventNumber: 1, clickCount: 1, pressure: 1)!
+            eventNumber: 1, clickCount: 1, pressure: 1
+        )!
         func menu(for pane: Int) -> NSMenu? {
             guard let id = controller.session.cells[pane], let tag = ids.firstIndex(of: id),
                   let tab = chrome.tabs.arrangedSubviews.compactMap({
@@ -1253,7 +1272,8 @@ enum WindowSessionSmoke {
             guard let event = NSEvent.mouseEvent(
                 with: .rightMouseDown, location: location, modifierFlags: [], timestamp: 0,
                 windowNumber: controller.window.windowNumber, context: nil,
-                eventNumber: 2, clickCount: 1, pressure: 1) else { return nil }
+                eventNumber: 2, clickCount: 1, pressure: 1
+            ) else { return nil }
             return chrome.stage.menu(for: event)
         }
         func dividerMenu(at divider: PaneLayout.Divider) -> NSMenu? {
@@ -1320,7 +1340,8 @@ enum WindowSessionSmoke {
         }
         let expectedInner = PaneLayout.split(
             axis: .horizontal, weights: [3, 1],
-            children: [.split(axis: .vertical, weights: [1, 1], children: [.pane, .pane]), .pane])
+            children: [.split(axis: .vertical, weights: [1, 1], children: [.pane, .pane]), .pane]
+        )
         if controller.session.customLayout != expectedInner {
             failures.append("equalizing a pane changed its outer split instead of its nearest nested split")
         }
@@ -1342,7 +1363,8 @@ enum WindowSessionSmoke {
         }
         let expectedOuter = PaneLayout.split(
             axis: .horizontal, weights: [1, 1],
-            children: [.split(axis: .vertical, weights: [1, 1], children: [.pane, .pane]), .pane])
+            children: [.split(axis: .vertical, weights: [1, 1], children: [.pane, .pane]), .pane]
+        )
         if controller.session.customLayout != expectedOuter {
             failures.append("equalizing the outer split changed the already-balanced nested split")
         }
@@ -1374,7 +1396,8 @@ enum WindowSessionSmoke {
             return failures + ["right-clicking the root divider did not offer its equalize action"]
         }
         let expectedUnevenRoot = PaneLayout.split(
-            axis: .horizontal, weights: [1, 1], children: [nested, .pane])
+            axis: .horizontal, weights: [1, 1], children: [nested, .pane]
+        )
         if controller.session.customLayout != expectedUnevenRoot {
             failures.append("right-clicking the root divider did not equalize its own split")
         }
@@ -1386,7 +1409,8 @@ enum WindowSessionSmoke {
         chrome.layoutSubtreeIfNeeded()
         let gridDividerPoint = NSPoint(
             x: (chrome.gridAreas[0].frame.maxX + chrome.gridAreas[1].frame.minX) / 2,
-            y: chrome.stage.bounds.midY)
+            y: chrome.stage.bounds.midY
+        )
         guard let gridDividerMenu = menuAtStagePoint(gridDividerPoint),
               let gridDividerItem = gridDividerMenu.item(withTitle: L("列を均等にする")),
               gridDividerItem.isEnabled,
@@ -1442,7 +1466,8 @@ enum WindowSessionSmoke {
         controller.session.add(
             model.windows.map {
                 WindowCandidate(element: $0.element, application: .current, title: "Minimum size probe")
-            })
+            }
+        )
         // The first attempted fit learns app minimum sizes, which are not exposed by every app through AX.
         controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
         guard controller.session.cells.count == 1 else {
@@ -1523,7 +1548,8 @@ enum WindowSessionSmoke {
             || observedDuplicate
         {
             failures.append(
-                "cross-workspace transfer lost identity, insertion position, selection, or unique ownership")
+                "cross-workspace transfer lost identity, insertion position, selection, or unique ownership"
+            )
         }
         if model.windows[2].frame != target || model.windows[2].minimized
             || destination.windows.first?.originalFrame != transferred.originalFrame
@@ -1618,7 +1644,8 @@ enum WindowSessionSmoke {
         if first.autoGroupBundleIDs != ["com.example.a", "com.example.b", "com.example.c"] {
             failures
                 .append(
-                    "merging workspaces did not combine their automatically added apps: \(first.autoGroupBundleIDs)")
+                    "merging workspaces did not combine their automatically added apps: \(first.autoGroupBundleIDs)"
+                )
         }
         return failures
     }
@@ -1651,7 +1678,8 @@ enum WindowSessionSmoke {
         }
         if !registration.isRegistered(
             WindowServerWindow(id: 84, processID: pid, frame: model.target),
-            among: registered, windowID: windowID, resolve: laggingFrame)
+            among: registered, windowID: windowID, resolve: laggingFrame
+        )
         {
             failures.append("a window registered in another workspace was not suppressed")
         }
@@ -1659,7 +1687,8 @@ enum WindowSessionSmoke {
             let sibling = WindowServerWindow(id: 90, processID: pid, frame: model.target.offsetBy(dx: offset, dy: 40))
             if registration.isRegistered(sibling, among: registered, windowID: windowID, resolve: laggingFrame) {
                 failures.append(
-                    "an unregistered window was not droppable while another window of its app was registered")
+                    "an unregistered window was not droppable while another window of its app was registered"
+                )
                 break
             }
         }
@@ -1670,10 +1699,12 @@ enum WindowSessionSmoke {
             failures.append("registered window numbers were looked up again during one drag: \(lookups)")
         }
         let sibling = WindowCandidate(
-            element: model.windows[2].element, application: .current, title: "Newly registered")
+            element: model.windows[2].element, application: .current, title: "Newly registered"
+        )
         if !registration.isRegistered(
             WindowServerWindow(id: 81, processID: pid, frame: model.target),
-            among: registered + [sibling], windowID: windowID, resolve: laggingFrame)
+            among: registered + [sibling], windowID: windowID, resolve: laggingFrame
+        )
         {
             failures.append("drag identification did not notice newly registered ownership")
         }
@@ -1685,7 +1716,8 @@ enum WindowSessionSmoke {
         lookups = 0
         _ = registration.isRegistered(
             WindowServerWindow(id: 90, processID: pid, frame: model.target),
-            among: registered, windowID: windowID, resolve: laggingFrame)
+            among: registered, windowID: windowID, resolve: laggingFrame
+        )
         if lookups != registered.count {
             failures.append("resetting the drag did not discard cached window numbers")
         }
@@ -1736,7 +1768,8 @@ enum WindowSessionSmoke {
         else { return ["window drop fixture could not find its content or screen"] }
         window.setFrame(NSRect(x: 200, y: 160, width: 900, height: 600), display: true)
         controller.session.add(
-            WindowCandidate(element: model.windows[0].element, application: .current, title: "Registered"))
+            WindowCandidate(element: model.windows[0].element, application: .current, title: "Registered")
+        )
         // Drop targets are hit-tested like clicks; keep other apps' windows from covering the fixture.
         window.level = .floating
         window.orderFrontRegardless()
@@ -1746,10 +1779,13 @@ enum WindowSessionSmoke {
         let draggedNumber: CGWindowID = 9_000_002
         let workspace = WindowServerWindow(
             id: CGWindowID(window.windowNumber), processID: pid,
-            frame: WindowGeometry.accessibilityRect(from: window.frame, primaryScreenTop: screen.frame.maxY))
+            frame: WindowGeometry.accessibilityRect(from: window.frame, primaryScreenTop: screen.frame.maxY)
+        )
         let drop = window.convertPoint(
             toScreen: chrome.addButton.convert(
-                NSPoint(x: chrome.addButton.bounds.midX, y: chrome.addButton.bounds.midY), to: nil))
+                NSPoint(x: chrome.addButton.bounds.midX, y: chrome.addButton.bounds.midY), to: nil
+            )
+        )
         guard controller.acceptsWindowDrop(at: drop) else {
             return ["window drop fixture's tab bar did not accept drops"]
         }
@@ -1763,7 +1799,8 @@ enum WindowSessionSmoke {
 
         // Tools such as Accessibility Inspector cover the screen with a transparent, click-through overlay window.
         let overlay = NSWindow(
-            contentRect: window.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            contentRect: window.frame, styleMask: .borderless, backing: .buffered, defer: false
+        )
         overlay.isReleasedWhenClosed = false
         overlay.backgroundColor = .clear
         overlay.isOpaque = false
@@ -1771,7 +1808,8 @@ enum WindowSessionSmoke {
         overlay.level = .screenSaver
         defer { overlay.orderOut(nil) }
         let overlayWindow = WindowServerWindow(
-            id: 9_000_003, processID: pid, frame: workspace.frame, layer: Int(CGWindowLevelForKey(.screenSaverWindow)))
+            id: 9_000_003, processID: pid, frame: workspace.frame, layer: Int(CGWindowLevelForKey(.screenSaverWindow))
+        )
 
         func run(
             dragging number: CGWindowID, windowID: @escaping (AXUIElement) -> CGWindowID?,
@@ -1826,11 +1864,13 @@ enum WindowSessionSmoke {
         }
         if !sibling.shown {
             failures.append(
-                "dragging an unregistered window over the tab bar showed no drop target when another window of its app was registered")
+                "dragging an unregistered window over the tab bar showed no drop target when another window of its app was registered"
+            )
         }
         if !sibling.finished {
             failures.append(
-                "releasing an unregistered window on the tab bar did not add it when another window of its app was registered")
+                "releasing an unregistered window on the tab bar did not add it when another window of its app was registered"
+            )
         }
         let outside = run(dragging: draggedNumber, windowID: numbers, releaseOutside: true)
         if outside.shownBeforeHover || outside.shown || outside.finished {
@@ -1880,7 +1920,8 @@ enum WindowSessionSmoke {
                     activateFrontWindowOnly: {
                         steps.append("front-only")
                         return true
-                    })
+                    }
+                )
                 // Activating the whole app would bring its unregistered windows above other apps too.
                 if steps != ["raise \(index)", "front-only", "raise \(index)"] {
                     failures.append("tab focus did not bring only window \(index) forward: \(steps)")
@@ -1893,7 +1934,8 @@ enum WindowSessionSmoke {
                 activateFrontWindowOnly: {
                     steps.append("front-only")
                     return false
-                })
+                }
+            )
             if steps != ["raise 2", "front-only", "all-windows 1", "raise 2"] {
                 failures.append("unavailable front-window-only activation did not fall back to AXFrontmost: \(steps)")
             }
@@ -1905,7 +1947,8 @@ enum WindowSessionSmoke {
                         if attribute == kAXFrontmostAttribute { throw InjectedFailure() }
                     },
                     raiseWindow: { steps.append("raise \(try model.index(of: $0))") },
-                    activateFrontWindowOnly: { false })
+                    activateFrontWindowOnly: { false }
+                )
                 failures.append("application activation failure did not propagate")
             } catch is InjectedFailure {
             }
@@ -1971,7 +2014,8 @@ enum WindowSessionSmoke {
             let deadline = Date().addingTimeInterval(seconds)
             while !condition(), Date() < deadline {
                 if let event = NSApp.nextEvent(
-                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true)
+                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true
+                )
                 {
                     NSApp.sendEvent(event)
                 }
@@ -1982,7 +2026,8 @@ enum WindowSessionSmoke {
         controller.session.add(
             model.windows.map {
                 WindowCandidate(element: $0.element, application: .current, title: "Focus probe")
-            })
+            }
+        )
         controller.bringToFront()
         settle()
         guard NSApp.isActive, window.isKeyWindow else {
@@ -1990,7 +2035,7 @@ enum WindowSessionSmoke {
         }
         guard
             let dragSpace = chrome.subviews.flatMap(\.subviews).compactMap({ $0 as? NSStackView })
-            .flatMap(\.arrangedSubviews).first(where: { $0.toolTip == L("ドラッグして移動 / ダブルクリックで最大化") })
+                .flatMap(\.arrangedSubviews).first(where: { $0.toolTip == L("ドラッグして移動 / ダブルクリックで最大化") })
         else { return ["titlebar focus fixture could not find the toolbar drag area"] }
         var failures: [String] = []
         if !model.focusedWindows.isEmpty {
@@ -2001,7 +2046,8 @@ enum WindowSessionSmoke {
                 let down = NSEvent.mouseEvent(
                     with: .leftMouseDown, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                )
             else { return false }
             let start = window.convertPoint(toScreen: point)
             let types: [CGEventType] = delta == .zero ? [.leftMouseUp] : [.leftMouseDragged, .leftMouseUp]
@@ -2010,8 +2056,10 @@ enum WindowSessionSmoke {
                     let event = CGEvent(
                         mouseEventSource: nil, mouseType: type,
                         mouseCursorPosition: CGPoint(
-                            x: start.x + delta.width, y: screen.frame.maxY - start.y - delta.height),
-                        mouseButton: .left)
+                            x: start.x + delta.width, y: screen.frame.maxY - start.y - delta.height
+                        ),
+                        mouseButton: .left
+                    )
                 else { return nil }
                 return NSEvent(cgEvent: event)
             }
@@ -2043,7 +2091,8 @@ enum WindowSessionSmoke {
                 failures.append(
                     "\(label): selected pane was not focused on release; another activation click is needed: "
                         + "\(model.focusedWindows) (active \(NSApp.isActive), key \(window.isKeyWindow), "
-                        + "frontmost \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"))")
+                        + "frontmost \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"))"
+                )
             }
         }
 
@@ -2052,7 +2101,8 @@ enum WindowSessionSmoke {
         if !gesture(at: barPoint, delta: .zero) { failures.append("could not create interrupted titlebar click") }
         let other = NSWindow(
             contentRect: NSRect(x: 100, y: 100, width: 300, height: 200),
-            styleMask: [.titled], backing: .buffered, defer: false)
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
         other.isReleasedWhenClosed = false
         defer { other.close() }
         other.makeKeyAndOrderFront(nil)
@@ -2094,7 +2144,8 @@ enum WindowSessionSmoke {
             settle(0.2)
             if model.focusedWindows != [0, 1] {
                 failures.append(
-                    "titlebar click on an inactive workspace left only the frame in front once WindowDock became active; another click is needed: \(model.focusedWindows)")
+                    "titlebar click on an inactive workspace left only the frame in front once WindowDock became active; another click is needed: \(model.focusedWindows)"
+                )
             }
         } else {
             failures.append("titlebar focus fixture could not deactivate WindowDock")
@@ -2119,7 +2170,8 @@ enum WindowSessionSmoke {
                 settle(0.3)
                 if model.focusedWindows != [0] {
                     failures.append(
-                        "the first click on a \(label) of an inactive workspace did not focus its window: \(model.focusedWindows)")
+                        "the first click on a \(label) of an inactive workspace did not focus its window: \(model.focusedWindows)"
+                    )
                 }
             }
         } else {
@@ -2282,7 +2334,8 @@ enum WindowSessionSmoke {
         if !session.pinnedCells.isEmpty || session.tabSwitchCell != 0 {
             failures.append(
                 "undoing the split kept pane pins: pinned \(session.pinnedCells), "
-                    + "switch cell \(String(describing: session.tabSwitchCell))")
+                    + "switch cell \(String(describing: session.tabSwitchCell))"
+            )
         }
         if highlightedTabs().count != 1 {
             failures.append("undoing the split highlighted \(highlightedTabs().count) tabs as the switch target")
@@ -2320,7 +2373,8 @@ enum WindowSessionSmoke {
         let wasEnhanced = (try? WindowAccess.value(application, attribute) as? Bool) ?? false
         defer {
             _ = AXUIElementSetAttributeValue(
-                application, attribute as CFString, wasEnhanced ? kCFBooleanTrue : kCFBooleanFalse)
+                application, attribute as CFString, wasEnhanced ? kCFBooleanTrue : kCFBooleanFalse
+            )
         }
         _ = AXUIElementSetAttributeValue(application, attribute as CFString, kCFBooleanTrue)
         guard (try? WindowAccess.value(application, attribute) as? Bool) == true else {
@@ -2335,7 +2389,8 @@ enum WindowSessionSmoke {
             return ["could not find the Enhanced UI helper window"]
         }
         let target = CGRect(
-            x: before.minX, y: before.minY + 24, width: before.width, height: before.height - 24)
+            x: before.minX, y: before.minY + 24, width: before.width, height: before.height - 24
+        )
         do {
             try WindowAccess.setFrame(window, target)
         } catch {
@@ -2490,14 +2545,16 @@ enum WindowSessionSmoke {
         let create = file.addItem(
             withTitle: "New Window",
             action: #selector(NewWindowTarget.newWindow(_:)),
-            keyEquivalent: "n")
+            keyEquivalent: "n"
+        )
         create.target = target
         application.mainMenu = menu
         let windows = (0 ..< 3).map { index in
             let window = NSWindow(
                 contentRect: NSRect(x: 300 + index * 40, y: 300 + index * 40, width: 300, height: 200),
                 styleMask: resizable ? [.titled, .resizable, .miniaturizable] : [.titled], backing: .buffered,
-                defer: false)
+                defer: false
+            )
             window.isReleasedWhenClosed = false
             if resizable { window.collectionBehavior.insert(.fullScreenPrimary) }
             window.orderFrontRegardless()
@@ -2505,7 +2562,8 @@ enum WindowSessionSmoke {
         }
         print(
             ([ProcessInfo.processInfo.processIdentifier] + windows.map { Int32($0.windowNumber) })
-                .map(String.init).joined(separator: " "))
+                .map(String.init).joined(separator: " ")
+        )
         fflush(stdout)
         DispatchQueue.global().async {
             defer { withExtendedLifetime(target) {} }
@@ -2569,7 +2627,9 @@ enum WindowSessionSmoke {
             }
             return .success(
                 ActivationHelperProcess(
-                    process: process, input: input, pid: pid_t(fields[0]), windows: Array(fields[1...])))
+                    process: process, input: input, pid: pid_t(fields[0]), windows: Array(fields[1...])
+                )
+            )
         }
 
         private init(process: Process, input: Pipe, pid: pid_t, windows: [Int]) {
@@ -2614,7 +2674,8 @@ enum WindowSessionSmoke {
         wait(0.5)
         let otherApplication = NSWindow(
             contentRect: NSRect(x: 250, y: 250, width: 500, height: 400),
-            styleMask: [.titled], backing: .buffered, defer: false)
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
         otherApplication.isReleasedWhenClosed = false
         otherApplication.orderFrontRegardless()
         defer { otherApplication.close() }
@@ -2862,7 +2923,8 @@ enum WindowSessionSmoke {
         if chrome.gridAreas.count == 2 {
             let pane = chrome.gridAreas[1]
             let splitPoint = source.window.convertPoint(
-                toScreen: pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil))
+                toScreen: pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
+            )
             action = .release
             drag(to: splitPoint)
             if source.session.cells[1] != closeID || releases != 1 {
@@ -2907,7 +2969,8 @@ enum WindowSessionSmoke {
         source.session.add(WindowCandidate(element: model.windows[0].element, application: .current, title: "Sent"))
         source.session.add(WindowCandidate(element: model.windows[1].element, application: .current, title: "Stays"))
         destination.session.add(
-            WindowCandidate(element: model.windows[2].element, application: .current, title: "Destination"))
+            WindowCandidate(element: model.windows[2].element, application: .current, title: "Destination")
+        )
         destination.window.orderFrontRegardless()
         source.window.orderFrontRegardless()
 
@@ -2916,7 +2979,8 @@ enum WindowSessionSmoke {
                   let event = NSEvent.mouseEvent(
                       with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
                       windowNumber: source.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
-                      pressure: 1)
+                      pressure: 1
+                  )
             else { return nil }
             chrome.layoutSubtreeIfNeeded()
             let menu = chrome.tabs.arrangedSubviews.compactMap {
@@ -2992,12 +3056,14 @@ enum WindowSessionSmoke {
             return ["tab reveal fixture could not find its screen or content"]
         }
         source.window.setFrame(
-            NSRect(x: visible.minX + 40, y: visible.minY + 40, width: 700, height: 500), display: true)
+            NSRect(x: visible.minX + 40, y: visible.minY + 40, width: 700, height: 500), display: true
+        )
         destination.window.setFrame(source.window.frame.offsetBy(dx: 400, dy: 100), display: true)
         source.session.add(WindowCandidate(element: model.windows[0].element, application: .current, title: "Moved"))
         source.session.add(WindowCandidate(element: model.windows[1].element, application: .current, title: "Stays"))
         destination.session.add(
-            WindowCandidate(element: model.windows[2].element, application: .current, title: "Destination"))
+            WindowCandidate(element: model.windows[2].element, application: .current, title: "Destination")
+        )
         destination.window.orderFrontRegardless()
         source.window.orderFrontRegardless()
         chrome.layoutSubtreeIfNeeded()
@@ -3056,7 +3122,8 @@ enum WindowSessionSmoke {
             failures.append(
                 "a workspace hidden behind the tab's own workspace took the tab where they overlap: "
                     + "focused \(model.focusedWindows), source front \(inFront(source, of: destination)), "
-                    + "marker \(destinationChrome.windowDropPanel?.isVisible == true)")
+                    + "marker \(destinationChrome.windowDropPanel?.isVisible == true)"
+            )
         }
         move(destinationOnly)
         if !inFront(destination, of: source) || model.focusedWindows != [2]
@@ -3064,14 +3131,16 @@ enum WindowSessionSmoke {
         {
             failures.append(
                 "a tab dragged over a workspace behind did not bring it and its windows forward: "
-                    + "front \(inFront(destination, of: source)), focused \(model.focusedWindows)")
+                    + "front \(inFront(destination, of: source)), focused \(model.focusedWindows)"
+            )
         }
         move(overlap)
         if !inFront(destination, of: source) || model.focusedWindows != [2]
             || destinationChrome.windowDropPanel?.isVisible != true
         {
             failures.append(
-                "the workspace brought forward lost the overlap to the one behind it: \(model.focusedWindows)")
+                "the workspace brought forward lost the overlap to the one behind it: \(model.focusedWindows)"
+            )
         }
         move(sourceOnly)
         if !inFront(source, of: destination) || model.focusedWindows.count < 2
@@ -3102,7 +3171,8 @@ enum WindowSessionSmoke {
         }
         if !inFront(destination, of: source) || model.focusedWindows.last != 0 {
             failures.append(
-                "the workspace that received a tab was not left in front with the moved window: \(model.focusedWindows)")
+                "the workspace that received a tab was not left in front with the moved window: \(model.focusedWindows)"
+            )
         }
 
         // Both workspaces have a pane at the overlap; moving the pointer there must not raise the source's overlay.
@@ -3147,7 +3217,8 @@ enum WindowSessionSmoke {
             let deadline = Date().addingTimeInterval(seconds)
             while !condition(), Date() < deadline {
                 if let event = NSApp.nextEvent(
-                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true)
+                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true
+                )
                 {
                     NSApp.sendEvent(event)
                 }
@@ -3159,14 +3230,17 @@ enum WindowSessionSmoke {
             return ["tab drop key fixture could not find its screen or content"]
         }
         source.window.setFrame(
-            NSRect(x: visible.minX + 40, y: visible.minY + 40, width: 500, height: 400), display: true)
+            NSRect(x: visible.minX + 40, y: visible.minY + 40, width: 500, height: 400), display: true
+        )
         destination.window.setFrame(source.window.frame.offsetBy(dx: 560, dy: 0), display: true)
         source.session.add(
             (0 ..< 3).map {
                 WindowCandidate(element: model.windows[$0].element, application: .current, title: "Moved \($0)")
-            })
+            }
+        )
         destination.session.add(
-            WindowCandidate(element: model.windows[3].element, application: .current, title: "Destination"))
+            WindowCandidate(element: model.windows[3].element, application: .current, title: "Destination")
+        )
         let dropPoint = NSPoint(x: destination.window.frame.midX, y: destination.window.frame.midY)
         let transfer = WorkspaceTabTransfer { [source, destination] }
         transfer.attach(source)
@@ -3222,7 +3296,7 @@ enum WindowSessionSmoke {
             chrome.layoutSubtreeIfNeeded()
             guard
                 let button = (chrome.tabs.arrangedSubviews.first as? WorkspaceTabGroup)?
-                .arrangedSubviews.first as? WorkspaceTabButton
+                    .arrangedSubviews.first as? WorkspaceTabButton
             else {
                 failures.append("tab drop key fixture could not find a tab to drag")
                 continue
@@ -3243,7 +3317,8 @@ enum WindowSessionSmoke {
             if model.operations.dropFirst(operations).contains(where: { if case .raise = $0 { true } else { false } }) {
                 failures.append(
                     "a tab dropped while WindowDock was \(state) raised the workspace again after its windows "
-                        + "were handed focus, which can order the frame above them")
+                        + "were handed focus, which can order the frame above them"
+                )
             }
             guard setActive(false), setActive(true) else {
                 failures.append("tab drop key fixture could not switch WindowDock away and back")
@@ -3254,7 +3329,8 @@ enum WindowSessionSmoke {
             if activation.activeController !== destination || !inFront(destination, of: source) {
                 failures.append(
                     "after a tab was dropped while WindowDock was \(state), activating WindowDock again "
-                        + "brought back the workspace the tab came from")
+                        + "brought back the workspace the tab came from"
+                )
             }
         }
         return failures
@@ -3284,7 +3360,8 @@ enum WindowSessionSmoke {
         if !removedLast || shownForLast != [] || !singleModel.paneFrames.isEmpty {
             failures.append(
                 "removing the last tab moved its window away while the workspace still showed through to it: "
-                    + "\(shownForLast.map { "\($0.count) panes" } ?? "not restored")")
+                    + "\(shownForLast.map { "\($0.count) panes" } ?? "not restored")"
+            )
         }
 
         let (split, splitModel) = fixture(registering: [0, 1, 3])
@@ -3299,7 +3376,8 @@ enum WindowSessionSmoke {
             failures.append(
                 "removing a split pane's tab did not stop showing only that pane before moving its window: "
                     +
-                    "\(shownForPane.map { $0.contains(left) ? "still shown" : "\($0.count) panes shown" } ?? "not restored")")
+                    "\(shownForPane.map { $0.contains(left) ? "still shown" : "\($0.count) panes shown" } ?? "not restored")"
+            )
         }
 
         let (failing, failingModel) = fixture(registering: [0])
@@ -3514,7 +3592,8 @@ enum WindowSessionSmoke {
         func event(in window: NSWindow) -> NSEvent {
             NSEvent.mouseEvent(
                 with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            )!
         }
         func tabMenu(_ controller: WorkspaceController, _ tab: Int) -> NSMenu? {
             guard let chrome = controller.window.contentView as? WorkspaceChromeView else { return nil }
@@ -3689,9 +3768,9 @@ enum WindowSessionSmoke {
         coordinator.register(["test.closed"], in: second)
         if confirmations.first?.moves.map { $0.from } != [closedName] || closedUpdates.last?.name != closedName
             || closedUpdates.last?.ids != [] || !second.autoGroupBundleIDs.contains("test.closed")
-            {
-                failures.append("moving an app from a closed workspace did not update the saved workspace")
-            }
+        {
+            failures.append("moving an app from a closed workspace did not update the saved workspace")
+        }
         closed = [SavedWorkspace(name: closedName, windows: [], autoGroupBundleIDs: ["test.cancel"])]
         let updates = closedUpdates.count
         answer = nil
@@ -3757,7 +3836,8 @@ enum WindowSessionSmoke {
         {
             failures
                 .append(
-                    "saving the app editor did not add, move and remove apps together: \(edited.autoGroupBundleIDs)")
+                    "saving the app editor did not add, move and remove apps together: \(edited.autoGroupBundleIDs)"
+                )
         }
         let dropped = edited.autoGroupBundleIDs.filter { $0 != "test.edit.keep" }
         if !coordinator.setApplications(["test.edit.keep"], for: edited) || edited
@@ -3832,11 +3912,13 @@ enum WindowSessionSmoke {
             || session.cells[0].flatMap({ model.paneFrames[$0] }) != fitted[left]
         {
             failures.append(
-                "a window maximized outside WindowDock was not fitted back into its pane: \(model.windows[left].frame)")
+                "a window maximized outside WindowDock was not fitted back into its pane: \(model.windows[left].frame)"
+            )
         }
         if model.windows[hidden].frame != fitted[hidden] {
             failures.append(
-                "a background tab's window moved outside WindowDock was not fitted back: \(model.windows[hidden].frame)")
+                "a background tab's window moved outside WindowDock was not fitted back: \(model.windows[hidden].frame)"
+            )
         }
         if model.operations.contains(where: { operation in
             if case .raise = operation { return true }
@@ -3925,10 +4007,12 @@ enum WindowSessionSmoke {
         controller.updateManagedWindowDrag(using: [firstSample], mouseButtonDown: true)
         let firstWorkspaceDelta = CGPoint(
             x: controller.window.frame.minX - workspaceStart.minX,
-            y: controller.window.frame.minY - workspaceStart.minY)
+            y: controller.window.frame.minY - workspaceStart.minY
+        )
         let firstPeerDelta = CGPoint(
             x: model.windows[1].frame.minX - peerStart.minX,
-            y: model.windows[1].frame.minY - peerStart.minY)
+            y: model.windows[1].frame.minY - peerStart.minY
+        )
         if abs(firstWorkspaceDelta.x - 60) > 1 || abs(firstWorkspaceDelta.y + 30) > 1 {
             failures.append("the workspace did not follow while the leader was still moving: \(firstWorkspaceDelta)")
         }
@@ -3943,7 +4027,8 @@ enum WindowSessionSmoke {
         controller.updateManagedWindowDrag(using: [lastSample], mouseButtonDown: true)
         let lastWorkspaceDelta = CGPoint(
             x: controller.window.frame.minX - workspaceStart.minX,
-            y: controller.window.frame.minY - workspaceStart.minY)
+            y: controller.window.frame.minY - workspaceStart.minY
+        )
         if abs(lastWorkspaceDelta.x - 90) > 1 || abs(lastWorkspaceDelta.y + 45) > 1 {
             failures.append("a later drag sample did not update the live workspace offset: \(lastWorkspaceDelta)")
         }
@@ -3951,13 +4036,16 @@ enum WindowSessionSmoke {
 
         let leaderDelta = CGPoint(
             x: model.windows[0].frame.minX - leaderStart.minX,
-            y: model.windows[0].frame.minY - leaderStart.minY)
+            y: model.windows[0].frame.minY - leaderStart.minY
+        )
         let peerDelta = CGPoint(
             x: model.windows[1].frame.minX - peerStart.minX,
-            y: model.windows[1].frame.minY - peerStart.minY)
+            y: model.windows[1].frame.minY - peerStart.minY
+        )
         let workspaceDelta = CGPoint(
             x: controller.window.frame.minX - workspaceStart.minX,
-            y: controller.window.frame.minY - workspaceStart.minY)
+            y: controller.window.frame.minY - workspaceStart.minY
+        )
         if abs(leaderDelta.x - 90) > 1 || abs(leaderDelta.y - 45) > 1 {
             failures.append("following changed the leader window's drag: \(leaderDelta)")
         }
@@ -4009,7 +4097,8 @@ enum WindowSessionSmoke {
         if resizedPaneWidth <= originalPaneWidth + 20 || controller.session.customLayout != nil {
             failures.append(
                 "resizing an inner grid edge did not update its regular-grid track: "
-                    + "\(originalPaneWidth) -> \(resizedPaneWidth), custom \(controller.session.customLayout != nil)")
+                    + "\(originalPaneWidth) -> \(resizedPaneWidth), custom \(controller.session.customLayout != nil)"
+            )
         }
 
         controller.session.setGrid(WorkspaceGridSize(columns: 1, rows: 2))
@@ -4099,17 +4188,20 @@ enum WindowSessionSmoke {
                 x: workspaceBeforeOuterResize.minX - 50,
                 y: workspaceBeforeOuterResize.minY,
                 width: workspaceBeforeOuterResize.width + 50,
-                height: workspaceBeforeOuterResize.height)
+                height: workspaceBeforeOuterResize.height
+            )
             : CGRect(
                 x: workspaceBeforeOuterResize.minX,
                 y: workspaceBeforeOuterResize.minY,
                 width: workspaceBeforeOuterResize.width + 50,
-                height: workspaceBeforeOuterResize.height)
+                height: workspaceBeforeOuterResize.height
+            )
         if !WindowGeometry.fits(controller.window.frame, requested: expectedWorkspaceFrame, tolerance: 1)
         {
             failures.append(
                 "resizing an outer managed-window edge did not resize the workspace: "
-                    + "\(workspaceBeforeOuterResize) -> \(controller.window.frame)")
+                    + "\(workspaceBeforeOuterResize) -> \(controller.window.frame)"
+            )
         }
 
         guard let screen = controller.window.screen, let primaryScreen = NSScreen.screens.first else {
@@ -4120,7 +4212,8 @@ enum WindowSessionSmoke {
             return failures + ["managed-window maximize fixture could not capture its leader"]
         }
         model.windows[0].frame = WindowGeometry.accessibilityRect(
-            from: screen.visibleFrame, primaryScreenTop: primaryScreen.frame.maxY)
+            from: screen.visibleFrame, primaryScreenTop: primaryScreen.frame.maxY
+        )
         controller.finishManagedWindowDrag()
         settleAfterRelease { WindowGeometry.fits(controller.window.frame, requested: screen.visibleFrame, tolerance: 1)
         }
@@ -4168,7 +4261,8 @@ enum WindowSessionSmoke {
 
         let workspaceBeforeResize = controller.window.frame
         let pressedBackgroundTab = WindowServerWindow(
-            id: CGWindowID(hidden + 1), processID: processID, frame: model.windows[hidden].frame)
+            id: CGWindowID(hidden + 1), processID: processID, frame: model.windows[hidden].frame
+        )
         _ = controller.beginManagedWindowDrag(windowServerWindow: pressedBackgroundTab)
         let resizesLeft = pane.minX < other.minX
         if resizesLeft { model.windows[resized].frame.origin.x -= 50 }
@@ -4178,21 +4272,25 @@ enum WindowSessionSmoke {
         settle { controller.window.frame.width > workspaceBeforeResize.width + 40 }
         let expectedResize = NSRect(
             x: workspaceBeforeResize.minX - (resizesLeft ? 50 : 0), y: workspaceBeforeResize.minY,
-            width: workspaceBeforeResize.width + 50, height: workspaceBeforeResize.height)
+            width: workspaceBeforeResize.width + 50, height: workspaceBeforeResize.height
+        )
         if !WindowGeometry.fits(controller.window.frame, requested: expectedResize, tolerance: 1) {
             failures.append(
                 "resizing an outer edge while the press reached a background tab did not resize the workspace: "
-                    + "\(workspaceBeforeResize) -> \(controller.window.frame)")
+                    + "\(workspaceBeforeResize) -> \(controller.window.frame)"
+            )
         }
 
         guard let screen = controller.window.screen, let primaryScreen = NSScreen.screens.first else {
             return failures + ["settled-follow fixture could not find its screen"]
         }
         let maximized = WindowGeometry.accessibilityRect(
-            from: screen.visibleFrame, primaryScreenTop: primaryScreen.frame.maxY)
+            from: screen.visibleFrame, primaryScreenTop: primaryScreen.frame.maxY
+        )
         settle { false }
         let zoomStart = WindowServerWindow(
-            id: CGWindowID(resized + 1), processID: processID, frame: model.windows[resized].frame)
+            id: CGWindowID(resized + 1), processID: processID, frame: model.windows[resized].frame
+        )
         guard controller.beginManagedWindowDrag(windowServerWindow: zoomStart) else {
             return failures + ["settled-follow fixture could not capture the window to maximize"]
         }
@@ -4212,7 +4310,154 @@ enum WindowSessionSmoke {
            model.windows[resized].frame == maximized || model.windows[resized].frame != fitted
         {
             failures.append(
-                "maximizing a window in a maximized workspace left it out of its pane: \(model.windows[resized].frame)")
+                "maximizing a window in a maximized workspace left it out of its pane: \(model.windows[resized].frame)"
+            )
+        }
+        return failures
+    }
+
+    static func runManagedWindowTileFollowChecks() -> [String] {
+        let model = Model(windowCount: 2)
+        let controller = WorkspaceController(name: "Tile follow \(UUID())", access: access(for: model))
+        controller.managedWindowMoveAction = .follow
+        defer {
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        guard let screen = NSScreen.screens.first else { return ["tile-follow fixture could not find a screen"] }
+        let visible = screen.visibleFrame
+        let axVisible = WindowGeometry.accessibilityRect(from: visible, primaryScreenTop: screen.frame.maxY)
+        controller.session.add(model.windows.map {
+            WindowCandidate(element: $0.element, application: .current, title: "Tile follow")
+        })
+        controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        let start = NSRect(x: visible.midX - 450, y: visible.midY - 300, width: 900, height: 600)
+        controller.window.setFrame(start, display: true)
+        controller.window.orderFrontRegardless()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        guard let leaderID = controller.session.cells.first ?? nil,
+              let leader = controller.session.managedByID[leaderID]
+                  .flatMap({ try? model.index(of: $0.candidate.element) })
+        else { return ["tile-follow fixture did not show its windows"] }
+        let processID = ProcessInfo.processInfo.processIdentifier
+        func sample() -> WindowServerWindow {
+            WindowServerWindow(id: CGWindowID(leader + 1), processID: processID, frame: model.windows[leader].frame)
+        }
+        func settle(until condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(1.5)
+            while !condition(), Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            }
+        }
+        func interpolate(_ from: CGRect, _ to: CGRect, _ progress: CGFloat) -> CGRect {
+            CGRect(
+                x: from.minX + (to.minX - from.minX) * progress, y: from.minY + (to.minY - from.minY) * progress,
+                width: from.width + (to.width - from.width) * progress,
+                height: from.height + (to.height - from.height) * progress
+            )
+        }
+        func move(to origin: CGPoint) {
+            let from = model.windows[leader].frame
+            for step in 1 ... 4 {
+                model.windows[leader].frame = interpolate(
+                    from, CGRect(origin: origin, size: from.size), CGFloat(step) / 4
+                )
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                controller.updateManagedWindowDrag(using: [sample()], mouseButtonDown: true)
+            }
+        }
+        /// Presses the leader's title bar and drags it to `origin`.
+        func drag(to origin: CGPoint) -> Bool {
+            let frame = model.windows[leader].frame
+            guard controller.beginManagedWindowDrag(
+                windowServerWindow: sample(), pressLocation: CGPoint(x: frame.midX, y: frame.minY + 10)
+            )
+            else { return false }
+            move(to: origin)
+            return true
+        }
+        /// Animates the leader into `target` as macOS does, its app reporting each step.
+        func animate(to target: CGRect, steps: Int = 6, buttonDown: Bool) {
+            let from = model.windows[leader].frame
+            for step in 1 ... steps {
+                model.windows[leader].frame = interpolate(from, target, CGFloat(step) / CGFloat(steps))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                if buttonDown { controller.updateManagedWindowDrag(using: [sample()], mouseButtonDown: true) }
+                controller.windowsChangedOutsideWorkspace(model.windows[leader].element, mouseButtonDown: buttonDown)
+            }
+        }
+        func leaderIsAligned() -> Bool {
+            controller.session.alignedFrame(for: leaderID).map {
+                WindowGeometry.fits(model.windows[leader].frame, requested: $0, tolerance: 1)
+            } ?? false
+        }
+        var failures: [String] = []
+        let untiledSize = model.windows[leader].frame.size
+        let tileWidth = (axVisible.width / 2).rounded()
+        let workspaceTileWidth = max(tileWidth, controller.window.minSize.width)
+
+        // Dropped across the left edge, the window is tiled into the left half after the release.
+        let leftHalf = CGRect(x: axVisible.minX, y: axVisible.minY, width: tileWidth, height: axVisible.height)
+        let leftTile = NSRect(x: visible.minX, y: visible.minY, width: workspaceTileWidth, height: visible.height)
+        guard drag(to: CGPoint(x: axVisible.minX - 250, y: model.windows[leader].frame.minY - 40)) else {
+            return ["tile-follow fixture could not capture its leader"]
+        }
+        controller.finishManagedWindowDrag()
+        animate(to: leftHalf, buttonDown: false)
+        settle { WindowGeometry.fits(controller.window.frame, requested: leftTile, tolerance: 1) && leaderIsAligned() }
+        if !WindowGeometry.fits(controller.window.frame, requested: leftTile, tolerance: 1) || !leaderIsAligned() {
+            failures.append(
+                "a window tiled into the left half after the release did not tile its workspace: workspace "
+                    + "\(controller.window.frame), expected \(leftTile), window \(model.windows[leader].frame)"
+            )
+        }
+
+        // Dragged by its title bar again, the window gets back its size from before the tile while it moves.
+        let tiled = model.windows[leader].frame
+        guard drag(to: CGPoint(x: tiled.minX + 30, y: tiled.minY + 20)) else {
+            return failures + ["tile-follow fixture could not capture its tiled leader"]
+        }
+        animate(
+            to: CGRect(origin: CGPoint(x: tiled.minX + 80, y: tiled.minY + 40), size: untiledSize), buttonDown: true
+        )
+        move(to: CGPoint(x: tiled.minX + 140, y: tiled.minY + 70))
+        let released = model.windows[leader].frame
+        controller.finishManagedWindowDrag()
+        settle { leaderIsAligned() && controller.window.frame.size == start.size }
+        if abs(controller.window.frame.width - start.width) > 1 || abs(controller.window.frame.height - start.height) >
+            1
+            || !WindowGeometry.fits(model.windows[leader].frame, requested: released, tolerance: 1)
+        {
+            failures.append(
+                "dragging a tiled window did not restore its workspace's size around it: workspace "
+                    + "\(controller.window.frame), window \(released) -> \(model.windows[leader].frame)"
+            )
+        }
+
+        // The release can be handled after macOS started tiling the window, here into the right half.
+        settle { false }
+        let rightHalf = CGRect(
+            x: axVisible.maxX - tileWidth,
+            y: axVisible.minY,
+            width: tileWidth,
+            height: axVisible.height
+        )
+        let rightTile = NSRect(
+            x: visible.maxX - workspaceTileWidth, y: visible.minY, width: workspaceTileWidth, height: visible.height
+        )
+        guard drag(to: CGPoint(x: axVisible.maxX - model.windows[leader].frame.width + 250, y: tiled.minY + 100)) else {
+            return failures + ["tile-follow fixture could not capture its leader again"]
+        }
+        let dropped = model.windows[leader].frame
+        model.windows[leader].frame = interpolate(dropped, rightHalf, 1.0 / 6)
+        controller.finishManagedWindowDrag()
+        animate(to: rightHalf, steps: 5, buttonDown: false)
+        settle { WindowGeometry.fits(controller.window.frame, requested: rightTile, tolerance: 1) && leaderIsAligned() }
+        if !WindowGeometry.fits(controller.window.frame, requested: rightTile, tolerance: 1) || !leaderIsAligned() {
+            failures.append(
+                "a window tiled while its release was handled did not tile its workspace: workspace "
+                    + "\(controller.window.frame), expected \(rightTile), window \(model.windows[leader].frame)"
+            )
         }
         return failures
     }
@@ -4235,7 +4480,8 @@ enum WindowSessionSmoke {
         controller.window.setFrame(start, display: true)
         controller.window.orderFrontRegardless()
         controller.session.add(
-            WindowCandidate(element: model.windows[0].element, application: .current, title: "Late frame"))
+            WindowCandidate(element: model.windows[0].element, application: .current, title: "Late frame")
+        )
         func settle(_ seconds: TimeInterval) {
             RunLoop.current.run(until: Date().addingTimeInterval(seconds))
         }
@@ -4254,7 +4500,8 @@ enum WindowSessionSmoke {
         controller.windowsChangedOutsideWorkspace(model.windows[0].element, mouseButtonDown: true)
         if controller.window.frame != wider {
             failures.append(
-                "a late frame request pulled the workspace back while its edge was dragged: \(controller.window.frame)")
+                "a late frame request pulled the workspace back while its edge was dragged: \(controller.window.frame)"
+            )
         }
         settle(1)
         if controller.window.frame != wider
@@ -4262,7 +4509,8 @@ enum WindowSessionSmoke {
         {
             failures.append(
                 "a late frame request during a workspace resize was followed instead of refitted: "
-                    + "workspace \(controller.window.frame), window \(model.windows[0].frame)")
+                    + "workspace \(controller.window.frame), window \(model.windows[0].frame)"
+            )
         }
 
         // Dragging the tab bar's top edge down; the busy app has applied the new size but not yet the new position.
@@ -4280,7 +4528,8 @@ enum WindowSessionSmoke {
         if controller.window.frame != lower {
             failures.append(
                 "a partly applied frame request pulled the workspace back while its top edge was dragged: "
-                    + "\(controller.window.frame)")
+                    + "\(controller.window.frame)"
+            )
         }
         settle(1)
         if controller.window.frame != lower
@@ -4288,7 +4537,8 @@ enum WindowSessionSmoke {
         {
             failures.append(
                 "a partly applied frame request during a top-edge resize was followed instead of refitted: "
-                    + "workspace \(controller.window.frame), window \(model.windows[0].frame)")
+                    + "workspace \(controller.window.frame), window \(model.windows[0].frame)"
+            )
         }
 
         guard let beforeZoom = controller.session.alignedFrame(for: id) else {
@@ -4301,7 +4551,8 @@ enum WindowSessionSmoke {
         settle(1)
         if !WindowGeometry.fits(controller.window.frame, requested: visible, tolerance: 1) {
             failures.append(
-                "a late frame request after maximizing the workspace restored its size: \(controller.window.frame)")
+                "a late frame request after maximizing the workspace restored its size: \(controller.window.frame)"
+            )
         }
         if controller.session.alignedFrame(for: id).map({ model.windows[0].frame != $0 }) != false {
             failures.append("a late frame request after maximizing left the window out of its pane")
@@ -4319,7 +4570,8 @@ enum WindowSessionSmoke {
             pending = steps
             super.init()
             let timer = Timer(
-                timeInterval: 0.05, target: self, selector: #selector(step), userInfo: nil, repeats: true)
+                timeInterval: 0.05, target: self, selector: #selector(step), userInfo: nil, repeats: true
+            )
             RunLoop.main.add(timer, forMode: .common)
             self.timer = timer
         }
@@ -4354,7 +4606,8 @@ enum WindowSessionSmoke {
         controller.window.setFrame(start, display: true)
         controller.window.orderFrontRegardless()
         controller.session.add(
-            WindowCandidate(element: model.windows[0].element, application: .current, title: "Own resize"))
+            WindowCandidate(element: model.windows[0].element, application: .current, title: "Own resize")
+        )
         func settle(_ seconds: TimeInterval) {
             RunLoop.current.run(until: Date().addingTimeInterval(seconds))
         }
@@ -4368,7 +4621,8 @@ enum WindowSessionSmoke {
             NSEvent.mouseEvent(
                 with: .leftMouseDown, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: clickCount, pressure: 1)
+                context: nil, eventNumber: 1, clickCount: clickCount, pressure: 1
+            )
         }
         /// Mouse events at an offset from a screen point; they stay in this application's queue.
         func mouseEvents(from screenPoint: NSPoint, _ moves: [(CGEventType, CGVector)]) -> [NSEvent] {
@@ -4376,9 +4630,11 @@ enum WindowSessionSmoke {
                 CGEvent(
                     mouseEventSource: nil, mouseType: type,
                     mouseCursorPosition: CGPoint(
-                        x: screenPoint.x + offset.dx, y: primary.frame.maxY - (screenPoint.y + offset.dy)),
-                    mouseButton: .left)
-                    .flatMap { NSEvent(cgEvent: $0) }
+                        x: screenPoint.x + offset.dx, y: primary.frame.maxY - (screenPoint.y + offset.dy)
+                    ),
+                    mouseButton: .left
+                )
+                .flatMap { NSEvent(cgEvent: $0) }
             }
         }
         var failures: [String] = []
@@ -4391,7 +4647,8 @@ enum WindowSessionSmoke {
         let edgeEvents = mouseEvents(
             from: controller.window.convertPoint(toScreen: edgePoint),
             [(.leftMouseDragged, CGVector(dx: 40, dy: 0)), (.leftMouseDragged, CGVector(dx: 80, dy: 0)),
-             (.leftMouseDragged, CGVector(dx: 120, dy: 0)), (.leftMouseUp, CGVector(dx: 120, dy: 0))])
+             (.leftMouseDragged, CGVector(dx: 120, dy: 0)), (.leftMouseUp, CGVector(dx: 120, dy: 0))]
+        )
         guard edgeEvents.count == 4, let edgeDown = press(edgePoint, in: controller.window) else {
             return ["own-resize fixture could not create mouse events"]
         }
@@ -4401,7 +4658,8 @@ enum WindowSessionSmoke {
             {
                 if let aligned = controller.session.alignedFrame(for: id) {
                     model.windows[0].frame = CGRect(
-                        origin: aligned.origin, size: CGSize(width: aligned.width - 20, height: aligned.height))
+                        origin: aligned.origin, size: CGSize(width: aligned.width - 20, height: aligned.height)
+                    )
                 }
                 controller.windowsChangedOutsideWorkspace(model.windows[0].element, mouseButtonDown: true)
             },
@@ -4415,7 +4673,8 @@ enum WindowSessionSmoke {
         if controller.window.frame != wider || !windowFitsPane() {
             failures.append(
                 "a busy app's frame while the workspace's edge was dragged pulled the workspace back: "
-                    + "workspace \(controller.window.frame), expected \(wider), window \(model.windows[0].frame)")
+                    + "workspace \(controller.window.frame), expected \(wider), window \(model.windows[0].frame)"
+            )
         }
 
         // The app applies a request whose Accessibility call timed out, after WindowDock's next request.
@@ -4428,7 +4687,8 @@ enum WindowSessionSmoke {
             throw WindowAccessError(operation: kAXSizeAttribute, code: .cannotComplete)
         }
         controller.window.setWorkspaceFrame(
-            NSRect(x: wider.minX, y: wider.minY, width: wider.width - 60, height: wider.height))
+            NSRect(x: wider.minX, y: wider.minY, width: wider.width - 60, height: wider.height)
+        )
         model.onSetFrame = nil
         let narrower = NSRect(x: wider.minX, y: wider.minY, width: wider.width - 120, height: wider.height)
         controller.window.setWorkspaceFrame(narrower)
@@ -4444,7 +4704,8 @@ enum WindowSessionSmoke {
         if controller.window.frame != narrower || !windowFitsPane() {
             failures.append(
                 "an app applying a timed-out frame request late changed the workspace: "
-                    + "workspace \(controller.window.frame), expected \(narrower), window \(model.windows[0].frame)")
+                    + "workspace \(controller.window.frame), expected \(narrower), window \(model.windows[0].frame)"
+            )
         }
 
         // Double-clicking the tab bar maximizes the workspace; the busy app shows a frame from before it settled.
@@ -4452,17 +4713,20 @@ enum WindowSessionSmoke {
         settle(idle)
         guard let beforeZoom = controller.session.alignedFrame(for: id),
               let zoomDown = press(
-                  NSPoint(x: narrower.width / 2, y: narrower.height - 16), in: controller.window, clickCount: 2)
+                  NSPoint(x: narrower.width / 2, y: narrower.height - 16), in: controller.window, clickCount: 2
+              )
         else { return failures + ["own-resize fixture lost its aligned window"] }
         chrome.trackFrameChange(with: zoomDown)
         model.windows[0].frame = CGRect(
-            origin: beforeZoom.origin, size: CGSize(width: beforeZoom.width - 60, height: beforeZoom.height - 40))
+            origin: beforeZoom.origin, size: CGSize(width: beforeZoom.width - 60, height: beforeZoom.height - 40)
+        )
         controller.windowsChangedOutsideWorkspace(model.windows[0].element, mouseButtonDown: false)
         settle(1)
         if !WindowGeometry.fits(controller.window.frame, requested: visible, tolerance: 1) || !windowFitsPane() {
             failures.append(
                 "a busy app's frame after maximizing from the tab bar restored the workspace: "
-                    + "workspace \(controller.window.frame), window \(model.windows[0].frame)")
+                    + "workspace \(controller.window.frame), window \(model.windows[0].frame)"
+            )
         }
 
         // The revealed auto-hidden tab bar covers the workspace's top and right edges; they still resize it.
@@ -4502,16 +4766,19 @@ enum WindowSessionSmoke {
                 continue
             }
             let moves = mouseEvents(
-                from: panel.convertPoint(toScreen: point), [(.leftMouseDragged, offset), (.leftMouseUp, offset)])
+                from: panel.convertPoint(toScreen: point), [(.leftMouseDragged, offset), (.leftMouseUp, offset)]
+            )
             guard moves.count == 2 else { return failures + ["own-resize fixture could not create mouse events"] }
             moves.forEach { NSApp.postEvent($0, atStart: false) }
             panel.sendEvent(down)
             while NSApp.nextEvent(
-                matching: [.leftMouseDragged, .leftMouseUp], until: Date(), inMode: .default, dequeue: true) != nil {}
+                matching: [.leftMouseDragged, .leftMouseUp], until: Date(), inMode: .default, dequeue: true
+            ) != nil {}
             if controller.window.frame != expected {
                 failures.append(
                     "dragging the auto-hidden tab bar at the workspace's \(edge) edge did not resize it: "
-                        + "\(lowered) -> \(controller.window.frame), expected \(expected)")
+                        + "\(lowered) -> \(controller.window.frame), expected \(expected)"
+                )
             }
         }
         controller.setAutoHideTabs(false)
@@ -4577,11 +4844,13 @@ enum WindowSessionSmoke {
         controller.updateManagedWindowDrag(using: [sample()], mouseButtonDown: true)
         let firstOuterWorkspace = NSRect(
             x: workspaceStart.minX - 50, y: workspaceStart.minY,
-            width: workspaceStart.width + 50, height: workspaceStart.height)
+            width: workspaceStart.width + 50, height: workspaceStart.height
+        )
         if !WindowGeometry.fits(controller.window.frame, requested: firstOuterWorkspace, tolerance: 1) {
             failures.append(
                 "the workspace did not follow an outer-edge resize while the mouse was down: "
-                    + "\(workspaceStart) -> \(controller.window.frame)")
+                    + "\(workspaceStart) -> \(controller.window.frame)"
+            )
         }
         if model.windows[leader].frame != firstOuterFrame {
             failures.append("following a live resize moved the window being resized: \(model.windows[leader].frame)")
@@ -4589,7 +4858,8 @@ enum WindowSessionSmoke {
         if !fits(peer, peerStart) {
             failures.append(
                 "an outer-edge resize changed the other pane instead of only the resized one: "
-                    + "\(peerStart) -> \(model.windows[peer].frame)")
+                    + "\(peerStart) -> \(model.windows[peer].frame)"
+            )
         }
         pump()
         model.windows[leader].frame.origin.x -= 30
@@ -4597,21 +4867,25 @@ enum WindowSessionSmoke {
         controller.updateManagedWindowDrag(using: [sample()], mouseButtonDown: true)
         let lastOuterWorkspace = NSRect(
             x: workspaceStart.minX - 80, y: workspaceStart.minY,
-            width: workspaceStart.width + 80, height: workspaceStart.height)
+            width: workspaceStart.width + 80, height: workspaceStart.height
+        )
         if !WindowGeometry.fits(controller.window.frame, requested: lastOuterWorkspace, tolerance: 1) {
             failures.append(
-                "a later resize sample did not set the workspace from the drag's start: \(controller.window.frame)")
+                "a later resize sample did not set the workspace from the drag's start: \(controller.window.frame)"
+            )
         }
         controller.finishManagedWindowDrag()
         let outerLeader = CGRect(
-            x: leaderStart.minX - 80, y: leaderStart.minY, width: leaderStart.width + 80, height: leaderStart.height)
+            x: leaderStart.minX - 80, y: leaderStart.minY, width: leaderStart.width + 80, height: leaderStart.height
+        )
         pump(0.6)
         if !WindowGeometry.fits(controller.window.frame, requested: lastOuterWorkspace, tolerance: 1)
             || !leaderFitsPane(outerLeader) || !fits(peer, peerStart)
         {
             failures.append(
                 "a live outer-edge resize did not end with each window in its pane: "
-                    + "\(controller.window.frame), \(model.windows[leader].frame), \(model.windows[peer].frame)")
+                    + "\(controller.window.frame), \(model.windows[leader].frame), \(model.windows[peer].frame)"
+            )
         }
 
         guard controller.beginManagedWindowDrag(windowServerWindow: sample()) else {
@@ -4621,11 +4895,13 @@ enum WindowSessionSmoke {
         let dividerFrame = model.windows[leader].frame
         controller.updateManagedWindowDrag(using: [sample()], mouseButtonDown: true)
         let dividerPeer = CGRect(
-            x: peerStart.minX + 60, y: peerStart.minY, width: peerStart.width - 60, height: peerStart.height)
+            x: peerStart.minX + 60, y: peerStart.minY, width: peerStart.width - 60, height: peerStart.height
+        )
         if !fits(peer, dividerPeer) {
             failures.append(
                 "the neighbouring pane did not follow an inner-edge resize while the mouse was down: "
-                    + "\(peerStart) -> \(model.windows[peer].frame)")
+                    + "\(peerStart) -> \(model.windows[peer].frame)"
+            )
         }
         pump()
         if model.windows[leader].frame != dividerFrame {
@@ -4636,7 +4912,8 @@ enum WindowSessionSmoke {
         if !leaderFitsPane(dividerFrame) || !fits(peer, dividerPeer) {
             failures.append(
                 "a live inner-edge resize did not end with both windows in their panes: "
-                    + "\(model.windows[leader].frame), \(model.windows[peer].frame)")
+                    + "\(model.windows[leader].frame), \(model.windows[peer].frame)"
+            )
         }
 
         let workspaceBeforeSmallResize = controller.window.frame
@@ -4654,7 +4931,8 @@ enum WindowSessionSmoke {
         if controller.window.frame != workspaceBeforeSmallResize || !leaderFitsPane(dividerFrame) {
             failures.append(
                 "a small left-edge resize was not put back into its pane: "
-                    + "\(controller.window.frame), \(model.windows[leader].frame)")
+                    + "\(controller.window.frame), \(model.windows[leader].frame)"
+            )
         }
 
         // A press just outside the window's edge reaches the workspace, so no window was captured at the press.
@@ -4665,13 +4943,15 @@ enum WindowSessionSmoke {
         controller.windowsChangedOutsideWorkspace(model.windows[leader].element, mouseButtonDown: true)
         let adoptedWorkspace = NSRect(
             x: workspaceBeforeAdoption.minX - 40, y: workspaceBeforeAdoption.minY,
-            width: workspaceBeforeAdoption.width + 40, height: workspaceBeforeAdoption.height)
+            width: workspaceBeforeAdoption.width + 40, height: workspaceBeforeAdoption.height
+        )
         if !controller.isTrackingManagedWindowDrag
             || !WindowGeometry.fits(controller.window.frame, requested: adoptedWorkspace, tolerance: 1)
         {
             failures.append(
                 "a resize the press did not reach was not followed while the mouse was down: "
-                    + "\(workspaceBeforeAdoption) -> \(controller.window.frame)")
+                    + "\(workspaceBeforeAdoption) -> \(controller.window.frame)"
+            )
         }
         controller.finishManagedWindowDrag()
         pump(0.6)
@@ -4680,7 +4960,8 @@ enum WindowSessionSmoke {
         {
             failures.append(
                 "a resize the press did not reach did not end with each window in its pane: "
-                    + "\(controller.window.frame), \(model.windows[leader].frame), \(model.windows[peer].frame)")
+                    + "\(controller.window.frame), \(model.windows[leader].frame), \(model.windows[peer].frame)"
+            )
         }
         return failures
     }
@@ -4724,7 +5005,8 @@ enum WindowSessionSmoke {
         }
         func workspaceSample() -> WindowServerWindow {
             WindowServerWindow(
-                id: CGWindowID(controller.window.windowNumber), processID: processID, frame: controller.window.frame)
+                id: CGWindowID(controller.window.windowNumber), processID: processID, frame: controller.window.frame
+            )
         }
         guard controller.beginManagedWindowDrag(windowServerWindow: leaderSample()) else {
             return ["drag-concealment fixture could not capture its leader"]
@@ -4772,7 +5054,8 @@ enum WindowSessionSmoke {
         controller.window.setFrame(start, display: true)
         controller.window.orderFrontRegardless()
         controller.session.add(
-            WindowCandidate(element: model.windows[0].element, application: .current, title: "Toolbar press"))
+            WindowCandidate(element: model.windows[0].element, application: .current, title: "Toolbar press")
+        )
         controller.setAutoHideTabs(true)
         chrome.setAutoHiddenToolbarVisible(true)
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
@@ -4791,7 +5074,8 @@ enum WindowSessionSmoke {
         }
         func workspaceSample() -> WindowServerWindow {
             WindowServerWindow(
-                id: CGWindowID(controller.window.windowNumber), processID: processID, frame: controller.window.frame)
+                id: CGWindowID(controller.window.windowNumber), processID: processID, frame: controller.window.frame
+            )
         }
         var press = ManagedWindowPress()
         // The pane's window is the first one beneath the bar once WindowDock's own windows are skipped.
@@ -4802,7 +5086,8 @@ enum WindowSessionSmoke {
         var failures: [String] = []
 
         press.begin(
-            at: NSPoint(x: panel.frame.midX, y: panel.frame.midY), reachedWindowDock: true, controllers: [controller])
+            at: NSPoint(x: panel.frame.midX, y: panel.frame.midY), reachedWindowDock: true, controllers: [controller]
+        )
         if controller.isTrackingManagedWindowDrag {
             failures.append("pressing the auto-hidden tab bar started following the window behind it")
         }
@@ -4820,7 +5105,8 @@ enum WindowSessionSmoke {
         if controller.window.frame != start || controller.session.cells.count != 2 || !revealsPane() {
             failures.append(
                 "splitting from the auto-hidden tab bar was taken for a resize of the window behind it: "
-                    + "workspace \(start) -> \(controller.window.frame), panes \(controller.session.cells.count)")
+                    + "workspace \(start) -> \(controller.window.frame), panes \(controller.session.cells.count)"
+            )
         }
 
         controller.session.setGrid(.single)
@@ -4902,7 +5188,8 @@ enum WindowSessionSmoke {
             let deadline = Date().addingTimeInterval(seconds)
             while !condition(), Date() < deadline {
                 if let event = NSApp.nextEvent(
-                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true)
+                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true
+                )
                 {
                     NSApp.sendEvent(event)
                 }
@@ -4913,7 +5200,8 @@ enum WindowSessionSmoke {
         controller.session.add(
             model.windows.map {
                 WindowCandidate(element: $0.element, application: .current, title: "Refit probe")
-            })
+            }
+        )
         controller.bringToFront()
         settle()
         guard NSApp.isActive, window.isKeyWindow else {
@@ -4937,7 +5225,8 @@ enum WindowSessionSmoke {
         settle { raised(0) }
         if model.windows[0].frame != fitted[0] {
             failures.append(
-                "a window maximized while another app was active stayed maximized when WindowDock became active: \(model.windows[0].frame)")
+                "a window maximized while another app was active stayed maximized when WindowDock became active: \(model.windows[0].frame)"
+            )
         }
         if model.operations.contains(.resize(1)) || model.operations.contains(.move(1)) {
             failures.append("activation moved a window that had stayed in its pane")
@@ -4983,7 +5272,8 @@ enum WindowSessionSmoke {
             failures.append(
                 "a window that left full screen was not fitted back into its pane: "
                     +
-                    "\(model.windows[1].frame), grid \(controller.session.gridSize.columns)×\(controller.session.gridSize.rows)")
+                    "\(model.windows[1].frame), grid \(controller.session.gridSize.columns)×\(controller.session.gridSize.rows)"
+            )
         }
         if !raised(1) {
             failures.append("the workspace's windows were not raised once the window had left full screen")
@@ -5024,7 +5314,8 @@ enum WindowSessionSmoke {
             let deadline = Date().addingTimeInterval(seconds)
             while !condition(), Date() < deadline {
                 if let event = NSApp.nextEvent(
-                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true)
+                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true
+                )
                 {
                     NSApp.sendEvent(event)
                 }
@@ -5055,7 +5346,8 @@ enum WindowSessionSmoke {
         } else if !inPane() {
             failures.append(
                 "a window zoomed by its app stayed maximized instead of returning to its pane: "
-                    + "\(String(describing: try? WindowAccess.frame(element)))")
+                    + "\(String(describing: try? WindowAccess.frame(element)))"
+            )
         }
 
         helper.send("minimize 0")
@@ -5069,7 +5361,8 @@ enum WindowSessionSmoke {
         } else if !inPane() {
             failures.append(
                 "a window minimized by its app stayed out of its pane (minimized: "
-                    + "\(String(describing: try? WindowAccess.isMinimized(element))))")
+                    + "\(String(describing: try? WindowAccess.isMinimized(element))))"
+            )
         }
 
         settle(0.5)
@@ -5091,7 +5384,8 @@ enum WindowSessionSmoke {
             failures.append(
                 "a window made full screen by its app did not return to its pane (full screen: "
                     +
-                    "\(WindowAccess.isFullScreen(element)), frame: \(String(describing: try? WindowAccess.frame(element))))")
+                    "\(WindowAccess.isFullScreen(element)), frame: \(String(describing: try? WindowAccess.frame(element))))"
+            )
         }
 
         // AXFullScreen clears before AppKit finishes the transition and accepts another window action.
@@ -5152,7 +5446,8 @@ enum WindowSessionSmoke {
             controller.window.orderOut(nil)
         }
         controller.session.add(
-            WindowCandidate(element: model.windows[0].element, application: .current, title: "Return policy"))
+            WindowCandidate(element: model.windows[0].element, application: .current, title: "Return policy")
+        )
         let fitted = model.windows[0].frame
         func settle(_ seconds: TimeInterval = 0.4) {
             RunLoop.current.run(until: Date().addingTimeInterval(seconds))
@@ -5228,7 +5523,8 @@ enum WindowSessionSmoke {
         controller.window.orderFrontRegardless()
         for index in 0 ..< 2 {
             controller.session.add(
-                WindowCandidate(element: model.windows[index].element, application: .current, title: "Closed \(index)"))
+                WindowCandidate(element: model.windows[index].element, application: .current, title: "Closed \(index)")
+            )
         }
         func settle(_ seconds: TimeInterval) {
             RunLoop.current.run(until: Date().addingTimeInterval(seconds))
@@ -5258,7 +5554,8 @@ enum WindowSessionSmoke {
         let moves = model.operations.filter { $0 == .resize(0) || $0 == .move(0) }.count
         if model.closedFrameReads > 2 || moves > 2 {
             failures.append(
-                "a closed window kept the workspace resyncing (\(model.closedFrameReads) reads, \(moves) moves)")
+                "a closed window kept the workspace resyncing (\(model.closedFrameReads) reads, \(moves) moves)"
+            )
         }
         if !shownErrors().isEmpty {
             failures.append("a closed window showed an Accessibility error before it was pruned")
@@ -5415,7 +5712,8 @@ enum WindowSessionSmoke {
                   page.frame == pane.bounds else {
                 failures
                     .append(
-                        "\(stage): start page not filling visible pane (grid \(chrome.stage.bounds), pane \(pane.frame), page \(String(describing: pane.subviews.first?.frame)))")
+                        "\(stage): start page not filling visible pane (grid \(chrome.stage.bounds), pane \(pane.frame), page \(String(describing: pane.subviews.first?.frame)))"
+                    )
                 return
             }
             // Look for the first heading, not the tab label, border or permission-dependent window previews.
@@ -5574,7 +5872,8 @@ enum WindowSessionSmoke {
             let host = WorkspaceWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 1512, height: 949),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                backing: .buffered, defer: false)
+                backing: .buffered, defer: false
+            )
             host.isReleasedWhenClosed = false
             host.isOpaque = false
             host.backgroundColor = .clear
@@ -5598,7 +5897,8 @@ enum WindowSessionSmoke {
             tabs[2].view.window?.contentView?.layoutSubtreeIfNeeded()
             let label = autoHide ? "auto-hidden tab bar" : "tab bar"
             guard let cgEvent = CGEvent(
-                scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0)
+                scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0
+            )
             else { return ["tab wheel routing fixture could not create a scroll event"] }
             // Dispatch through the tab's window, as the window server does, so hit testing picks the view. An event
             // without a window reports its screen location as its window location, so place it at the window point.
@@ -5618,9 +5918,10 @@ enum WindowSessionSmoke {
     static func runTabPreviewPanelChecks() -> [String] {
         let space = CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
-            data: nil, width: 160, height: 90, bitsPerComponent: 8, bytesPerRow: 0,
-            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-            let image = context.makeImage()
+                  data: nil, width: 160, height: 90, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ),
+              let image = context.makeImage()
         else { return ["tab preview fixture could not create an image"] }
         let preview = WorkspaceChromeView(frame: .zero)
         preview.showTabPreview(image)
@@ -5652,12 +5953,14 @@ enum WindowSessionSmoke {
             failures.append("hover switch policy did not respect the setting and selected tab")
         }
         if policy.mouseExited(second) || !policy.shouldSwitch(
-            id: first, enabled: true, selectedID: second, availableTabIDs: [first, second])
+            id: first, enabled: true, selectedID: second, availableTabIDs: [first, second]
+        )
         {
             failures.append("leaving a different tab cancelled the current hover")
         }
         if !policy.mouseExited(first) || policy.shouldSwitch(
-            id: first, enabled: true, selectedID: second, availableTabIDs: [first, second])
+            id: first, enabled: true, selectedID: second, availableTabIDs: [first, second]
+        )
         {
             failures.append("leaving the hovered tab did not cancel its pending switch")
         }
@@ -5809,8 +6112,10 @@ enum WindowSessionSmoke {
                     CGRect(
                         x: 200 + CGFloat(index % size.columns) * (width + 32),
                         y: 160 + CGFloat(index / size.columns) * (height + 32),
-                        width: width, height: height))
-            })
+                        width: width, height: height
+                    ))
+            }
+        )
     }
 
     private static func configureGridFixture(_ session: WindowSession, _ model: Model) {
@@ -5895,7 +6200,8 @@ enum WindowSessionSmoke {
         emptySession.add(
             Array(emptyModel.windows.prefix(3)).map {
                 WindowCandidate(element: $0.element, application: .current, title: "Fill empty cells")
-            })
+            }
+        )
         if emptySession.visibleWindows.count != 3 || Set(emptySession.cells.compactMap { $0 }).count != 3
             || emptySession.cells[3] != emptySession.windows.first?.id
         {
@@ -5979,7 +6285,8 @@ enum WindowSessionSmoke {
         let start = ProcessInfo.processInfo.systemUptime
         func modifiers(_ flags: NSEvent.ModifierFlags, frontPID: pid_t = 2) {
             controller.setNumberedTabHintsVisible(WorkspaceShortcutContext.usesNumberedTabShortcuts(
-                for: flags, ownPID: 1, frontPID: frontPID, visiblePIDs: [2], enabled: true))
+                for: flags, ownPID: 1, frontPID: frontPID, visiblePIDs: [2], enabled: true
+            ))
         }
         modifiers(.control)
         if panel.isVisible { return ["Control alone revealed the auto-hidden tab bar"] }
@@ -6051,7 +6358,8 @@ enum WindowSessionSmoke {
             // Off the glyph the button draws while the pointer is over it.
             let center = content.convert(
                 NSPoint(x: close.bounds.midX, y: close.bounds.midY + close.bounds.height * 0.3),
-                from: close)
+                from: close
+            )
             let scale = CGFloat(bitmap.pixelsWide) / content.bounds.width
             let y = content.isFlipped ? center.y : content.bounds.height - center.y
             let pixel = bitmap.colorAt(x: Int(center.x * scale), y: Int(y * scale))?.usingColorSpace(.deviceRGB)
@@ -6064,13 +6372,15 @@ enum WindowSessionSmoke {
         // A real click goes through the panel, which first asks to activate WindowDock.
         let zoomCenter = zoom.convert(NSPoint(x: zoom.bounds.midX, y: zoom.bounds.midY), to: nil)
         if let up = NSEvent.mouseEvent(
-            with: .leftMouseUp, location: zoomCenter, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
-            eventNumber: 41, clickCount: 1, pressure: 0),
-            let down = NSEvent.mouseEvent(
-                with: .leftMouseDown, location: zoomCenter, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
-                eventNumber: 40, clickCount: 1, pressure: 1)
+               with: .leftMouseUp, location: zoomCenter, modifierFlags: [],
+               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+               eventNumber: 41, clickCount: 1, pressure: 0
+           ),
+           let down = NSEvent.mouseEvent(
+               with: .leftMouseDown, location: zoomCenter, modifierFlags: [],
+               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+               eventNumber: 40, clickCount: 1, pressure: 1
+           )
         {
             // Deliver both like real clicks: through the application's event loop, not a nested tracking loop.
             NSApp.postEvent(down, atStart: false)
@@ -6100,7 +6410,8 @@ enum WindowSessionSmoke {
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: 0, context: nil, characters: characters,
-                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+            )!
         }
         var context = WorkspaceShortcutContext()
         let shortcuts = KeyboardShortcutConfiguration.defaults
@@ -6132,76 +6443,90 @@ enum WindowSessionSmoke {
             frontPID: 2,
             visiblePIDs: [2],
             next: disabledShortcuts.binding(for: .nextTab),
-            previous: disabledShortcuts.binding(for: .previousTab)) != nil
+            previous: disabledShortcuts.binding(for: .previousTab)
+        ) != nil
         {
             failures.append("disabled Control Tab switching still intercepted the shortcut")
         }
         if context.direction(
             for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2],
-            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != 1 {
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+        ) != 1 {
             failures.append("Control Tab was not accepted from a visible external window")
         }
         for _ in 0 ..< 30 {
             if context.direction(
                 for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3],
-                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != 1 {
+                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+            ) != 1 {
                 failures.append("continuous Control Tab stopped after AXRaise left keyboard focus in the previous app")
                 break
             }
         }
         if context.direction(
             for: key([.control, .shift, .capsLock]), ownPID: 1, frontPID: 2, visiblePIDs: [3],
-            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != -1 {
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+        ) != -1 {
             failures.append("reverse switching or Caps Lock support regressed")
         }
         context.reset()
         if context.direction(
             for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3],
-            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil {
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+        ) != nil {
             failures.append("a mouse click did not end the retained shortcut focus context")
         }
         _ = context.direction(
             for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2],
-            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab))
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+        )
         context.applicationDidActivate(9)
         if context.direction(
             for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3],
-            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+        ) != nil
             || context.direction(
                 for: key([.control, .command]), ownPID: 1, frontPID: 1, visiblePIDs: [],
-                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil
+                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+            ) != nil
         {
             failures.append("shortcut context survived an unrelated app activation or accepted a different shortcut")
         }
         _ = context.direction(
             for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [2],
-            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab))
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+        )
         _ = context.direction(
             for: key(.command, code: 50), ownPID: 1, frontPID: 2, visiblePIDs: [3],
-            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab))
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+        )
         if context.direction(
             for: key(), ownPID: 1, frontPID: 2, visiblePIDs: [3],
-            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil {
+            next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+        ) != nil {
             failures.append("switching windows within the same application retained a stale shortcut context")
         }
         context.reset()
         let workspaceKey = key([.control, .option])
         if WorkspaceShortcutContext.workspaceDirection(
             for: workspaceKey, ownPID: 1, frontPID: 2, managedPIDs: [2],
-            previous: shortcuts.binding(for: .previousWorkspace), next: shortcuts.binding(for: .nextWorkspace)) != 1
+            previous: shortcuts.binding(for: .previousWorkspace), next: shortcuts.binding(for: .nextWorkspace)
+        ) != 1
             || WorkspaceShortcutContext.workspaceDirection(
                 for: key([.control, .option, .shift, .capsLock]),
                 ownPID: 1,
                 frontPID: 1,
                 managedPIDs: [],
                 previous: shortcuts.binding(for: .previousWorkspace),
-                next: shortcuts.binding(for: .nextWorkspace)) != -1
+                next: shortcuts.binding(for: .nextWorkspace)
+            ) != -1
         {
             failures.append("Control Option Tab did not switch workspaces from WindowDock or a workspace window")
         }
         if WorkspaceShortcutContext.workspaceDirection(
             for: workspaceKey, ownPID: 1, frontPID: 9, managedPIDs: [2],
-            previous: shortcuts.binding(for: .previousWorkspace), next: shortcuts.binding(for: .nextWorkspace))
+            previous: shortcuts.binding(for: .previousWorkspace), next: shortcuts.binding(for: .nextWorkspace)
+        )
             != nil
             || WorkspaceShortcutContext.workspaceDirection(
                 for: key(),
@@ -6209,62 +6534,77 @@ enum WindowSessionSmoke {
                 frontPID: 2,
                 managedPIDs: [2],
                 previous: shortcuts.binding(for: .previousWorkspace),
-                next: shortcuts.binding(for: .nextWorkspace)) != nil
+                next: shortcuts.binding(for: .nextWorkspace)
+            ) != nil
             || context.direction(
                 for: workspaceKey, ownPID: 1, frontPID: 2, visiblePIDs: [2],
-                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)) != nil
+                next: shortcuts.binding(for: .nextTab), previous: shortcuts.binding(for: .previousTab)
+            ) != nil
         {
             failures.append("workspace and tab switching shortcuts overlapped or fired from an unrelated app")
         }
         if WorkspaceShortcutContext.numberedTab(
             for: key([.control, .shift], code: 18, characters: "1"), ownPID: 1, frontPID: 2,
-            visiblePIDs: [2], configuration: shortcuts) != 1
+            visiblePIDs: [2], configuration: shortcuts
+        ) != 1
             || WorkspaceShortcutContext.numberedTab(
                 for: key([.control, .shift], code: 25, characters: "9"), ownPID: 1, frontPID: 2,
-                visiblePIDs: [2], configuration: shortcuts) != 9
+                visiblePIDs: [2], configuration: shortcuts
+            ) != 9
             || WorkspaceShortcutContext.numberedTab(
                 for: key([.command, .shift], code: 18, characters: "1"), ownPID: 1, frontPID: 2,
-                visiblePIDs: [2], configuration: shortcuts) != nil
+                visiblePIDs: [2], configuration: shortcuts
+            ) != nil
             || WorkspaceShortcutContext.numberedTab(
                 for: key([.control, .option], code: 18, characters: "1"), ownPID: 1, frontPID: 2,
-                visiblePIDs: [2], configuration: shortcuts) != nil
+                visiblePIDs: [2], configuration: shortcuts
+            ) != nil
             || WorkspaceShortcutContext.numberedTab(
                 for: key([.control, .shift], code: 18, characters: "1"), ownPID: 1, frontPID: 9,
-                visiblePIDs: [2], configuration: shortcuts) != nil
+                visiblePIDs: [2], configuration: shortcuts
+            ) != nil
         {
             failures.append("Control Shift number mapping accepted a conflicting modifier or unrelated app")
         }
         if WorkspaceShortcutContext.paneDirection(
             for: key([.command, .control, .option, .shift], code: 123), ownPID: 1, frontPID: 2,
             visiblePIDs: [2], previous: shortcuts.binding(for: .previousPane),
-            next: shortcuts.binding(for: .nextPane)) != -1
+            next: shortcuts.binding(for: .nextPane)
+        ) != -1
             || WorkspaceShortcutContext.paneDirection(
                 for: key([.command, .control, .option, .shift], code: 124), ownPID: 1, frontPID: 1,
                 visiblePIDs: [], previous: shortcuts.binding(for: .previousPane),
-                next: shortcuts.binding(for: .nextPane)) != 1
+                next: shortcuts.binding(for: .nextPane)
+            ) != 1
             || WorkspaceShortcutContext.paneDirection(
                 for: key([.command, .control, .option], code: 123), ownPID: 1, frontPID: 2,
                 visiblePIDs: [2], previous: shortcuts.binding(for: .previousPane),
-                next: shortcuts.binding(for: .nextPane)) != nil
+                next: shortcuts.binding(for: .nextPane)
+            ) != nil
             || WorkspaceShortcutContext.paneDirection(
                 for: key([.command, .control, .option, .shift], code: 123), ownPID: 1, frontPID: 9,
                 visiblePIDs: [2], previous: shortcuts.binding(for: .previousPane),
-                next: shortcuts.binding(for: .nextPane)) != nil
+                next: shortcuts.binding(for: .nextPane)
+            ) != nil
         {
             failures.append("pane shortcuts did not require the exact chord from a workspace window")
         }
         if !WorkspaceShortcutContext.previouslyUsedTab(
             for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
-            binding: shortcuts.binding(for: .previousUsedTab))
+            binding: shortcuts.binding(for: .previousUsedTab)
+        )
             || WorkspaceShortcutContext.previouslyUsedTab(
                 for: key([.control, .shift], code: 18, characters: "!"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
-                binding: shortcuts.binding(for: .previousUsedTab))
+                binding: shortcuts.binding(for: .previousUsedTab)
+            )
             || WorkspaceShortcutContext.previouslyUsedTab(
                 for: key([.command, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
-                binding: shortcuts.binding(for: .previousUsedTab))
+                binding: shortcuts.binding(for: .previousUsedTab)
+            )
             || WorkspaceShortcutContext.previouslyUsedTab(
                 for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 9, visiblePIDs: [2],
-                binding: shortcuts.binding(for: .previousUsedTab))
+                binding: shortcuts.binding(for: .previousUsedTab)
+            )
         {
             failures.append("Control Shift 0 did not match only the previously-used-tab shortcut")
         }
@@ -6362,11 +6702,13 @@ enum WindowSessionSmoke {
             .first(where: { $0.identifier?.rawValue == KeyboardShortcutAction.nextTab.rawValue }),
             let click = NSEvent.mouseEvent(
                 with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ),
             let key = NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: "b",
-                charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11)
+                charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11
+            )
         else { return ["keyboard shortcut recorder was missing or could not create test events"] }
         nextTab.mouseDown(with: click)
         guard ShortcutRecorderField.capture(key, firstResponder: window.firstResponder),
@@ -6497,7 +6839,8 @@ enum WindowSessionSmoke {
         }
         rightSession.focusVisibleWindow(rightIDs[1])
         let addedCandidate = WindowCandidate(
-            element: rightModel.windows[3].element, application: .current, title: "New right tab")
+            element: rightModel.windows[3].element, application: .current, title: "New right tab"
+        )
         rightSession.add(addedCandidate)
         if rightSession.primaryID != rightIDs[2]
             || rightSession.selected?.candidate.isSameWindow(as: addedCandidate) != true
