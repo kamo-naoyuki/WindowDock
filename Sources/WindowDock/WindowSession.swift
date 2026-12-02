@@ -1371,9 +1371,9 @@ final class WindowSession {
     }
 
     /// Re-applies target frames and re-presents even if nothing appears to have changed.
-    func realign(raiseWindows: Bool = true) {
+    func realign(raiseWindows: Bool = true, excluding id: UUID? = nil) {
         requestedFrames.removeAll()
-        synchronize(bringToFront: false, raiseWindows: raiseWindows)
+        synchronize(bringToFront: false, raiseWindows: raiseWindows, excluding: id)
     }
 
     func alignedFrame(for id: UUID) -> CGRect? { alignedFrames[id] }

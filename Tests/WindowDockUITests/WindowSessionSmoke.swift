@@ -4482,6 +4482,63 @@ enum WindowSessionSmoke {
                     + "\(controller.window.frame), expected \(rightTile), window \(model.windows[leader].frame)"
             )
         }
+
+        // macOS's animation back to the size from before the tile passes sizes within rounding of it before reaching it.
+        settle { false }
+        let tiledAgain = model.windows[leader].frame
+        guard drag(to: CGPoint(x: tiledAgain.minX - 30, y: tiledAgain.minY + 20)) else {
+            return failures + ["tile-follow fixture could not capture its tiled leader again"]
+        }
+        let untiledOrigin = CGPoint(x: tiledAgain.minX - 200, y: tiledAgain.minY + 60)
+        animate(
+            to: CGRect(
+                origin: CGPoint(x: untiledOrigin.x + 40, y: untiledOrigin.y),
+                size: CGSize(width: untiledSize.width - 9, height: untiledSize.height)
+            ),
+            steps: 4, buttonDown: true
+        )
+        animate(to: CGRect(origin: untiledOrigin, size: untiledSize), steps: 1, buttonDown: true)
+        move(to: CGPoint(x: untiledOrigin.x - 60, y: untiledOrigin.y + 50))
+        let untiledRelease = model.windows[leader].frame
+        controller.finishManagedWindowDrag()
+        settle { leaderIsAligned() && controller.window.frame.size == start.size }
+        if abs(controller.window.frame.width - start.width) > 1 || abs(controller.window.frame.height - start.height) >
+            1
+            || !WindowGeometry.fits(model.windows[leader].frame, requested: untiledRelease, tolerance: 1)
+            || !leaderIsAligned()
+        {
+            failures.append(
+                "a tiled window whose size passed near its untiled size was not followed: workspace "
+                    + "\(controller.window.frame), window \(untiledRelease) -> \(model.windows[leader].frame)"
+            )
+        }
+
+        // The tile's animation can still be running when the frames are first checked after the release, e.g. while the
+        // app is too busy to report it.
+        settle { false }
+        guard drag(to: CGPoint(
+            x: axVisible.maxX - model.windows[leader].frame.width + 250,
+            y: model.windows[leader].frame.minY - 30
+        )) else {
+            return failures + ["tile-follow fixture could not capture its untiled leader"]
+        }
+        let droppedAtEdge = model.windows[leader].frame
+        controller.finishManagedWindowDrag()
+        for step in 1 ... 3 {
+            model.windows[leader].frame = interpolate(droppedAtEdge, rightHalf, CGFloat(step) / 6)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            controller.windowsChangedOutsideWorkspace(model.windows[leader].element, mouseButtonDown: false)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.45))
+        animate(to: rightHalf, steps: 3, buttonDown: false)
+        settle { WindowGeometry.fits(controller.window.frame, requested: rightTile, tolerance: 1) && leaderIsAligned() }
+        if !WindowGeometry.fits(controller.window.frame, requested: rightTile, tolerance: 1) || !leaderIsAligned() {
+            failures.append(
+                "a window whose tile was still animating when its frames were checked did not tile its workspace: "
+                    + "workspace \(controller.window.frame), expected \(rightTile), window "
+                    + "\(model.windows[leader].frame)"
+            )
+        }
         return failures
     }
 

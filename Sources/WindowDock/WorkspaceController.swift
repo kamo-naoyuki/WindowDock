@@ -56,7 +56,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// Shown windows that macOS tiled, e.g. after they were dropped on a screen edge, and whose workspace took the tile.
     private var tiledManagedWindows: [UUID: UntiledShape] = [:]
     /// A shown window just released after a move: macOS tiles a window dropped on a screen edge after the release.
-    private var releasedManagedWindowMove: (id: UUID, untiled: UntiledShape, deadline: TimeInterval)?
+    /// `frame` is the window's frame when it was last checked, to tell whether macOS is still animating it.
+    private var releasedManagedWindowMove: (id: UUID, untiled: UntiledShape, deadline: TimeInterval, frame: CGRect)?
     private static let releasedManagedWindowTileInterval: TimeInterval = 3
     /// Presses this close to a window's edges can resize it rather than move it.
     private static let windowResizeMargin: CGFloat = 8
@@ -865,9 +866,20 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let settling = isSettlingWorkspaceFrame
         if let released = releasedManagedWindowMove {
             releasedManagedWindowMove = nil
-            if !settling, ProcessInfo.processInfo.systemUptime < released.deadline,
-               followTile(of: released.id, untiled: released.untiled)
-            { return true }
+            if !settling, ProcessInfo.processInfo.systemUptime < released.deadline {
+                if followTile(of: released.id, untiled: released.untiled) { return true }
+                // macOS can still be animating the window into its tile, e.g. while its app is too busy to report the
+                // steps; look again once its frame stops changing.
+                if let managed = session.managedByID[released.id],
+                   let frame = try? session.access.frame(managed.candidate.element),
+                   !WindowGeometry.fits(frame, requested: released.frame, tolerance: 1)
+                {
+                    releasedManagedWindowMove = (released.id, released.untiled, released.deadline, frame)
+                    settlingManagedWindowID = released.id
+                    windowsChangedOutsideWorkspace()
+                    return true
+                }
+            }
         }
         for id in session.cells.compactMap({ $0 }) {
             guard let managed = session.managedByID[id],
@@ -1123,8 +1135,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let widthChange = abs(frame.width - start.width)
         let heightChange = abs(frame.height - start.height)
         if drag.pressedInside, let untiled = tiledManagedWindows[drag.id] {
-            // macOS gives a tiled window dragged by its title bar back its size from before the tile, animating it.
-            if Self.hasSize(frame.size, untiled.windowSize) { return untileDraggedWindow(at: frame, untiled: untiled) }
+            // macOS gives a tiled window dragged by its title bar back its size from before the tile, animating it and
+            // moving it around the pointer; sizes on the way can come within rounding of that size.
+            if abs(frame.width - untiled.windowSize.width) <= 2, abs(frame.height - untiled.windowSize.height) <= 2 {
+                return untileDraggedWindow(at: frame, untiled: untiled)
+            }
             if widthChange > 2 || heightChange > 2 { return }
         }
         if widthChange <= 2, heightChange <= 2 {
@@ -1510,7 +1525,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                abs(frame.width - drag.startFrame.width) > 2 || abs(frame.height - drag.startFrame.height) > 2
             {
                 // macOS is still giving the tiled window back its size from before the tile; follow it once it settles.
-                releasedManagedWindowMove = (drag.id, untiled, tileDeadline)
+                releasedManagedWindowMove = (drag.id, untiled, tileDeadline, frame)
                 settles = true
             } else {
                 let interaction = classifyManagedWindowInteraction(
@@ -1519,13 +1534,12 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 switch interaction {
                 case .move(let offset):
                     applyLiveManagedWindowInteraction(nil, offset: offset)
-                    managedWindowDrag = nil
-                    // macOS tiles a window dropped on a screen edge after the release.
-                    releasedManagedWindowMove = (drag.id, untiled, tileDeadline)
-                    if applyManagedWindowInteraction(
-                        interaction, id: drag.id, workspaceFrame: drag.workspaceFrame, pane: drag.pane,
-                        workspaceContent: drag.workspaceContent
-                    ) { return }
+                    // macOS tiles a window dropped on a screen edge after the release, and setting the dropped window's
+                    // frame now would fight that; it is compared with its pane once the frames settle.
+                    settledSyncGeneration += 1
+                    session.realign(raiseWindows: false, excluding: drag.id)
+                    releasedManagedWindowMove = (drag.id, untiled, tileDeadline, frame)
+                    settles = true
                 case .resizeWorkspace, .moveDivider:
                     // The app may still be resizing the window, so leave it alone until it settles.
                     applyLiveManagedWindowInteraction(interaction)
@@ -1537,7 +1551,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                     if moved {
                         // macOS can already be tiling the window dropped on a screen edge, so the workspace stays where
                         // the window was dropped until it settles.
-                        releasedManagedWindowMove = (drag.id, untiled, tileDeadline)
+                        releasedManagedWindowMove = (drag.id, untiled, tileDeadline, frame)
                     } else if settles {
                         applyLiveManagedWindowInteraction(nil)
                     }
