@@ -891,11 +891,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                   let aligned = session.alignedFrame(for: id),
                   let frame = try? session.access.frame(managed.candidate.element),
                   !WindowGeometry.fits(frame, requested: aligned, tolerance: 1),
-                  !session.isLateFrameRequest(frame, for: id),
                   let geometry = paneGeometry(for: id)
             else { continue }
             let interaction = classifyManagedWindowInteraction(
-                start: aligned, current: frame, pane: geometry.pane, workspaceContent: geometry.workspaceContent
+                start: aligned, current: frame, pane: geometry.pane, workspaceContent: geometry.workspaceContent,
+                isLateFrameRequest: session.isLateFrameRequest(frame, for: id)
             )
             if applyManagedWindowInteraction(
                 interaction, id: id, workspaceFrame: window.frame, pane: geometry.pane,
@@ -1437,12 +1437,17 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private static let frameRounding = CGSize(width: 12, height: 20)
 
     private func classifyManagedWindowInteraction(
-        start: CGRect, current: CGRect, pane: CGRect, workspaceContent: CGRect
+        start: CGRect, current: CGRect, pane: CGRect, workspaceContent: CGRect, isLateFrameRequest: Bool = false
     ) -> ManagedWindowInteraction {
         guard let primaryScreen = NSScreen.screens.first else { return .ignore }
         let visibleFrames = NSScreen.screens.map {
             WindowGeometry.accessibilityRect(from: $0.visibleFrame, primaryScreenTop: primaryScreen.frame.maxY)
         }
+        // Frame history includes the window's position before a fit. Zooming again can legitimately return to
+        // that exact screen frame; a previous near-screen-sized pane must still be treated as a late write.
+        if isLateFrameRequest,
+           !visibleFrames.contains(where: { WindowGeometry.fits(current, requested: $0, tolerance: 1) })
+        { return .ignore }
         let interaction = ManagedWindowInteractionClassifier.classify(
             start: start,
             current: current,

@@ -5379,6 +5379,140 @@ enum WindowSessionSmoke {
         return failures
     }
 
+    /// In follow mode, a real window zoomed by its app maximizes its workspace and keeps the maximized size, also when
+    /// a press on the window, such as a title-bar double-click, starts following it before or during the zoom.
+    static func runWindowEventFollowChecks() -> [String] {
+        followZoomChecks(press: nil) + followZoomChecks(press: .releasedBeforeZoom)
+            + followZoomChecks(press: .releasedDuringZoom)
+            + followZoomChecks(press: .releasedBeforeZoom, displacedScreenSized: true)
+    }
+
+    private enum FollowZoomPress: String {
+        case releasedBeforeZoom = "released before the zoom"
+        case releasedDuringZoom = "released during the zoom"
+    }
+
+    private static func followZoomChecks(
+        press: FollowZoomPress?, displacedScreenSized: Bool = false
+    ) -> [String] {
+        let label = (press.map { "after a press \($0.rawValue)" } ?? "without a press")
+            + (displacedScreenSized ? " from a displaced screen-sized workspace" : "")
+        let helper: ActivationHelperProcess
+        switch ActivationHelperProcess.launch(resizable: true) {
+        case .success(let launched): helper = launched
+        case .failure(let failure): return [failure.message]
+        }
+        defer { helper.terminate() }
+        func helperWindow() -> AXUIElement? {
+            guard let application = NSRunningApplication(processIdentifier: helper.pid) else { return nil }
+            return WindowAccess.windowElements(application)?.first {
+                WindowAccess.windowID(of: $0) == CGWindowID(helper.windows[0])
+            }
+        }
+        var helperElement = helperWindow()
+        let lookupDeadline = Date().addingTimeInterval(3)
+        while helperElement == nil, Date() < lookupDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            helperElement = helperWindow()
+        }
+        guard let element = helperElement, let application = NSRunningApplication(processIdentifier: helper.pid)
+        else { return ["could not find the follow-zoom helper window"] }
+        let controller = WorkspaceController(name: "Follow zoom")
+        controller.managedWindowMoveAction = .follow
+        let window = controller.window
+        defer {
+            controller.quitting = true
+            window.orderOut(nil)
+        }
+        func settle(_ seconds: TimeInterval, until condition: () -> Bool = { false }) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !condition(), Date() < deadline {
+                if let event = NSApp.nextEvent(
+                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true
+                )
+                {
+                    NSApp.sendEvent(event)
+                }
+            }
+        }
+        guard let screen = window.screen ?? NSScreen.main, let primary = NSScreen.screens.first else {
+            return ["follow-zoom fixture could not find its screen"]
+        }
+        if displacedScreenSized {
+            // The window already filled the screen before it was registered, so that frame is in its recent history.
+            controller.setAutoHideTabs(true)
+            let filled = WindowGeometry.accessibilityRect(
+                from: screen.visibleFrame, primaryScreenTop: primary.frame.maxY
+            )
+            do {
+                try WindowAccess.setFrame(element, filled)
+                guard try WindowAccess.frame(element) == filled else { return ["could not fill the zoom fixture"] }
+            } catch {
+                return ["could not fill the zoom fixture: \(error)"]
+            }
+            window.setFrame(screen.visibleFrame, display: true)
+        } else {
+            window.setFrame(NSRect(x: 160, y: 180, width: 900, height: 600), display: true)
+        }
+        window.orderFrontRegardless()
+        controller.session.add(WindowCandidate(element: element, application: application, title: "Zoom probe"))
+        settle(1)
+        if displacedScreenSized {
+            let displaced = screen.visibleFrame.offsetBy(dx: -21, dy: -120)
+            window.setWorkspaceFrame(displaced)
+            settle(0.5)
+            guard window.frame == displaced else {
+                return ["follow-zoom fixture did not stay at \(displaced): \(window.frame)"]
+            }
+        }
+        guard let fitted = try? WindowAccess.frame(element), fitted.width > 600
+        else { return ["follow-zoom fixture did not fit the helper window into its pane"] }
+        let start = window.frame
+        func maximized() -> Bool {
+            WindowGeometry.fits(window.frame, requested: screen.visibleFrame, tolerance: 1)
+        }
+        if let press {
+            helper.send("raise 0")
+            settle(0.4)
+            let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+            let titleBar = NSPoint(x: fitted.midX, y: primaryTop - (fitted.minY + 12))
+            ManagedWindowPress().begin(at: titleBar, reachedWindowDock: false, controllers: [controller])
+            guard controller.isTrackingManagedWindowDrag else {
+                return ["follow-zoom fixture \(label): the press did not start following the window"]
+            }
+            if press == .releasedBeforeZoom {
+                settle(0.05)
+                controller.finishManagedWindowDrag()
+            }
+        }
+        helper.send("zoom 0")
+        if press == .releasedDuringZoom {
+            settle(0.08)
+            controller.finishManagedWindowDrag()
+        }
+        settle(4) { maximized() }
+        settle(1.5)
+        var failures: [String] = []
+        let frame = try? WindowAccess.frame(element)
+        if !maximized() {
+            failures.append(
+                "zooming a window in follow mode \(label) did not maximize its workspace: \(window.frame), started at "
+                    + "\(start); window \(String(describing: frame)), fitted \(fitted)"
+            )
+        } else if let chrome = window.contentView as? WorkspaceChromeView, let pane = chrome.gridAreas.first,
+                  let frame {
+            let expected = WindowGeometry.accessibilityRect(
+                from: window.convertToScreen(pane.convert(pane.bounds, to: nil)), primaryScreenTop: primary.frame.maxY
+            )
+            if !WindowGeometry.fits(frame, requested: expected, tolerance: 1) {
+                failures.append("zooming a window in follow mode \(label) left it at \(frame), expected \(expected)")
+            }
+        } else {
+            failures.append("follow-zoom fixture \(label) lost the helper window or its pane")
+        }
+        return failures
+    }
+
     /// A real window zoomed or minimized by its app, without a mouse drag, returns to its pane on its own.
     static func runWindowEventRefitChecks() -> [String] {
         let helper: ActivationHelperProcess

@@ -148,6 +148,7 @@ enum WorkspaceBackgroundSmoke {
                     + WindowSessionSmoke.runLiveWindowMoverChecks()
                     + WindowSessionSmoke.runToolbarPressFollowChecks()
                     + WindowSessionSmoke.runManagedWindowMinimizeFollowChecks()
+                    + WindowSessionSmoke.runWindowEventFollowChecks()
             } else if autoGroupOnly {
                 failures = WindowSessionSmoke.runAutoGroupChecks()
             } else if audioOnly {
