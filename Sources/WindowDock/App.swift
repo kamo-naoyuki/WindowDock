@@ -26,7 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let updater = SPUStandardUpdaterController(
         startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
     )
+    /// The workspaces the user opened, which are listed, saved and restored.
     private var controllers: [WorkspaceController] = []
+    /// The opened workspaces with the ones standing in for them on other desktops.
+    private var allControllers: [WorkspaceController] { controllers.flatMap(\.spaceGroup.workspaces) }
     private var workspaceCounter = 0
     private var skipLayoutSave = false
     private var workspaceMenu: NSMenu!
@@ -42,11 +45,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var shortcutContext = WorkspaceShortcutContext()
     private var shortcutConfiguration = KeyboardShortcutConfiguration.defaults
     private var shortcutSettingsWindow: KeyboardShortcutSettingsWindow?
+    private var mouseGestureConfiguration = MouseGestureConfiguration.defaults
+    private var mouseGestureSettingsWindow: MouseGestureSettingsWindow?
     private let tabOutsideDropSettings = TabOutsideDropSettings()
+    private let tabBarHideDelaySettings = TabBarHideDelaySettings()
     private lazy var tabBarOpacitySettings: TabBarOpacitySettings = {
         let settings = TabBarOpacitySettings()
         settings.onChange = { [weak self] opacity in
-            for controller in self?.controllers ?? [] { controller.setTabBarOpacity(opacity) }
+            for controller in self?.allControllers ?? [] { controller.setTabBarOpacity(opacity) }
         }
         return settings
     }()
@@ -55,11 +61,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let managedWindowPress = ManagedWindowPress()
     private let managedWindowFollowInput = ManagedWindowFollowInput()
     private lazy var tabTransfer: WorkspaceTabTransfer = {
-        let transfer = WorkspaceTabTransfer { [weak self] in self?.controllers ?? [] }
+        let transfer = WorkspaceTabTransfer { [weak self] in self?.allControllers ?? [] }
         transfer.onBegin = { [weak self] in self?.cancelWindowDrag() }
         transfer.onTransfer = { [weak self] source, destination in
             guard let self else { return }
-            SavedLayout.upsert([self.savedWorkspace(source), self.savedWorkspace(destination)])
+            SavedLayout.upsert([
+                self.savedWorkspace(self.primary(of: source)),
+                self.savedWorkspace(self.primary(of: destination))
+            ])
         }
         transfer.outsideDropAction = { [weak self] in self?.tabOutsideDropSettings.action ?? .release }
         transfer.createWorkspace = { [weak self] point in self?.addWorkspace(dropPoint: point) }
@@ -70,18 +79,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         transfer.onRelease = { [weak self] source in
             guard let self else { return }
-            SavedLayout.upsert([self.savedWorkspace(source)])
+            SavedLayout.upsert([self.savedWorkspace(self.primary(of: source))])
         }
         return transfer
     }()
-    private lazy var activation = WorkspaceActivation { [weak self] in self?.controllers ?? [] }
+    private lazy var mouseGestures: MouseGestureMonitor = {
+        let monitor = MouseGestureMonitor { [weak self] in self?.allControllers ?? [] }
+        // A gesture keeps its right press from every application, including WindowDock's own monitors.
+        monitor.onGesture = { [weak self] in
+            guard let self else { return }
+            self.leftMousePress.cancel()
+            self.shortcutContext.reset()
+            self.cancelWindowDrag()
+            self.allControllers.forEach { $0.cancelManagedWindowDrag() }
+        }
+        monitor.onFailure = { [weak self] in
+            self?.activeController?.showNotice(.attention(L("マウスジェスチャーを開始できませんでした。アクセシビリティ権限を確認してください。")))
+        }
+        monitor.performApplicationAction = { [weak self] action, controller in
+            guard let self else { return }
+            switch action {
+            case .previousWorkspace: self.activation.cycle(-1)
+            case .nextWorkspace: self.activation.cycle(1)
+            case .findWindow:
+                guard controller.window.attachedSheet == nil else { return }
+                controller.bringToFront()
+                self.showWindowSearch(over: controller)
+            default: break
+            }
+        }
+        return monitor
+    }()
+    private lazy var activation = WorkspaceActivation { [weak self] in self?.allControllers ?? [] }
     private lazy var autoGrouping: AutoGroupCoordinator = {
         let coordinator = AutoGroupCoordinator { [weak self] in self?.controllers ?? [] }
         coordinator.save = { [weak self] in self?.persist($0) }
+        coordinator.selectsAddedWindows = isSettingEnabled(.selectAutomaticallyAddedTabs)
         return coordinator
     }()
     private lazy var windowDrop: WorkspaceWindowDrop = {
-        let drop = WorkspaceWindowDrop { [weak self] in self?.controllers ?? [] }
+        let drop = WorkspaceWindowDrop { [weak self] in self?.allControllers ?? [] }
         drop.isEnabled = isSettingEnabled(.addWindowsByDragging)
         drop.onSamplingFailure = { [weak self] error in
             self?.activeController?.showNotice(.attention(error.localizedDescription))
@@ -102,10 +139,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Setting.showTabIconsOnly.rawValue: false,
             Setting.compactTabBar.rawValue: false,
             Setting.switchTabsOnHover.rawValue: false,
+            Setting.expandedWindowSearch.rawValue: false,
             Setting.returnFullScreenWindows.rawValue: false,
             Setting.deleteEmptyWorkspaces.rawValue: false,
+            Setting.selectAutomaticallyAddedTabs.rawValue: true,
         ])
         loadShortcutConfiguration()
+        loadMouseGestureConfiguration()
         buildMenu()
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [
             .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp,
@@ -118,7 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                ShortcutRecorderField.capture(event, firstResponder: NSApp.keyWindow?.firstResponder) {
                 return nil
             }
-            if event.type == .keyDown, self?.shortcutSettingsWindow?.handleStandardClose(event) == true {
+            if event.type == .keyDown, self?.shortcutSettingsWindow?.handleStandardClose(event) == true
+                || self?.mouseGestureSettingsWindow?.handleStandardClose(event) == true
+            {
                 return nil
             }
             if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
@@ -128,19 +170,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self?.beginLeftMousePress(reachedWindowDock: true)
                 } else {
                     self?.leftMousePress.cancel()
-                    self?.controllers.forEach { $0.cancelManagedWindowDrag() }
+                    self?.allControllers.forEach { $0.cancelManagedWindowDrag() }
                 }
                 return event
             }
             if event.type == .leftMouseUp {
                 self?.finishLeftMousePress()
-                self?.controllers.forEach { $0.scheduleSelectedWindowRaiseIfPending() }
+                self?.allControllers.forEach { $0.scheduleSelectedWindowRaiseIfPending() }
                 return event
             }
             if self?.handleShortcut(event) == true { return nil }
             return event
         }
         refreshGlobalMonitor()
+        mouseGestures.configuration = mouseGestureConfiguration
         startWindowDragMonitoring()
         NotificationCenter.default.addObserver(
             self, selector: #selector(workspaceKeyWindowChanged(_:)), name: NSWindow.didBecomeKeyNotification,
@@ -189,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self, !self.tabTransfer.isActive, !self.sessionInactive,
                       !Self.isScreenUnavailable, Date() >= self.pruneResumeDate
                 else { return }
-                self.controllers.forEach { $0.session.pruneClosedWindows() }
+                self.allControllers.forEach { $0.session.pruneClosedWindows() }
                 self.autoGrouping.poll()
             }
         }
@@ -232,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
-        let active = activeController
+        let active = activeController.map(primary(of:))
         for controller in controllers {
             let item = NSMenuItem(title: controller.name, action: #selector(showWorkspace(_:)), keyEquivalent: "")
             item.target = self
@@ -259,14 +302,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case showTabIconsOnly
         case compactTabBar
         case switchTabsOnHover
+        case expandedWindowSearch
         case returnFullScreenWindows = "returnFullScreenWindowsToPanes"
         case deleteEmptyWorkspaces = "deleteEmptyWorkspaces"
+        case selectAutomaticallyAddedTabs
 
         var defaultValue: Bool {
             switch self {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
-                 .wrapCrowdedTabs, .showTabIconsOnly, .compactTabBar, .switchTabsOnHover: false
-            case .addWindowsByDragging, .revealTabBarFromMenuBar: true
+                 .wrapCrowdedTabs, .showTabIconsOnly, .compactTabBar, .switchTabsOnHover, .expandedWindowSearch: false
+            case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs: true
             }
         }
     }
@@ -324,6 +369,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func loadMouseGestureConfiguration() {
+        let defaults = UserDefaults.standard
+        let key = "mouseGestureConfiguration"
+        if let data = defaults.data(forKey: key) {
+            do {
+                mouseGestureConfiguration = try JSONDecoder().decode(MouseGestureConfiguration.self, from: data)
+                return
+            } catch {
+                WindowAccess.logger
+                    .error("Could not read mouse gestures: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        mouseGestureConfiguration = .defaults
+        // Gestures were first a single on/off setting.
+        mouseGestureConfiguration.isEnabled = defaults.object(forKey: "mouseGestures") as? Bool ?? false
+        defaults.removeObject(forKey: "mouseGestures")
+        saveMouseGestureConfiguration()
+    }
+
+    private func saveMouseGestureConfiguration() {
+        do {
+            let data = try JSONEncoder().encode(mouseGestureConfiguration)
+            UserDefaults.standard.set(data, forKey: "mouseGestureConfiguration")
+        } catch {
+            WindowAccess.logger
+                .error("Could not save mouse gestures: \(error.localizedDescription, privacy: .public)")
+            activeController?.showNotice(.attention(L("マウスジェスチャー設定を保存できませんでした: %@", error.localizedDescription)))
+        }
+    }
+
+    private func setMouseGestureConfiguration(_ configuration: MouseGestureConfiguration) {
+        mouseGestureConfiguration = configuration
+        mouseGestures.configuration = configuration
+        saveMouseGestureConfiguration()
+    }
+
     private func setShortcutConfiguration(_ configuration: KeyboardShortcutConfiguration) {
         shortcutConfiguration = configuration
         shortcutContext.reset()
@@ -341,21 +422,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sender.state = enabled ? .on : .off
         switch setting {
         case .closeOnRelease:
-            for controller in controllers { controller.session.closesWindowsOnRelease = enabled }
+            for controller in allControllers { controller.session.closesWindowsOnRelease = enabled }
         case .addWindowsByDragging:
             windowDrop.isEnabled = enabled
         case .returnFullScreenWindows:
-            for controller in controllers { controller.returnsFullScreenWindows = enabled }
+            for controller in allControllers { controller.returnsFullScreenWindows = enabled }
         case .deleteEmptyWorkspaces:
-            for controller in controllers { controller.deletesWhenEmpty = enabled }
+            for controller in allControllers { controller.deletesWhenEmpty = enabled }
         case .wrapCrowdedTabs:
-            for controller in controllers { controller.setWrapsCrowdedTabs(enabled) }
+            for controller in allControllers { controller.setWrapsCrowdedTabs(enabled) }
         case .showTabIconsOnly:
-            for controller in controllers { controller.setShowsTabIconsOnly(enabled) }
+            for controller in allControllers { controller.setShowsTabIconsOnly(enabled) }
         case .compactTabBar:
-            for controller in controllers { controller.setCompactTabBar(enabled) }
+            for controller in allControllers { controller.setCompactTabBar(enabled) }
         case .switchTabsOnHover:
-            for controller in controllers { controller.setSwitchesTabsOnHover(enabled) }
+            for controller in allControllers { controller.setSwitchesTabsOnHover(enabled) }
+        case .selectAutomaticallyAddedTabs:
+            autoGrouping.selectsAddedWindows = enabled
+        case .expandedWindowSearch:
+            updateTabMenu(tabMenu)
         case .autoHideNewWorkspaces, .revealTabBarFromMenuBar:
             break
         }
@@ -432,7 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: L("ワークスペースを削除…"), action: #selector(deleteWorkspace), keyEquivalent: "")
         menu.addItem(
             withTitle: L("新しいウィンドウを自動で追加するアプリ…"),
-            action: activeController?.canChooseAutoGroupApplications == true
+            action: activeController.map(primary(of:))?.canChooseAutoGroupApplications == true
                 ? #selector(chooseAutoGroupApplications) : nil,
             keyEquivalent: ""
         )
@@ -457,7 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setKeyEquivalent(for: minimize, action: .minimizeWorkspace)
         menu.addItem(withTitle: L("最大化 / 復元"), action: #selector(maximizeWorkspace), keyEquivalent: "")
         menu.addItem(.separator())
-        let active = activeController
+        let active = activeController.map(primary(of:))
         for controller in controllers {
             let item = NSMenuItem(
                 title: "\(controller.name) — " + L("%d個のウィンドウ", controller.session.windows.count),
@@ -519,6 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         search.target = self
         setKeyEquivalent(for: search, action: .findWindow)
         search.isEnabled = controllers.contains { !$0.session.tabIDs.isEmpty }
+            || (isSettingEnabled(.expandedWindowSearch) && activeController != nil)
         let sortMenu = NSMenu()
         sortMenu.addItem(withTitle: L("アプリ名順"), action: #selector(sortTabsByApplicationName), keyEquivalent: "")
         sortMenu.addItem(withTitle: L("ウィンドウ名順"), action: #selector(sortTabsByWindowTitle), keyEquivalent: "")
@@ -528,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sort.isEnabled = (activeController?.session.tabEntries.count ?? 0) > 1
         let populatedWorkspaces = controllers.filter { !$0.session.tabIDs.isEmpty }
         guard !populatedWorkspaces.isEmpty else { return }
-        let active = activeController
+        let active = activeController.map(primary(of:))
         menu.addItem(.separator())
         for controller in populatedWorkspaces {
             let workspaceItem = menu.addItem(
@@ -580,12 +666,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (.addWindowsByDragging, "ウィンドウをドラッグしてワークスペースに追加する"),
             (.returnFullScreenWindows, "フルスクリーンのウィンドウもペインに戻す"),
             (.deleteEmptyWorkspaces, "空になったワークスペースを自動的に削除する"),
+            (.selectAutomaticallyAddedTabs, "自動で追加したウィンドウのタブに切り替える"),
             (.autoHideNewWorkspaces, "新しいワークスペースではタブバーを自動的に隠す"),
             (.revealTabBarFromMenuBar, "メニューバーにカーソルを合わせると隠したタブバーを表示する"),
             (.wrapCrowdedTabs, "タブが収まらないときは2段にする"),
             (.showTabIconsOnly, "タブにアイコンだけを表示する（ウィンドウ名を隠す）"),
             (.compactTabBar, "タブバーをコンパクトにする"),
             (.switchTabsOnHover, "タブにカーソルを合わせると切り替える"),
+            (.expandedWindowSearch, "ウィンドウ検索に未登録のウィンドウとアプリを含める"),
         ]
         for (setting, title) in settings {
             let item = menu.addItem(withTitle: L(title), action: #selector(toggleSetting(_:)), keyEquivalent: "")
@@ -593,6 +681,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = setting.rawValue
             item.state = isSettingEnabled(setting) ? .on : .off
         }
+        menu.addItem(withTitle: L("タブバーを隠すまでの秒数") + "…", action: #selector(editTabBarHideDelay), keyEquivalent: "")
+            .target = self
         menu.addItem(withTitle: L("タブバーの不透明度"), action: nil, keyEquivalent: "").submenu =
             tabBarOpacitySettings.menu()
         menu.addItem(.separator())
@@ -603,6 +693,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         shortcuts.target = self
         shortcuts.keyEquivalentModifierMask = [.command]
+        menu.addItem(withTitle: L("マウスジェスチャー…"), action: #selector(showMouseGestureSettings), keyEquivalent: "")
+            .target = self
         let moveAction = menu.addItem(withTitle: L("ウィンドウを直接動かしたとき"), action: nil, keyEquivalent: "")
         let moveMenu = NSMenu()
         for action in ManagedWindowMoveAction.allCases {
@@ -623,6 +715,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         let outsideDrop = menu.addItem(withTitle: L("タブをワークスペースの外にドロップしたとき"), action: nil, keyEquivalent: "")
         outsideDrop.submenu = tabOutsideDropSettings.menu()
+    }
+
+    @objc private func editTabBarHideDelay() {
+        guard tabBarHideDelaySettings.edit() else { return }
+        let delay = tabBarHideDelaySettings.seconds
+        for controller in allControllers { controller.tabBarHideDelay = delay }
     }
 
     /// Saved workspaces that are not open right now; each can be reopened or deleted.
@@ -690,8 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showWorkspaceWindow(_ sender: NSMenuItem) {
         guard let ref = sender.representedObject as? WorkspaceWindowRef else { return }
-        ref.controller.session.select(ref.id)
-        activation.show(ref.controller)
+        activation.show(ref.id, in: ref.controller)
     }
 
     // MARK: Workspaces
@@ -701,37 +798,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @discardableResult
     private func addWorkspace(name: String? = nil, dropPoint: NSPoint? = nil) -> WorkspaceController {
         let controller = WorkspaceController(name: name ?? nextWorkspaceName())
-        controller.session.closesWindowsOnRelease = isSettingEnabled(.closeOnRelease)
-        controller.managedWindowMoveAction = managedWindowMoveAction
-        controller.returnsFullScreenWindows = isSettingEnabled(.returnFullScreenWindows)
-        controller.deletesWhenEmpty = isSettingEnabled(.deleteEmptyWorkspaces)
-        controller.setAutoHideTabs(isSettingEnabled(.autoHideNewWorkspaces))
-        controller.setWrapsCrowdedTabs(isSettingEnabled(.wrapCrowdedTabs))
-        controller.setShowsTabIconsOnly(isSettingEnabled(.showTabIconsOnly))
-        controller.setCompactTabBar(isSettingEnabled(.compactTabBar))
-        controller.setTabBarOpacity(tabBarOpacitySettings.opacity)
-        controller.setSwitchesTabsOnHover(isSettingEnabled(.switchTabsOnHover))
-        controller.onClose = { [weak self] in self?.close($0) }
-        controller.onSessionChange = { [weak self] controller in self?.persist(controller) }
-        controller.onRename = { [weak self] in self?.rename($0) }
-        controller.onDelete = { [weak self] in self?.delete($0) }
+        configure(controller)
         controller.onAutoDelete = { [weak self] controller in
             guard let self, !self.quitting, self.controllers.contains(where: { $0 === controller }) else { return }
             self.tabTransfer.clear()
             self.controllers.removeAll { $0 === controller }
             self.autoGrouping.refresh()
         }
-        controller.onSuspend = { [weak self] in
-            self?.shortcutContext.reset()
-            self?.cancelWindowDrag()
-            self?.tabTransfer.clear()
-        }
-        controller.isRegisteredElsewhere = { [weak self, weak controller] candidate in
-            guard let self else { return false }
-            return self.controllers.contains { $0 !== controller && $0.session.contains(candidate) }
-        }
-        tabTransfer.attach(controller)
         controller.autoGrouping = autoGrouping
+        controller.spaceGroup.makeWorkspace = { [weak self, weak controller] in
+            guard let self, !self.quitting, let controller else { return nil }
+            return self.makeSpaceWorkspace(for: controller)
+        }
         if let dropPoint,
            let screen = NSScreen.screens.first(where: { $0.frame.contains(dropPoint) }) ?? NSScreen.main
         {
@@ -751,6 +829,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return controller
     }
 
+    /// A workspace standing in for `primary` on another desktop: set up alike, but neither listed nor saved; asking
+    /// to close, rename or delete it does so to `primary`.
+    private func makeSpaceWorkspace(for primary: WorkspaceController) -> WorkspaceController {
+        let controller = WorkspaceController(name: primary.name)
+        // Joined first, so that its changes save `primary`, not an empty workspace of the same name.
+        controller.join(primary.spaceGroup)
+        configure(controller)
+        controller.setAutoHideTabs(primary.autoHideTabs)
+        controller.setTabBarPosition(primary.tabBarPosition)
+        return controller
+    }
+
+    /// The workspace the user opened that `controller` stands in for on another desktop, or `controller` itself.
+    private func primary(of controller: WorkspaceController) -> WorkspaceController {
+        controller.spaceGroup.primary ?? controller
+    }
+
+    private func configure(_ controller: WorkspaceController) {
+        controller.session.closesWindowsOnRelease = isSettingEnabled(.closeOnRelease)
+        controller.managedWindowMoveAction = managedWindowMoveAction
+        controller.returnsFullScreenWindows = isSettingEnabled(.returnFullScreenWindows)
+        controller.deletesWhenEmpty = isSettingEnabled(.deleteEmptyWorkspaces)
+        controller.setAutoHideTabs(isSettingEnabled(.autoHideNewWorkspaces))
+        controller.tabBarHideDelay = tabBarHideDelaySettings.seconds
+        controller.setWrapsCrowdedTabs(isSettingEnabled(.wrapCrowdedTabs))
+        controller.setShowsTabIconsOnly(isSettingEnabled(.showTabIconsOnly))
+        controller.setCompactTabBar(isSettingEnabled(.compactTabBar))
+        controller.setTabBarOpacity(tabBarOpacitySettings.opacity)
+        controller.setSwitchesTabsOnHover(isSettingEnabled(.switchTabsOnHover))
+        controller.onClose = { [weak self] in self?.close($0) }
+        controller.onSessionChange = { [weak self] controller in self?.persist(controller) }
+        controller.onRename = { [weak self] in self?.rename($0) }
+        controller.onDelete = { [weak self] in self?.delete($0) }
+        controller.tabSearchItems = { [weak self] in self?.windowSearchItems() ?? [] }
+        controller.onSuspend = { [weak self] in
+            self?.shortcutContext.reset()
+            self?.cancelWindowDrag()
+            self?.tabTransfer.clear()
+        }
+        // The workspaces sharing its tabs on other desktops hold the same windows.
+        controller.isRegisteredElsewhere = { [weak self, weak controller] candidate in
+            guard let self, let controller else { return false }
+            return self.allControllers.contains {
+                !controller.spaceGroup.contains($0) && $0.session.contains(candidate)
+            }
+        }
+        tabTransfer.attach(controller)
+    }
+
     /// The first "Workspace N" not used by an open or saved workspace.
     private func nextWorkspaceName() -> String {
         let used = Set(controllers.map(\.name) + SavedLayout.load().map(\.name))
@@ -764,6 +891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func rename(_ controller: WorkspaceController) {
+        let controller = primary(of: controller)
         let alert = NSAlert()
         alert.messageText = L("ワークスペース名を変更")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
@@ -794,12 +922,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectPreviousWorkspace() { activation.cycle(-1) }
 
     @objc private func chooseAutoGroupApplications() {
-        activeController?.chooseAutoGroupApplications()
+        activeController.map(primary(of:))?.chooseAutoGroupApplications()
     }
 
     /// Moves every other workspace's windows into the active one and closes the emptied workspaces.
     @objc private func mergeAllWorkspaces() {
-        guard let destination = activeController else { return }
+        guard let destination = activeController.map(primary(of:)) else { return }
         let others = controllers.filter { $0 !== destination }
         guard !others.isEmpty else { return }
         tabTransfer.clear()
@@ -821,6 +949,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func delete(_ controller: WorkspaceController) {
+        let controller = primary(of: controller)
         let alert = NSAlert()
         alert.messageText = L("ワークスペース「%@」を削除しますか？", controller.name)
         alert.informativeText = L("閉じるだけでは前回の構成に残ります。削除すると次回の復元候補からも外れます。")
@@ -836,6 +965,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Saves a workspace that has windows or collects apps. A workspace being restored keeps its saved record.
     private func persist(_ controller: WorkspaceController) {
+        let controller = primary(of: controller)
         guard !quitting, !controller.isRestoring else { return }
         let workspace = savedWorkspace(controller)
         if !workspace.windows.isEmpty || workspace.autoGroupBundleIDs != nil {
@@ -848,6 +978,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Restores the workspace's windows to their original positions and closes it; closing the last workspace quits.
     /// A closed workspace stays in the saved layout unless `forget` is set.
     private func close(_ controller: WorkspaceController, forget: Bool = false) {
+        let controller = primary(of: controller)
         tabTransfer.clear()
         if forget {
             SavedLayout.remove(named: controller.name)
@@ -861,6 +992,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         // The restored windows are still in the session; don't put them back into their panes.
+        // The workspaces standing in for it on other desktops would otherwise take back the restored windows.
+        controller.spaceGroup.closeMembers()
         let moveAction = controller.managedWindowMoveAction
         controller.managedWindowMoveAction = .nothing
         controller.returnsFullScreenWindows = false
@@ -881,7 +1014,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if forget { SavedLayout.remove(named: controller.name) }
         controller.finishClosing()
         autoGrouping.refresh()
-        controllers.last?.present()
+        if let last = controllers.last { (last.spaceGroup.workspaceOnActiveDesktop ?? last).present() }
     }
 
     // MARK: Menu actions for the active workspace
@@ -895,27 +1028,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         shortcutSettingsWindow?.show()
     }
+    @objc private func showMouseGestureSettings() {
+        if mouseGestureSettingsWindow == nil {
+            mouseGestureSettingsWindow = MouseGestureSettingsWindow(configuration: mouseGestureConfiguration) {
+                [weak self] in self?.setMouseGestureConfiguration($0)
+            }
+        }
+        mouseGestureSettingsWindow?.show()
+    }
     @objc private func newTab() { activeController?.newTab() }
     @objc private func removeSelected() { activeController?.removeSelected() }
-    @objc private func selectNextTab() { activeController?.cycleTabs(1) }
-    @objc private func selectPreviousTab() { activeController?.cycleTabs(-1) }
+    @objc private func selectNextTab() { shortcutTarget()?.cycleTabs(1) }
+    @objc private func selectPreviousTab() { shortcutTarget()?.cycleTabs(-1) }
     @objc private func selectPreviousUsedTab() { activeController?.selectPreviousUsedTab() }
     @objc private func sortTabsByApplicationName() { activeController?.sortTabsByApplicationName() }
     @objc private func sortTabsByWindowTitle() { activeController?.sortTabsByWindowTitle() }
-    @objc private func searchWindows() {
-        guard let parent = activeController?.window else { return }
-        let items = controllers.flatMap { controller in
-            TabSearchItem.entries(for: controller.session, workspaceName: controller.name) {
+    @objc private func searchWindows() { showWindowSearch(over: activeController) }
+
+    private func windowSearchItems() -> [WindowSearchItem] {
+        controllers.flatMap { controller in
+            WindowSearchItem.entries(for: controller.session, workspaceName: controller.name) {
                 [weak self, weak controller] id in
-                guard let self, let controller, !controller.quitting else { return }
-                controller.session.select(id)
-                self.activation.show(controller)
+                guard let self, let controller, !controller.quitting,
+                      controller.session.managedByID[id] != nil || controller.session.isPaneGroup(id) else { return }
+                self.activation.show(id, in: controller)
             }
         }
-        guard !items.isEmpty else { return }
-        let searchPanel = TabSearchPanel(items: items)
+    }
+
+    private func showWindowSearch(over controller: WorkspaceController?) {
+        guard let controller, !controller.quitting, controller.window.attachedSheet == nil,
+              tabSearchPanel == nil else { return }
+        let items = windowSearchItems()
+        let expanded = isSettingEnabled(.expandedWindowSearch) && !controller.isRestoring
+            ? controller.expandedWindowSearch : nil
+        guard expanded != nil || !items.isEmpty else { return }
+        let searchPanel = TabSearchPanel(items: items, expanded: expanded)
         tabSearchPanel = searchPanel
-        searchPanel.present(on: parent) { [weak self] selected in
+        searchPanel.present(on: controller.window) { [weak self] selected in
             self?.tabSearchPanel = nil
             selected?.select()
         }
@@ -933,11 +1083,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Input monitoring
 
     private func handleShortcut(_ event: NSEvent) -> Bool {
+        if let key = TabOverviewKey(event),
+           let overview = allControllers.lazy.map(\.tabOverview).first(where: \.isVisible) {
+            // The overview's key tap normally takes these keys before any monitor sees them.
+            if !overview.capturesKeys { overview.handle(key) }
+            return true
+        }
+        if event.type == .keyDown { allControllers.forEach { $0.dismissTabOverview() } }
         guard !ShortcutRecorderField.isCapturing else { return false }
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if let direction = WorkspaceShortcutContext.workspaceDirection(
             for: event, ownPID: ProcessInfo.processInfo.processIdentifier, frontPID: frontPID,
-            managedPIDs: controllers.reduce(into: Set<pid_t>()) { $0.formUnion($1.visiblePIDs) },
+            managedPIDs: allControllers.reduce(into: Set<pid_t>()) { $0.formUnion($1.visiblePIDs) },
             previous: shortcutConfiguration.binding(for: .previousWorkspace),
             next: shortcutConfiguration.binding(for: .nextWorkspace)
         )
@@ -989,24 +1146,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
 
-    private func shortcutTarget(frontPID: pid_t?) -> WorkspaceController? {
-        controllers.first { $0.canHandleShortcut && $0.window.isKeyWindow } ?? controllers.first {
-            $0.canHandleShortcut && frontPID.map($0.visiblePIDs.contains) == true
-        } ?? controllers.first { $0.canHandleShortcut }
+    private func shortcutTarget(
+        frontPID: pid_t? = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    ) -> WorkspaceController? {
+        // The same app can have a selected tab on each desktop. Start from the workspace the user is looking at.
+        let controllers = allControllers
+            .filter { $0.canHandleShortcut && $0.window.isVisible && $0.window.isOnActiveSpace }
+        return controllers.first { $0.window.isKeyWindow }
+            ?? controllers.first { controller in frontPID.map(controller.visiblePIDs.contains) == true }
+            ?? controllers.first { $0.window.isMainWindow } ?? controllers.first
     }
 
     private func updateNumberedTabHints(for modifiers: NSEvent.ModifierFlags) {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let target = frontPID == ownPID ? controllers
+        let target = frontPID == ownPID ? allControllers
             .first { $0.window.isKeyWindow } : shortcutTarget(frontPID: frontPID)
         let show = WorkspaceShortcutContext.usesNumberedTabShortcuts(
             for: modifiers, ownPID: ownPID, frontPID: frontPID, visiblePIDs: target?.visiblePIDs ?? [],
             enabled: shortcutConfiguration.revealTabBarWithControlShift
         )
-        for controller in controllers {
-            controller
-                .setNumberedTabHintsVisible(show && controller === target && controller.window.attachedSheet == nil)
+        let released = !modifiers.contains(.control) || !modifiers.contains(.shift)
+        for controller in allControllers {
+            controller.showsTabOverview = shortcutConfiguration.showTabOverview
+            controller.tabOverviewDelay = shortcutConfiguration.tabOverviewDelay
+            controller.setNumberedTabHintsVisible(
+                show && controller === target && controller.window.attachedSheet == nil,
+                choosingOverviewSelection: released
+            )
         }
     }
 
@@ -1022,7 +1189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             RecentApplications().record(id)
         }
         shortcutContext.applicationDidActivate(app.processIdentifier)
-        controllers.forEach { $0.applicationDidBecomeFrontmost(app) }
+        allControllers.forEach { $0.applicationDidBecomeFrontmost(app) }
         updateNumberedTabHints(for: NSEvent.modifierFlags)
     }
 
@@ -1031,6 +1198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard force || monitorTrust != trusted || globalMonitor == nil else { return }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         monitorTrust = trusted
+        // Like global monitors, the gesture tap is recreated after a session switch; it also needs Accessibility.
+        if force { mouseGestures.stop() }
+        mouseGestures.refresh()
         let mask: NSEvent.EventTypeMask =
             trusted
                 ? [
@@ -1050,14 +1220,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .leftMouseDown:
                 self.beginLeftMousePress(reachedWindowDock: false)
                 self.shortcutContext.reset()
-                DispatchQueue.main.async { self.controllers.forEach { $0.focusPane(at: point) } }
+                DispatchQueue.main.async { self.allControllers.forEach { $0.focusPane(at: point) } }
             case .leftMouseDragged:
-                self.managedWindowFollowInput.updateLatestFrames(controllers: self.controllers)
+                self.managedWindowFollowInput.updateLatestFrames(controllers: self.allControllers)
             case .rightMouseDown, .otherMouseDown:
                 self.leftMousePress.cancel()
                 self.shortcutContext.reset()
                 self.cancelWindowDrag()
-                self.controllers.forEach { $0.cancelManagedWindowDrag() }
+                self.allControllers.forEach { $0.cancelManagedWindowDrag() }
             case .leftMouseUp:
                 self.finishLeftMousePress()
             case .keyDown:
@@ -1077,17 +1247,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func beginLeftMousePress(reachedWindowDock: Bool) {
         let point = NSEvent.mouseLocation
         if leftMousePress.begin(at: point) {
-            controllers.forEach { $0.finishManagedWindowDrag() }
+            allControllers.forEach { $0.finishManagedWindowDrag() }
         }
         guard managedWindowMoveAction == .follow else { return }
-        managedWindowPress.begin(at: point, reachedWindowDock: reachedWindowDock, controllers: controllers)
+        managedWindowPress.begin(at: point, reachedWindowDock: reachedWindowDock, controllers: allControllers)
     }
 
     private func finishLeftMousePress() {
         guard let dragged = leftMousePress.end(at: NSEvent.mouseLocation) else { return }
-        controllers.forEach { $0.finishManagedWindowDrag() }
+        allControllers.forEach { $0.finishManagedWindowDrag() }
         if dragged, managedWindowMoveAction == .returnToPane {
-            controllers.forEach { $0.windowsChangedOutsideWorkspace() }
+            allControllers.forEach { $0.windowsChangedOutsideWorkspace() }
         }
     }
 
@@ -1099,7 +1269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         UserDefaults.standard.set(action.rawValue, forKey: "managedWindowMoveAction")
-        for controller in controllers { controller.managedWindowMoveAction = action }
+        for controller in allControllers { controller.managedWindowMoveAction = action }
     }
 
     // MARK: Window drag and drop
@@ -1116,6 +1286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let point = NSEvent.mouseLocation
         let menuBarTarget = isSettingEnabled(.revealTabBarFromMenuBar)
             ? activation.menuBarRevealTarget(at: point) : nil
+        let controllers = allControllers
         controllers.forEach { $0.updateAutoHiddenTabBar(at: point, hoveringMenuBar: $0 === menuBarTarget) }
         let tracking = controllers.filter(\.isTrackingManagedWindowDrag)
         var sampledWindows: [WindowServerWindow]?
@@ -1159,11 +1330,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidHide(_ notification: Notification) {
-        controllers.forEach { $0.applicationDidHide() }
+        allControllers.forEach { $0.applicationDidHide() }
     }
 
     func applicationDidUnhide(_ notification: Notification) {
-        controllers.forEach { $0.applicationDidUnhide() }
+        allControllers.forEach { $0.applicationDidUnhide() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -1189,6 +1360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer?.invalidate()
         dragTimer?.invalidate()
         autoGrouping.stop()
+        mouseGestures.stop()
         cancelWindowDrag()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         NSWorkspace.shared.notificationCenter.removeObserver(self)

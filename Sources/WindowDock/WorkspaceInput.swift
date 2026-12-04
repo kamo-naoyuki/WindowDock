@@ -153,7 +153,7 @@ struct ManagedWindowPress {
     func begin(at point: NSPoint, reachedWindowDock: Bool, controllers: [WorkspaceController]) {
         guard !reachedWindowDock else { return }
         let excluded = Set(controllers.flatMap { controller in
-            [controller.window.windowNumber, controller.toolbarPanelNumber ?? 0, controller.windowDropPanelNumber ?? 0]
+            ([controller.window.windowNumber, controller.toolbarPanelNumber ?? 0] + controller.windowDropPanelNumbers)
                 .filter { $0 > 0 }.map { CGWindowID($0) }
         })
         guard let windowID = windowReceivingClick(point, excluded) else { return }
@@ -342,16 +342,12 @@ final class WorkspaceWindowDrop {
     ) -> WorkspaceController? {
         var excluded: Set<CGWindowID> = [drag.window.id]
         for controller in controllers {
-            if let number = controller.windowDropPanelNumber, number > 0 {
-                excluded.insert(CGWindowID(number))
-            }
+            excluded.formUnion(controller.windowDropPanelNumbers.map { CGWindowID($0) })
         }
         guard let frontmost = WindowAccess.windowReceivingClick(at: point, excluding: excluded) else { return nil }
         guard
             let target = controllers.first(where: {
-                let isWorkspace = $0.window.windowNumber > 0 && CGWindowID($0.window.windowNumber) == frontmost
-                let isToolbar = $0.toolbarPanelNumber.map { $0 > 0 && CGWindowID($0) == frontmost } ?? false
-                return (isWorkspace || isToolbar) && $0.acceptsWindowDrop(at: point)
+                $0.isWindowDropTarget(frontmost) && $0.acceptsWindowDrop(at: point)
             })
         else { return nil }
         let registered = controllers.flatMap { $0.session.windows.map(\.candidate) }

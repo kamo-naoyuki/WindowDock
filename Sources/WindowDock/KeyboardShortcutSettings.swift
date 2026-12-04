@@ -10,6 +10,10 @@ final class KeyboardShortcutSettingsWindow: NSObject, NSWindowDelegate {
     private let status = NSTextField(labelWithString: "")
     private let scrollView = NSScrollView()
     private var revealToggle: NSButton!
+    private var overviewToggle: NSButton!
+    private let overviewDelayField = NSTextField()
+    private let overviewDelayStepper = NSStepper()
+    private let overviewDelayLabel = NSTextField(labelWithString: L("表示までの秒数"))
     private var checkboxes: [KeyboardShortcutAction: NSButton] = [:]
     private var recorders: [KeyboardShortcutAction: ShortcutRecorderField] = [:]
 
@@ -20,7 +24,8 @@ final class KeyboardShortcutSettingsWindow: NSObject, NSWindowDelegate {
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 700),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
-            defer: false)
+            defer: false
+        )
         super.init()
         window.title = L("キーボードショートカット")
         window.isReleasedWhenClosed = false
@@ -71,9 +76,46 @@ final class KeyboardShortcutSettingsWindow: NSObject, NSWindowDelegate {
         revealToggle = NSButton(
             checkboxWithTitle: L("Control+Shiftを押して隠れたタブバーを表示"),
             target: self,
-            action: #selector(toggleTabBarReveal(_:)))
+            action: #selector(toggleTabBarReveal(_:))
+        )
         revealToggle.state = configuration.revealTabBarWithControlShift ? .on : .off
         root.addArrangedSubview(revealToggle)
+
+        overviewToggle = NSButton(
+            checkboxWithTitle: L("押し続けると他のタブのサムネイルを表示"),
+            target: self,
+            action: #selector(toggleTabOverview(_:))
+        )
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 1
+        formatter.maximumFractionDigits = 2
+        formatter.minimum = NSNumber(value: KeyboardShortcutConfiguration.tabOverviewDelayRange.lowerBound)
+        formatter.maximum = NSNumber(value: KeyboardShortcutConfiguration.tabOverviewDelayRange.upperBound)
+        overviewDelayField.formatter = formatter
+        overviewDelayField.alignment = .right
+        overviewDelayField.target = self
+        overviewDelayField.action = #selector(overviewDelayEdited(_:))
+        overviewDelayField.setAccessibilityLabel(L("表示までの秒数"))
+        overviewDelayField.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        overviewDelayStepper.minValue = KeyboardShortcutConfiguration.tabOverviewDelayRange.lowerBound
+        overviewDelayStepper.maxValue = KeyboardShortcutConfiguration.tabOverviewDelayRange.upperBound
+        overviewDelayStepper.increment = 0.1
+        overviewDelayStepper.valueWraps = false
+        overviewDelayStepper.target = self
+        overviewDelayStepper.action = #selector(overviewDelayStepped(_:))
+        overviewDelayStepper.setAccessibilityLabel(L("表示までの秒数"))
+        let overviewRow = NSStackView(
+            views: [overviewToggle, overviewDelayLabel, overviewDelayField, overviewDelayStepper]
+        )
+        overviewRow.orientation = .horizontal
+        overviewRow.alignment = .centerY
+        overviewRow.spacing = 8
+        overviewRow.setCustomSpacing(20, after: overviewToggle)
+        let overviewIndent = NSStackView(views: [overviewRow])
+        overviewIndent.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+        root.addArrangedSubview(overviewIndent)
+        updateOverviewControls()
 
         status.textColor = .secondaryLabelColor
         status.maximumNumberOfLines = 2
@@ -96,7 +138,8 @@ final class KeyboardShortcutSettingsWindow: NSObject, NSWindowDelegate {
         let reset = NSButton(
             title: L("デフォルトに戻す"),
             target: self,
-            action: #selector(resetDefaults))
+            action: #selector(resetDefaults)
+        )
         reset.bezelStyle = .rounded
         let resetRow = NSStackView(views: [NSView(), reset])
         resetRow.orientation = .horizontal
@@ -119,7 +162,8 @@ final class KeyboardShortcutSettingsWindow: NSObject, NSWindowDelegate {
             let checkbox = NSButton(
                 checkboxWithTitle: L(title(for: action)),
                 target: self,
-                action: #selector(toggleAction(_:)))
+                action: #selector(toggleAction(_:))
+            )
             checkbox.identifier = NSUserInterfaceItemIdentifier(action.rawValue)
             checkbox.state = configuration.binding(for: action) == nil ? .off : .on
             checkbox.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -195,6 +239,40 @@ final class KeyboardShortcutSettingsWindow: NSObject, NSWindowDelegate {
     @objc private func toggleTabBarReveal(_ sender: NSButton) {
         configuration.revealTabBarWithControlShift = sender.state == .on
         configurationChanged(configuration)
+        updateOverviewControls()
+    }
+
+    @objc private func toggleTabOverview(_ sender: NSButton) {
+        configuration.showTabOverview = sender.state == .on
+        configurationChanged(configuration)
+        updateOverviewControls()
+    }
+
+    @objc private func overviewDelayEdited(_ sender: NSTextField) {
+        setOverviewDelay(sender.doubleValue)
+    }
+
+    @objc private func overviewDelayStepped(_ sender: NSStepper) {
+        setOverviewDelay((sender.doubleValue * 10).rounded() / 10)
+    }
+
+    private func setOverviewDelay(_ delay: Double) {
+        configuration.tabOverviewDelay = delay
+        configurationChanged(configuration)
+        updateOverviewControls()
+    }
+
+    /// The thumbnails open from the Control+Shift reveal, so they follow its checkbox.
+    private func updateOverviewControls() {
+        let reveal = configuration.revealTabBarWithControlShift
+        overviewToggle.state = configuration.showTabOverview ? .on : .off
+        overviewToggle.isEnabled = reveal
+        let delayEnabled = reveal && configuration.showTabOverview
+        overviewDelayField.doubleValue = configuration.tabOverviewDelay
+        overviewDelayStepper.doubleValue = configuration.tabOverviewDelay
+        overviewDelayField.isEnabled = delayEnabled
+        overviewDelayStepper.isEnabled = delayEnabled
+        overviewDelayLabel.textColor = delayEnabled ? .labelColor : .disabledControlTextColor
     }
 
     @objc private func resetDefaults() {
@@ -203,6 +281,7 @@ final class KeyboardShortcutSettingsWindow: NSObject, NSWindowDelegate {
         configurationChanged(configuration)
         rebuildRows()
         revealToggle.state = .on
+        updateOverviewControls()
         for action in KeyboardShortcutAction.allCases {
             checkboxes[action]?.state = .on
             if let binding = configuration.storedBinding(for: action) {
@@ -297,7 +376,9 @@ final class ShortcutRecorderField: NSTextField {
         let shortcut = KeyboardShortcut(
             keyCode: event.keyCode, modifiers: modifiers,
             characters: Self.characters(
-                for: event.keyCode, fallback: characters.isEmpty ? "Key \(event.keyCode)" : characters))
+                for: event.keyCode, fallback: characters.isEmpty ? "Key \(event.keyCode)" : characters
+            )
+        )
         if onRecord?(shortcut) == true {
             stringValue = KeyboardShortcutSettingsWindow.display(shortcut)
             stopRecording()

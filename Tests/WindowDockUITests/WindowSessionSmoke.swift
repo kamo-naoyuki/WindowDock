@@ -54,6 +54,8 @@ enum WindowSessionSmoke {
         var probeErrors: [Int: AXError] = [:]
         /// Windows whose app has closed them: every read fails as for a stale AX element.
         var closedWindows: Set<Int> = []
+        /// Windows whose app is too busy to answer frame reads, e.g. while one is carried to another desktop.
+        var busyWindows: Set<Int> = []
         var closedFrameReads = 0
         var titles: [Int: String] = [:]
         /// The windows that their app lists, by index.
@@ -79,12 +81,16 @@ enum WindowSessionSmoke {
 
     private static func access(for model: Model) -> WindowAccessClient {
         var access = WindowAccessClient()
+        access.spaceSnapshot = { _ in WindowSpaceSnapshot(windows: [:], shown: []) }
         access.requireWritable = { element, _ in
             let index = try model.index(of: element)
             if model.failedRegistrations.contains(index) { throw InjectedFailure() }
         }
         func open(_ element: AXUIElement, reading attribute: String) throws -> Int {
             let index = try model.index(of: element)
+            if model.busyWindows.contains(index) {
+                throw WindowAccessError(operation: attribute, code: .cannotComplete)
+            }
             guard model.closedWindows.contains(index) else { return index }
             if attribute == kAXPositionAttribute { model.closedFrameReads += 1 }
             throw WindowAccessError(operation: attribute, code: .invalidUIElement)
@@ -2535,8 +2541,9 @@ enum WindowSessionSmoke {
         return failures
     }
 
-    /// Child process for `runFrontWindowOnlyActivationChecks`: an inactive app with three windows.
-    static func runActivationHelper(_ application: NSApplication, resizable: Bool = false) {
+    /// Child process for `runFrontWindowOnlyActivationChecks`: an inactive app with three windows. With `clientDrag`,
+    /// pressing a window's content drags the window through `performDrag(with:)`, like Chrome's and Electron's title bars.
+    static func runActivationHelper(_ application: NSApplication, resizable: Bool = false, clientDrag: Bool = false) {
         // Regular apps activate themselves at launch; becoming regular afterwards keeps this one in the background.
         application.setActivationPolicy(.accessory)
         DispatchQueue.main.async { application.setActivationPolicy(.regular) }
@@ -2560,6 +2567,7 @@ enum WindowSessionSmoke {
             )
             window.isReleasedWhenClosed = false
             if resizable { window.collectionBehavior.insert(.fullScreenPrimary) }
+            if clientDrag { window.contentView = ClientDragView() }
             window.orderFrontRegardless()
             return window
         }
@@ -2579,6 +2587,9 @@ enum WindowSessionSmoke {
                     DispatchQueue.main.async { windows[index].miniaturize(nil) }
                 } else if line.hasPrefix("fullscreen "), let index = Int(line.dropFirst(11)) {
                     DispatchQueue.main.async { windows[index].toggleFullScreen(nil) }
+                } else if line.hasPrefix("space "), case let fields = line.split(separator: " "), fields.count == 3,
+                          let index = Int(fields[1]), let space = UInt64(fields[2]) {
+                    DispatchQueue.main.async { SpaceTransferSmoke.move(windows[index], toSpace: space) }
                 } else if line.hasPrefix("yield "), let pid = pid_t(line.dropFirst(6)) {
                     // Stands in for the Dock, which lets the app whose Dock menu item was chosen activate itself.
                     DispatchQueue.main.async {
@@ -2599,6 +2610,11 @@ enum WindowSessionSmoke {
         }
     }
 
+    private final class ClientDragView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+
     /// A running `runActivationHelper` process, which can take activation away from the harness.
     final class ActivationHelperProcess {
         let pid: pid_t
@@ -2607,7 +2623,9 @@ enum WindowSessionSmoke {
         private let input: Pipe
 
         /// Fails with a description when the helper cannot be launched.
-        static func launch(resizable: Bool = false) -> Result<ActivationHelperProcess, SmokeFailure> {
+        static func launch(
+            resizable: Bool = false, clientDrag: Bool = false
+        ) -> Result<ActivationHelperProcess, SmokeFailure> {
             guard let executable = Bundle.main.executableURL else {
                 return .failure(.init("activation helper could not find its executable"))
             }
@@ -2615,7 +2633,9 @@ enum WindowSessionSmoke {
             let output = Pipe()
             let input = Pipe()
             process.executableURL = executable
-            process.arguments = [resizable ? "--resizable-helper" : "--activation-helper"]
+            process.arguments = [
+                clientDrag ? "--client-drag-helper" : resizable ? "--resizable-helper" : "--activation-helper"
+            ]
             process.standardOutput = output
             process.standardInput = input
             do { try process.run() } catch {
@@ -3532,7 +3552,7 @@ enum WindowSessionSmoke {
     static func runAutoGroupChecks() -> [String] {
         var failures: [String] = []
         let bundleID = "test.autogroup"
-        let model = Model(windowCount: 14)
+        let model = Model(windowCount: 16)
         var client = access(for: model)
         client.isTrusted = { true }
         client.allWindowIDs = { _ in [] }
@@ -3636,6 +3656,7 @@ enum WindowSessionSmoke {
         pump()
         if first.session.windows.count != 1 { failures.append("a window open before registration was collected") }
 
+        coordinator.selectsAddedWindows = false
         let selected = first.session.selectedID
         model.operations.removeAll()
         model.focusedWindows.removeAll()
@@ -3648,7 +3669,7 @@ enum WindowSessionSmoke {
             if first.session.selectedID != selected || model.operations.contains(.raise(3))
                 || !model.focusedWindows.isEmpty
             {
-                failures.append("a collected window was selected, raised or focused")
+                failures.append("a window collected with switching off was selected, raised or focused")
             }
             first.session.remove(added, closeWindow: false)
             pump(0.1)
@@ -3658,6 +3679,45 @@ enum WindowSessionSmoke {
         } else {
             failures.append("a registered app's new window was not collected")
         }
+
+        coordinator.selectsAddedWindows = true
+        first.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        model.focusedWindows.removeAll()
+        open(14)
+        pump(2) { id(of: 14, in: first) != nil }
+        let shownFirst = id(of: 14, in: first)
+        if let shownFirst {
+            if first.session.selectedID != shownFirst || first.session.cells != [selected, shownFirst]
+                || model.focusedWindows.last != 14
+            {
+                failures.append(
+                    "a window collected with switching on did not fill the empty pane, get selected and focused: "
+                        + "cells \(first.session.cells), focused \(model.focusedWindows)"
+                )
+            }
+        } else {
+            failures.append("a registered app's new window was not collected with switching on")
+        }
+        open(15)
+        pump(2) { id(of: 15, in: first) != nil }
+        if let shownSecond = id(of: 15, in: first) {
+            if first.session.selectedID != shownSecond || first.session.cells != [selected, shownSecond]
+                || model.focusedWindows.last != 15
+            {
+                failures.append(
+                    "a window collected with switching on did not replace the active pane's tab and get focused: "
+                        + "cells \(first.session.cells), focused \(model.focusedWindows)"
+                )
+            }
+            first.session.remove(shownSecond, closeWindow: false)
+        } else {
+            failures.append("a second new window was not collected with switching on")
+        }
+        if let shownFirst { first.session.remove(shownFirst, closeWindow: false) }
+        coordinator.selectsAddedWindows = false
+        first.session.setGrid(.single)
+        if let selected { first.session.select(selected) }
+        pump(0.1)
 
         let other = makeController("Auto group other")
         other.session.add(candidate(4))
@@ -3965,6 +4025,702 @@ enum WindowSessionSmoke {
         constrained.refitDisplacedWindows()
         if !constrainedModel.operations.isEmpty {
             failures.append("refitting retried a known size constraint even though the window had not moved")
+        }
+        return failures
+    }
+
+    static func runOtherSpaceChecks() -> [String] {
+        let model = Model(windowCount: 2)
+        var client = access(for: model)
+        var secondSpaces: Set<UInt64> = [1]
+        var firstSpaces: Set<UInt64> = [1]
+        var shownSpaces: Set<UInt64> = [1]
+        var workspaceWindowID: CGWindowID?
+        var queryFails = false
+        var spaceQueries = 0
+        // Managed windows the window server lists on screen; nil lists all of them.
+        var onScreen: Set<CGWindowID>?
+        client.windowID = { element in
+            (try? model.index(of: element)).map { CGWindowID($0 + 1001) }
+        }
+        client.spaceSnapshot = { ids in
+            spaceQueries += 1
+            if queryFails { throw InjectedFailure() }
+            return WindowSpaceSnapshot(
+                windows: Dictionary(uniqueKeysWithValues: ids.map { id in
+                    (id, id == workspaceWindowID ? [1] : id == 1002 ? secondSpaces : firstSpaces)
+                }),
+                shown: shownSpaces
+            )
+        }
+        let controller = WorkspaceController(name: "Other Space", access: client)
+        workspaceWindowID = CGWindowID(controller.window.windowNumber)
+        controller.spaceGroup.windowServerWindows = {
+            model.windows.enumerated().compactMap { index, window in
+                let id = CGWindowID(index + 1001)
+                guard onScreen?.contains(id) ?? true else { return nil }
+                return WindowServerWindow(
+                    id: id, processID: ProcessInfo.processInfo.processIdentifier, frame: window.frame, layer: 0
+                )
+            }
+        }
+        defer {
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        controller.window.orderFrontRegardless()
+        controller.session.add(model.windows.map {
+            WindowCandidate(element: $0.element, application: .current, title: "Space probe")
+        })
+        controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        func settle(_ duration: TimeInterval = 0.7) {
+            RunLoop.current.run(until: Date().addingTimeInterval(duration))
+        }
+        func buttons(_ view: NSView) -> [WorkspaceTabButton] {
+            (view as? WorkspaceTabButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+        }
+        func marked() -> Bool {
+            guard let view = controller.window.contentView else { return false }
+            view.layoutSubtreeIfNeeded()
+            return buttons(view).contains {
+                $0.toolTip?.contains(L("別のデスクトップにあります")) == true
+                    && $0.otherSpaceIndicator?.isHidden == false && $0.otherSpaceIndicator?.image != nil
+                    && $0.otherSpaceIndicator.map { $0.superview?.bounds.contains($0.frame) == true } == true
+            }
+        }
+        settle()
+        let localID = controller.session.windows[0].id
+        let remoteID = controller.session.windows[1].id
+        controller.session.select(localID)
+        var failures: [String] = []
+        do {
+            let number = CGWindowID(controller.window.windowNumber)
+            let snapshot = try WindowAccess.spaceSnapshot(for: [number])
+            if snapshot.windows[number]?.isEmpty != false
+                || snapshot.windows[number]?.isDisjoint(with: snapshot.shown) != !controller.window.isOnActiveSpace {
+                failures.append("native Space membership disagreed with the fixture's active-Space state")
+            }
+        } catch {
+            failures.append("native Space membership query failed: \(error)")
+        }
+        secondSpaces = [2]
+        shownSpaces = [2]
+        controller.refreshWindowSpaces()
+        let cellsBeforeRemoteSelection = controller.session.cells
+        model.focusedWindows.removeAll()
+        // Clicking the tab in the workspace's own tab bar.
+        controller.session.select(remoteID, activate: true)
+        if !model.focusedWindows.contains(1) {
+            failures.append("selecting a tab on another desktop did not focus its window")
+        }
+        if controller.session.selectedID != localID || controller.session.cells != cellsBeforeRemoteSelection {
+            failures.append("selecting a tab on another desktop changed the workspace's selected tab or panes")
+        }
+        controller.session.setGrid(WorkspaceGridSize(columns: 1, rows: 1))
+        model.focusedWindows.removeAll()
+        controller.cycleTabs(1)
+        if controller.session.selectedID != localID || model.focusedWindows != [1] {
+            failures
+                .append("next tab did not focus the window on the other desktop while leaving the local pane intact")
+        }
+        controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        controller.session.select(localID)
+        controller.refreshWindowSpaces()
+        func orderedTabButtons(_ view: NSView) -> [WorkspaceTabButton] {
+            buttons(view).filter { !$0.isHiddenOrHasHiddenAncestor }
+                .sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        }
+        func contextMenu(of button: NSButton) -> NSMenu? {
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: button.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1
+            ).flatMap { button.menu(for: $0) }
+        }
+        if let chrome = controller.window.contentView as? WorkspaceChromeView,
+           let remoteIndex = controller.session.tabEntries.firstIndex(of: remoteID) {
+            chrome.layoutSubtreeIfNeeded()
+            let tabButtons = orderedTabButtons(chrome)
+            let menu = tabButtons.indices.contains(remoteIndex) ? contextMenu(of: tabButtons[remoteIndex]) : nil
+            menu?.update()
+            if menu?.items.first(where: { $0.title == L("配置を入れ替え") })?.isEnabled != false {
+                failures.append("a tab on another desktop could still be moved into a pane from its menu")
+            }
+            let cellsBeforeMove = controller.session.cells
+            controller.session.moveWindow(remoteID, toCell: 0)
+            if controller.session.cells != cellsBeforeMove {
+                failures.append("a tab on another desktop was moved into a pane")
+            }
+        }
+        firstSpaces = [2]
+        shownSpaces = [2]
+        controller.refreshWindowSpaces()
+        if controller.window.isVisible {
+            failures.append("the workspace stayed visible after its last managed window left its Space")
+        }
+        controller.syncIfVisible()
+        settle(0.3)
+        // Stands for the paths that bring the workspace forward, such as activation and pane clicks.
+        controller.window.orderFront(nil)
+        if controller.window.isVisible {
+            failures.append("the workspace was brought forward on a Space it had been hidden from")
+        }
+        firstSpaces = [1]
+        shownSpaces = [1]
+        onScreen = [1002]
+        controller.refreshWindowSpaces()
+        if controller.window.isVisible {
+            failures.append("the workspace reappeared before its Space was actually shown")
+        }
+        onScreen = nil
+        controller.refreshWindowSpaces()
+        if !controller.window.isVisible {
+            failures.append("the workspace did not reappear after a managed window returned to its Space")
+        }
+        // A minimized window, or one of a hidden app, is reported on no Space.
+        firstSpaces = []
+        controller.refreshWindowSpaces()
+        if !controller.window.isVisible {
+            failures.append("the workspace hid while its only window on its Space was reported on no Space")
+        }
+        firstSpaces = [1]
+        shownSpaces = [1]
+        model.windows[1].frame.origin.x += 90
+        let elsewhere = model.windows[1].frame
+        model.operations.removeAll()
+        model.focusedWindows.removeAll()
+        settle()
+        if !marked() { failures.append("polling did not detect a Space move without an AX notification") }
+        controller.session.realign()
+        controller.session.refitDisplacedWindows()
+        controller.session.raiseSelected(activate: true)
+        if model.operations.contains(.move(1)) || model.operations.contains(.resize(1))
+            || model.operations.contains(.raise(1)) || model.windows[1].frame != elsewhere {
+            failures.append("a window on another Space was aligned, returned or raised")
+        }
+        if model.focusedWindows.contains(1) {
+            failures.append("workspace activation focused a window on another Space")
+        }
+        if controller.session.alignedFrame(for: remoteID) != nil {
+            failures.append("another-Space window retained its pane coverage frame")
+        }
+        if !marked() { failures.append("another-Space tab has no status indicator tooltip") }
+        if let chrome = controller.window.contentView as? WorkspaceChromeView {
+            chrome.showsTabIconsOnly = true
+            if !marked() { failures.append("icon-only tabs hid the other-Space indicator") }
+            chrome.showsTabIconsOnly = false
+            controller.session.setTabPinned(true, for: remoteID)
+            if !marked() { failures.append("pinning a tab hid its other-Space indicator") }
+            controller.session.setTabPinned(false, for: remoteID)
+        }
+        let selected = controller.session.selectedID
+        controller.session.observeFocusedWindow(model.windows[1].element)
+        if controller.session.selectedID != selected {
+            failures.append("focusing a window on another Space changed the workspace's selection")
+        }
+        model.windows[1].minimized = true
+        controller.session.refitDisplacedWindows()
+        controller.session.resume()
+        if !model.windows[1].minimized {
+            failures.append("a minimized window on another Space was restored")
+        }
+        model.windows[1].minimized = false
+
+        queryFails = true
+        model.operations.removeAll()
+        settle()
+        controller.session.realign()
+        if model.operations.contains(.move(1)) || model.operations.contains(.resize(1)) || !marked() {
+            failures.append("a failed Space query forgot a window's known other-Space placement")
+        }
+        queryFails = false
+        secondSpaces = []
+        firstSpaces = [1]
+        settle()
+        model.operations.removeAll()
+        controller.session.refitDisplacedWindows()
+        if model.operations.contains(.move(1)) || model.operations.contains(.resize(1)) || !marked() {
+            failures.append("unknown Space membership resumed a known other-Space window")
+        }
+        secondSpaces = [2]
+        controller.managedWindowMoveAction = .follow
+        settle(1.6)
+        let workspaceFrame = controller.window.frame
+        model.windows[1].frame.origin.x += 70
+        controller.windowsChangedOutsideWorkspace(model.windows[1].element, mouseButtonDown: false)
+        settle()
+        if controller.window.frame != workspaceFrame {
+            failures.append("the workspace followed a window moving on another Space")
+        }
+        let remote = WindowServerWindow(
+            id: 1002, processID: ProcessInfo.processInfo.processIdentifier, frame: model.windows[1].frame
+        )
+        if controller.beginManagedWindowDrag(windowServerWindow: remote) {
+            failures.append("a window on another Space became the follow leader")
+            controller.finishManagedWindowDrag()
+        }
+        controller.session.beginLiveFollowMove(excluding: localID)
+        let follow = controller.session.followMove(by: CGVector(dx: 20, dy: 10), excluding: localID)
+        if follow.requests.contains(where: { $0.managedID == remoteID }) {
+            failures.append("live following queued a write to another Space")
+        }
+        controller.session.endLiveFollowMove()
+        secondSpaces = [1]
+        controller.windowsChangedOutsideWorkspace(model.windows[1].element, mouseButtonDown: false)
+        let returnDeadline = Date().addingTimeInterval(2)
+        while Date() < returnDeadline,
+              marked() || controller.session.alignedFrame(for: remoteID) != model.windows[1].frame {
+            settle(0.02)
+        }
+        if marked() || controller.session.alignedFrame(for: remoteID) != model.windows[1].frame {
+            failures.append("returning to the workspace's Space did not resume fitting and clear the marker")
+        }
+        let drag = WindowServerWindow(
+            id: 1002, processID: ProcessInfo.processInfo.processIdentifier, frame: model.windows[1].frame
+        )
+        if !controller.beginManagedWindowDrag(windowServerWindow: drag) {
+            failures.append("the returned window could not become a follow leader")
+        }
+        let beforeSpaceMove = controller.window.frame
+        let beforePeerSpaceMove = model.windows[0].frame
+        let movedLeaderFrame = drag.frame.offsetBy(dx: 80, dy: 40)
+        model.windows[1].frame = movedLeaderFrame
+        controller.updateManagedWindowDrag(using: WindowServerWindow(
+            id: 1002, processID: ProcessInfo.processInfo.processIdentifier, frame: movedLeaderFrame
+        ), mouseButtonDown: true)
+        _ = controller.liveWindowMover.waitUntilIdle(timeout: 1)
+        settle(0.1)
+        if controller.window.frame == beforeSpaceMove || model.windows[0].frame == beforePeerSpaceMove {
+            failures.append("the fixture did not move the workspace and peer before the Space transfer")
+        }
+        secondSpaces = [2]
+        controller.refreshWindowSpaces()
+        controller.finishManagedWindowDrag()
+        _ = controller.liveWindowMover.waitUntilIdle(timeout: 1)
+        settle(0.1)
+        if controller.isTrackingManagedWindowDrag || controller.window.frame != beforeSpaceMove
+            || model.windows[0].frame != beforePeerSpaceMove {
+            failures.append("a Space move did not return the workspace and peer windows to their pre-drag positions")
+        }
+        if model.windows[1].frame != movedLeaderFrame {
+            failures.append("rollback changed the window that moved to another Space")
+        }
+        if controller.session.combineVisiblePanes() == nil || !marked() {
+            failures.append("a combined tab did not mark its member on another Space")
+        }
+        shownSpaces = [1, 2]
+        controller.refreshWindowSpaces()
+        settle()
+        if marked() || controller.session.alignedFrame(for: remoteID) != model.windows[1].frame {
+            failures.append("another display's visible desktop was treated as an unavailable Space")
+        }
+        // The desktop switch hides the workspace's desktop before the carried window lands on the shown one, and its
+        // app is too busy to report the window's frame at the release.
+        shownSpaces = [1]
+        secondSpaces = [1]
+        controller.refreshWindowSpaces()
+        settle()
+        let busyDrag = WindowServerWindow(
+            id: 1002, processID: ProcessInfo.processInfo.processIdentifier, frame: model.windows[1].frame
+        )
+        if !controller.beginManagedWindowDrag(windowServerWindow: busyDrag) {
+            failures.append("the window could not become a follow leader before a busy Space transfer")
+        }
+        let beforeBusyMove = controller.window.frame
+        let beforeBusyPeer = model.windows[0].frame
+        let busyLeaderFrame = busyDrag.frame.offsetBy(dx: 60, dy: 30)
+        model.windows[1].frame = busyLeaderFrame
+        controller.updateManagedWindowDrag(using: WindowServerWindow(
+            id: 1002, processID: ProcessInfo.processInfo.processIdentifier, frame: busyLeaderFrame
+        ), mouseButtonDown: true)
+        _ = controller.liveWindowMover.waitUntilIdle(timeout: 1)
+        settle(0.1)
+        secondSpaces = []
+        shownSpaces = [2]
+        model.busyWindows.insert(1)
+        controller.finishManagedWindowDrag()
+        _ = controller.liveWindowMover.waitUntilIdle(timeout: 1)
+        settle(0.1)
+        let busyNotice = (controller.window.contentView as? WorkspaceChromeView)?.currentNoticeText
+        model.busyWindows.remove(1)
+        settle()
+        if controller.isTrackingManagedWindowDrag || controller.window.frame != beforeBusyMove
+            || model.windows[0].frame != beforeBusyPeer {
+            failures.append(
+                "releasing a window carried to the shown desktop left the workspace or peer moved: "
+                    + "\(controller.window.frame) vs \(beforeBusyMove), \(model.windows[0].frame) vs \(beforeBusyPeer)"
+            )
+        }
+        if busyNotice == L("管理ウィンドウの位置を取得できませんでした。ペインに戻します。")
+            || model.windows[1].frame != busyLeaderFrame {
+            failures.append("a window carried to the shown desktop was put back into its pane")
+        }
+        secondSpaces = [2]
+        controller.refreshWindowSpaces()
+        if !marked() {
+            failures.append("a window that landed on the shown desktop was not marked as being on another Space")
+        }
+        let other = WindowSession(access: client)
+        if !controller.session.transferWindow(remoteID, to: other, cell: 0) || other.cells.contains(remoteID) {
+            failures.append("a tab on another desktop was put into a pane of the workspace it moved to")
+        }
+        if !other.transferWindow(remoteID, to: controller.session) || controller.session.cells.contains(remoteID) {
+            failures.append("a tab on another desktop moved back to its workspace was put into a pane")
+        }
+
+        let button = WorkspaceTabButton(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        button.showsOtherSpaceIndicator = true
+        button.showsAudioIndicator = true
+        button.hasPinBadge = true
+        button.shortcutNumber = 2
+        if let space = button.otherSpaceIndicator, let audio = button.audioIndicator,
+           let number = button.shortcutNumberBadge {
+            if space.frame.intersects(audio.frame) || space.frame.intersects(number.frame) {
+                failures.append("the other-Space indicator overlaps the speaker or shortcut badge")
+            }
+        } else {
+            failures.append("the other-Space indicator displaced a speaker or shortcut badge on a wide tab")
+        }
+        button.setFrameSize(NSSize(width: WindowGeometry.minimumTabContentWidth, height: 24))
+        if button.otherSpaceIndicator?.isHidden != false
+            || button.otherSpaceIndicator.map({ button.bounds.contains($0.frame) }) != true {
+            failures.append("a crowded, pane-pinned tab lost its other-Space indicator")
+        }
+        controller.quitting = true
+        let queriesBeforeClosing = spaceQueries
+        controller.windowsChangedOutsideWorkspace(model.windows[0].element, mouseButtonDown: false)
+        controller.windowRestoredOutsideWorkspace(model.windows[0].element)
+        controller.session.refreshSpacePlacement(force: true)
+        if spaceQueries != queriesBeforeClosing {
+            failures.append("a closing workspace still queried its windows' Space membership")
+        }
+        return failures
+    }
+
+    /// Puts a real helper window on a desktop that isn't shown, where Accessibility leaves it out of the app's window
+    /// list, then checks that a scan (as when restoring saved tabs) still offers it, and that adding it marks it
+    /// without moving it. Needs a second desktop on the main display; nothing is shown on it.
+    static func runOtherSpaceScanChecks(cycleTabs: Bool = false) -> [String] {
+        guard WindowAccess.isTrusted else { return ["the other-Space scan check needs Accessibility permission"] }
+        guard let elsewhere = SpaceTransferSmoke.desktopNotShown() else {
+            return ["the other-Space scan check needs a second desktop"]
+        }
+        let helper: ActivationHelperProcess
+        switch ActivationHelperProcess.launch(resizable: true) {
+        case .success(let launched): helper = launched
+        case .failure(let failure): return [failure.message]
+        }
+        defer { helper.terminate() }
+        guard let application = NSRunningApplication(processIdentifier: helper.pid) else {
+            return ["the other-Space scan helper exited"]
+        }
+        let numbers = helper.windows.map { CGWindowID($0) }
+        let remote = numbers[1]
+        func wait(_ seconds: TimeInterval, until condition: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !condition(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+            return condition()
+        }
+        func listed() -> Set<CGWindowID> {
+            Set(WindowAccess.windowElements(application)?.compactMap(WindowAccess.windowID(of:)) ?? [])
+        }
+        func spaces() -> Set<UInt64>? { try? WindowAccess.spaceSnapshot(for: [remote]).windows[remote] }
+        func frame() -> CGRect? { try? WindowAccess.windowServerWindows(withIDs: [remote]).first?.frame }
+        guard wait(3, until: { listed().isSuperset(of: numbers) }) else {
+            return ["the other-Space scan helper windows never appeared to Accessibility"]
+        }
+        helper.send("space 1 \(elsewhere)")
+        guard wait(3, until: { spaces() == [elsewhere] && !listed().contains(remote) }) else {
+            return ["the helper window did not leave the shown desktop and its app's Accessibility window list"]
+        }
+        let scan = WindowAccess.scan()
+        let found = scan.windows.filter { $0.application.processIdentifier == helper.pid }
+        let foundNumbers = found.compactMap { WindowAccess.windowID(of: $0.element) }
+        var failures: [String] = []
+        if foundNumbers.sorted() != numbers.sorted() {
+            failures.append("a scan lost a window on another desktop or listed one twice: "
+                + "\(foundNumbers) of \(numbers)")
+        }
+        if scan.failedApplications.contains(application.localizedName ?? "App") {
+            failures.append("a scan reported the app with a window on another desktop as unreadable")
+        }
+        guard let candidate = found.first(where: { WindowAccess.windowID(of: $0.element) == remote }) else {
+            return failures
+        }
+        let controller = WorkspaceController(name: "Other Space scan")
+        defer {
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        controller.window.orderFrontRegardless()
+        // Restoring adds windows to a workspace already showing its restore page, so its desktop is known.
+        let workspaceNumber = CGWindowID(controller.window.windowNumber)
+        guard wait(2, until: {
+            (try? WindowAccess.spaceSnapshot(for: [workspaceNumber]).windows[workspaceNumber]?.isEmpty) == false
+        }) else {
+            failures.append("the workspace window never appeared on a desktop")
+            return failures
+        }
+        let frameBefore = frame()
+        controller.session.add([candidate])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        if !controller.session.windows.contains(where: {
+            $0.candidate.isSameWindow(as: candidate) && controller.session.windowsOnOtherSpaces.contains($0.id)
+        }) {
+            failures.append("a window added from another desktop was not marked as being there")
+        }
+        let spacesAfterAdd = spaces()
+        let frameAfterAdd = frame()
+        if spacesAfterAdd != [elsewhere] || frameAfterAdd != frameBefore {
+            failures.append(
+                "adding a window on another desktop moved it: spaces \(String(describing: spacesAfterAdd)), "
+                    + "frame \(String(describing: frameBefore)) -> \(String(describing: frameAfterAdd))"
+            )
+        }
+        if cycleTabs {
+            guard let local = found.first(where: { WindowAccess.windowID(of: $0.element) == numbers[0] }) else {
+                return failures + ["missing local tab for cross-desktop cycling"]
+            }
+            controller.spaceGroup.makeWorkspace = { WorkspaceController(name: "Tab cycle member") }
+            controller.session.add(local)
+            func isFocused(_ number: CGWindowID) -> Bool {
+                NSWorkspace.shared.frontmostApplication == application
+                    && WindowAccess.focusedWindow(application).flatMap(WindowAccess.windowID(of:)) == number
+            }
+            defer {
+                if !controller.window.isOnActiveSpace { controller.window.makeKeyAndOrderFront(nil) }
+            }
+            controller.cycleTabs(1)
+            guard wait(5, until: {
+                controller.refreshWindowSpaces()
+                return controller.spaceGroup.members[elsewhere]?.window.isOnActiveSpace == true && isFocused(remote)
+            }), let destination = controller.spaceGroup.members[elsewhere] else {
+                return failures + ["next tab did not switch desktops and focus the remote helper window"]
+            }
+            destination.cycleTabs(-1)
+            if !wait(5, until: { controller.window.isOnActiveSpace && isFocused(numbers[0]) }) {
+                failures.append("previous tab did not return to the original desktop and focus its helper window")
+            }
+            return failures
+        }
+        // A workspace standing in on another desktop is placed there before it is ever shown.
+        let member = WorkspaceController(name: "Other Space scan member")
+        defer { member.finishClosing() }
+        do {
+            try WindowAccess.moveWindowToSpace(member.window, spaceID: elsewhere)
+        } catch {
+            failures.append("a workspace could not be placed on a hidden desktop: \(error)")
+        }
+        return failures
+    }
+
+    /// A desktop the workspace's windows were moved to gets a workspace of its own when shown, sharing the tabs while
+    /// its panes show the windows there; it closes once that desktop holds none of them.
+    static func runSpaceWorkspaceGroupChecks() -> [String] {
+        let model = Model(windowCount: 3)
+        var client = access(for: model)
+        var windowSpaces: [Int: Set<UInt64>] = [0: [1], 1: [1], 2: [1]]
+        var workspaceSpaces: [CGWindowID: Set<UInt64>] = [:]
+        var shown: Set<UInt64> = [1]
+        var workspaces: [WorkspaceController] = []
+        var unreadable: Set<Int> = []
+        client.windowID = { element in
+            (try? model.index(of: element)).flatMap { unreadable.contains($0) ? nil : CGWindowID($0 + 1001) }
+        }
+        client.spaceSnapshot = { ids in
+            let numbers = Set(workspaces.map { CGWindowID(max($0.window.windowNumber, 0)) })
+            return WindowSpaceSnapshot(
+                windows: Dictionary(ids.map { id -> (CGWindowID, Set<UInt64>) in
+                    numbers.contains(id) ? (id, workspaceSpaces[id] ?? [1]) : (id, windowSpaces[Int(id) - 1001] ?? [])
+                }, uniquingKeysWith: { first, _ in first }),
+                shown: shown
+            )
+        }
+        let primary = WorkspaceController(name: "Space group", access: client)
+        workspaces.append(primary)
+        let group = primary.spaceGroup
+        group.windowServerWindows = {
+            model.windows.enumerated().map { index, window in
+                WindowServerWindow(
+                    id: CGWindowID(index + 1001), processID: ProcessInfo.processInfo.processIdentifier,
+                    frame: window.frame, layer: 0
+                )
+            }
+        }
+        group.moveToSpace = { window, space in workspaceSpaces[CGWindowID(window.windowNumber)] = [space] }
+        var reenterDuringWorkspaceCreation = false
+        group.makeWorkspace = {
+            let member = WorkspaceController(name: "Space group", access: client)
+            member.join(group)
+            workspaces.append(member)
+            if reenterDuringWorkspaceCreation {
+                reenterDuringWorkspaceCreation = false
+                primary.refreshWindowSpaces()
+            }
+            return member
+        }
+        defer {
+            for workspace in workspaces {
+                workspace.quitting = true
+                workspace.window.orderOut(nil)
+            }
+        }
+        primary.window.orderFrontRegardless()
+        primary.session.add(model.windows.map {
+            WindowCandidate(element: $0.element, application: .current, title: "Space group")
+        })
+        primary.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        let ids = primary.session.windows.map(\.id)
+        guard ids.count == 3 else { return ["the space group fixture could not add its windows"] }
+        var failures: [String] = []
+
+        windowSpaces[2] = [2]
+        shown = [2]
+        reenterDuringWorkspaceCreation = true
+        primary.refreshWindowSpaces()
+        if workspaces.count != group.workspaces.count {
+            failures.append("re-entering a Space refresh while opening a workspace left an untracked duplicate")
+        }
+        group.closeMembers()
+        for workspace in workspaces where workspace !== primary && !workspace.quitting {
+            workspace.finishClosing()
+        }
+        workspaces.removeAll { $0 !== primary }
+        windowSpaces = [0: [1], 1: [1], 2: [1]]
+        shown = [1]
+        primary.refreshWindowSpaces()
+
+        windowSpaces[2] = [2]
+        shown = [2]
+        primary.refreshWindowSpaces()
+        guard let member = group.members[2] else {
+            return ["showing a desktop holding a workspace's window did not open a workspace there"]
+        }
+        if !member.isSpaceMember || !member.window.isVisible
+            || workspaceSpaces[CGWindowID(member.window.windowNumber)] != [2] {
+            failures.append("the workspace for another desktop was not shown on that desktop")
+        }
+        if member.session.tabIDs != primary.session.tabIDs || member.session.windows.map(\.id) != ids {
+            failures.append("the workspace on another desktop did not share the tabs")
+        }
+        if member.session.cells.compactMap({ $0 }) != [ids[2]] {
+            failures.append("the workspace on another desktop did not show only its desktop's window in its pane: "
+                + "\(member.session.cells)")
+        }
+        if member.session.alignedFrame(for: ids[2]) != model.windows[2].frame {
+            failures.append("the window on another desktop was not fitted into that desktop's workspace")
+        }
+        if member.session.windowsOnOtherSpaces != [ids[0], ids[1]]
+            || !primary.session.windowsOnOtherSpaces.contains(ids[2]) || primary.session.cells.contains(ids[2]) {
+            failures.append("the workspaces did not mark each other's windows as on another desktop")
+        }
+
+        let primaryCells = primary.session.cells
+        let memberCells = member.session.cells
+        model.focusedWindows.removeAll()
+        primary.session.select(ids[2], activate: true)
+        if !model.focusedWindows.contains(2) || primary.session.cells != primaryCells
+            || member.session.selectedID != ids[2] {
+            failures.append("selecting a tab on another desktop did not show it in that desktop's workspace")
+        }
+        model.focusedWindows.removeAll()
+        member.session.select(ids[0], activate: true)
+        if !model.focusedWindows.contains(0) || member.session.cells != memberCells
+            || primary.session.selectedID != ids[0] {
+            failures.append("selecting a tab from another desktop did not show it in the original workspace")
+        }
+        model.focusedWindows.removeAll()
+        primary.cycleTabs(-1)
+        member.cycleTabs(1)
+        if model.focusedWindows != [2, 0] || primary.session.selectedID != ids[0] || member.session
+            .cells != memberCells {
+            failures.append("previous and next did not wrap across desktops in shared tab order")
+        }
+
+        primary.session.remove(ids[1], closeWindow: false)
+        let restored = model.windows[1].frame
+        model.operations.removeAll()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        member.session.realign()
+        if member.session.managedByID[ids[1]] != nil || member.session.tabIDs != primary.session.tabIDs {
+            failures.append("releasing a tab did not remove it from the workspace on another desktop")
+        }
+        if model.windows[1].frame != restored
+            || model.operations.contains(where: { [.move(1), .resize(1)].contains($0) }) {
+            failures.append("the workspace on another desktop moved a window released elsewhere")
+        }
+        member.session.add([WindowCandidate(element: model.windows[1].element, application: .current, title: "Back")])
+        if member.session.tabIDs != primary.session.tabIDs || primary.session.windows.count != 3 {
+            failures.append("a tab added on another desktop was not shared with the original workspace")
+        }
+        if member.session.cells.compactMap({ $0 }) != [ids[2]] {
+            failures.append("a tab added on another desktop replaced the pane showing that desktop's window")
+        }
+
+        windowSpaces[0] = [3]
+        primary.refreshWindowSpaces()
+        model.operations.removeAll()
+        primary.session.realign()
+        if !primary.session.windowsOnOtherSpaces.contains(ids[0]) || primary.session.alignedFrame(for: ids[0]) != nil
+            || model.operations.contains(where: { [.move(0), .resize(0)].contains($0) }) {
+            failures.append("a window that left the original workspace's desktop was still fitted into its pane")
+        }
+        if group.members[3] != nil {
+            failures.append("a workspace was opened on a desktop that isn't shown")
+        }
+        shown = [3]
+        primary.refreshWindowSpaces()
+        if let third = group.members[3] {
+            if third.session.cells.compactMap({ $0 }) != [ids[0]] || third.session.tabIDs != primary.session.tabIDs {
+                failures.append("the workspace on a third desktop did not show its desktop's window")
+            }
+        } else {
+            failures.append("showing a third desktop holding a window did not open a workspace there")
+        }
+
+        let opened = group.members.values.map { $0 }
+        windowSpaces = [0: [1], 1: [1], 2: [1]]
+        shown = [1]
+        primary.refreshWindowSpaces()
+        if !group.members.isEmpty || !opened.allSatisfy(\.quitting) || opened.contains(where: \.window.isVisible) {
+            failures.append("a workspace on a desktop left without the windows did not close")
+        }
+        if primary.session.sharesTabsAcrossDesktops {
+            failures.append("the original workspace still shared its tabs after the others closed")
+        }
+        if primary.session.windows.count != 3 || !primary.session.windowsOnOtherSpaces.isEmpty
+            || !primary.window.isVisible {
+            failures.append("closing the workspaces on other desktops lost the original workspace's windows")
+        }
+        // A window whose number can't be read is on an unknown desktop, not one without the workspace.
+        unreadable = [0, 1]
+        windowSpaces[2] = [2]
+        primary.refreshWindowSpaces()
+        unreadable = [0, 1, 2]
+        primary.refreshWindowSpaces()
+        unreadable = []
+        if !primary.window.isVisible {
+            failures.append("the original workspace hid while its windows' desktops couldn't be read")
+        }
+        if let unknown = group.members[2] {
+            failures.append("a workspace was opened while the original workspace's desktop was shown")
+            unknown.finishClosing()
+        }
+        windowSpaces[2] = [1]
+        primary.refreshWindowSpaces()
+
+        windowSpaces[2] = [2]
+        shown = [2]
+        primary.refreshWindowSpaces()
+        if let drifted = group.members[2] {
+            workspaceSpaces[CGWindowID(drifted.window.windowNumber)] = [1]
+            primary.refreshWindowSpaces()
+            if !drifted.quitting {
+                failures.append("a workspace moved onto the original workspace's desktop did not close")
+            }
+        } else {
+            failures.append("showing a desktop again did not open a workspace there")
         }
         return failures
     }
@@ -5380,10 +6136,11 @@ enum WindowSessionSmoke {
     }
 
     /// In follow mode, a real window zoomed by its app maximizes its workspace and keeps the maximized size, also when
-    /// a press on the window, such as a title-bar double-click, starts following it before or during the zoom.
+    /// a press on the window, such as a title-bar double-click, starts following it before or during the zoom, and
+    /// when the window just came back from another desktop or full screen.
     static func runWindowEventFollowChecks() -> [String] {
         followZoomChecks(press: nil) + followZoomChecks(press: .releasedBeforeZoom)
-            + followZoomChecks(press: .releasedDuringZoom)
+            + followZoomChecks(press: .releasedDuringZoom) + followZoomChecks(press: nil, returnedFromOtherSpace: true)
             + followZoomChecks(press: .releasedBeforeZoom, displacedScreenSized: true)
     }
 
@@ -5393,9 +6150,10 @@ enum WindowSessionSmoke {
     }
 
     private static func followZoomChecks(
-        press: FollowZoomPress?, displacedScreenSized: Bool = false
+        press: FollowZoomPress?, returnedFromOtherSpace: Bool = false, displacedScreenSized: Bool = false
     ) -> [String] {
         let label = (press.map { "after a press \($0.rawValue)" } ?? "without a press")
+            + (returnedFromOtherSpace ? " after returning from another desktop" : "")
             + (displacedScreenSized ? " from a displaced screen-sized workspace" : "")
         let helper: ActivationHelperProcess
         switch ActivationHelperProcess.launch(resizable: true) {
@@ -5470,6 +6228,18 @@ enum WindowSessionSmoke {
         let start = window.frame
         func maximized() -> Bool {
             WindowGeometry.fits(window.frame, requested: screen.visibleFrame, tolerance: 1)
+        }
+        if returnedFromOtherSpace {
+            guard let id = controller.session.windows.first?.id else {
+                return ["follow-zoom fixture \(label) lost its window"]
+            }
+            // The return is noticed by a check other than the periodic one, e.g. when the window gains focus.
+            controller.session.assumeOnOtherSpace(id)
+            controller.session.refreshSpacePlacement(force: true)
+            settle(1)
+            guard !controller.session.windowsOnOtherSpaces.contains(id) else {
+                return ["follow-zoom fixture \(label) still takes its window for one on another desktop"]
+            }
         }
         if let press {
             helper.send("raise 0")
@@ -6055,8 +6825,8 @@ enum WindowSessionSmoke {
     static func runTabSearchChecks() -> [String] {
         var failures: [String] = []
         let panel = TabSearchPanel(items: [
-            TabSearchItem(title: "Safari — WindowDock Plan", workspaceName: "Development") {},
-            TabSearchItem(title: "Mail — Release Notes", workspaceName: "Personal") {},
+            WindowSearchItem(title: "Safari — WindowDock Plan", kind: .tab("Development")) {},
+            WindowSearchItem(title: "Mail — Release Notes", kind: .tab("Personal")) {},
         ])
         panel.filterResults(for: "safari")
         if panel.filteredResultCount != 1 {
@@ -6083,7 +6853,7 @@ enum WindowSessionSmoke {
         guard let group = session.combineVisiblePanes() else {
             return failures + ["tab search fixture could not create a combined tab"]
         }
-        let entries = TabSearchItem.entries(for: session, workspaceName: "Grouped") { session.select($0) }
+        let entries = WindowSearchItem.entries(for: session, workspaceName: "Grouped") { session.select($0) }
         let groupTitle = L("まとめたタブ")
         if entries.count != 4 || entries.filter({ $0.title.hasPrefix(groupTitle) }).count != 1 {
             failures.append("tab search did not add one result for a combined tab")
@@ -6215,6 +6985,676 @@ enum WindowSessionSmoke {
             ]
     }
 
+    static func runTabPreviewHoverChecks() -> [String] {
+        let host = WorkspaceWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        host.isReleasedWhenClosed = false
+        host.level = .floating
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        let id = UUID()
+        guard let tab = chrome.setTabs([WorkspaceTabItem(id: id, title: "Preview", selected: true)]).first else {
+            host.close()
+            return ["tab preview hover fixture could not create a tab"]
+        }
+        defer {
+            chrome.endTabDrag()
+            host.orderOut(nil)
+            host.close()
+        }
+        host.orderFrontRegardless()
+        host.contentView?.layoutSubtreeIfNeeded()
+        let mouse = NSEvent.mouseLocation
+        let tabFrame = host.convertToScreen(tab.view.convert(tab.view.bounds, to: nil))
+        host.setFrameOrigin(NSPoint(
+            x: host.frame.minX + mouse.x - tabFrame.midX,
+            y: host.frame.minY + mouse.y - tabFrame.midY
+        ))
+        host.orderFrontRegardless()
+        let positionedTabFrame = host.convertToScreen(tab.view.convert(tab.view.bounds, to: nil))
+        let overTab = chrome.isPointerOverTab(id)
+        let outsideTab = chrome.isPointerOverTab(
+            id, at: NSPoint(x: positionedTabFrame.maxX + 5, y: positionedTabFrame.midY)
+        )
+        var hoverEvents: [Bool] = []
+        chrome.onTabHover = { _, hovering in hoverEvents.append(hovering) }
+        let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0
+        )!
+        tab.view.mouseEntered(with: event)
+        chrome.beginTabDrag(source: tab.select, token: "preview-hover-check")
+        let dragDismissed = hoverEvents.suffix(2).elementsEqual([true, false])
+        chrome.endTabDrag()
+        guard overTab, !outsideTab, dragDismissed else {
+            return [
+                "tab preview hover tracking did not reject stale pointer state or dismiss on interaction "
+                    + "(over: \(overTab), outside: \(outsideTab), drag dismissed: \(dragDismissed))"
+            ]
+        }
+        return []
+    }
+
+    /// Holding Control+Shift spreads numbered thumbnails of the other tabs over the panes; a click or a key closes it.
+    static func runTabOverviewChecks() -> [String] {
+        let model = Model(windowCount: 4)
+        let controller = WorkspaceController(name: "Tab overview \(UUID())", access: access(for: model))
+        let window = controller.window
+        defer {
+            controller.setNumberedTabHintsVisible(false)
+            controller.quitting = true
+            window.orderOut(nil)
+        }
+        guard let chrome = window.contentView as? WorkspaceChromeView else { return ["overview fixture has no chrome"] }
+        window.setFrame(NSRect(x: 200, y: 160, width: 1000, height: 640), display: true)
+        for index in 0 ..< 4 {
+            controller.session.add(
+                WindowCandidate(element: model.windows[index].element, application: .current, title: "Window \(index)")
+            )
+        }
+        window.orderFrontRegardless()
+        chrome.layoutSubtreeIfNeeded()
+        controller.session.select(controller.session.tabIDs[0])
+        controller.session.assumeOnOtherSpace(controller.session.tabIDs[2])
+        var failures: [String] = []
+        let overview = controller.tabOverview
+        let targets = controller.session.numberedTabTargets
+        controller.setNumberedTabHintsVisible(true)
+        controller.showTabOverview()
+        let panes = chrome.gridAreas.map { window.convertToScreen($0.convert($0.bounds, to: nil)) }
+            .reduce(NSRect.null) { $0.union($1) }
+        let items = overview.itemViews
+        if !overview.isVisible || overview.frame != panes {
+            failures.append("overview did not cover the panes: \(overview.frame) vs \(panes)")
+        }
+        if items.map(\.number) != [1, 2, 3] || targets.count != 3 {
+            failures.append("overview did not number the other tabs 1–3: \(items.map(\.number))")
+        }
+        let bounds = items.first?.superview?.bounds ?? .zero
+        for item in items {
+            if !bounds.contains(item.frame) || item.frame.width < 150 {
+                failures.append("overview thumbnail was clipped or tiny: \(item.frame) in \(bounds)")
+            }
+            guard let badge = item.badgeFrame, badge.minX < 20, badge.minY < 20, item.isFlipped,
+                  item.thumbnailFrame.contains(badge)
+            else {
+                failures.append("number was not at the thumbnail's top-left: \(String(describing: item.badgeFrame))")
+                continue
+            }
+        }
+        let marked = items.map { $0.otherSpaceBadgeFrame != nil }
+        if marked != [false, true, false] {
+            failures.append("only thumbnail 2 should mark its window on another desktop: \(marked)")
+        }
+        if items.count > 1, let mark = items[1].otherSpaceBadgeFrame {
+            let thumbnail = items[1].thumbnailFrame
+            if !thumbnail.contains(mark) || mark.maxX < thumbnail.maxX - 20 || mark.minY > 20
+                || items[1].badgeFrame.map(mark.intersects) != false
+            {
+                failures.append("other-desktop mark was not at the thumbnail's top-right: \(mark) in \(thumbnail)")
+            }
+            if items[1].toolTip?.contains(L("別のデスクトップにあります")) != true {
+                failures.append("thumbnail 2's tooltip did not say it is on another desktop: \(items[1].toolTip ?? "")")
+            }
+        }
+        if let item = items.dropFirst(2).first, let panelWindow = item.window {
+            let center = item.convert(NSPoint(x: item.bounds.midX, y: item.bounds.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(
+                    with: type, location: center, modifierFlags: [.control, .shift], timestamp: 0,
+                    windowNumber: panelWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ) { panelWindow.sendEvent(event) }
+            }
+            if controller.session.selectedID != targets[2] || overview.isVisible {
+                failures.append("Control-Shift-clicking thumbnail 3 did not switch to it and close the overview")
+            }
+        } else {
+            failures.append("overview had no third thumbnail in a window")
+        }
+        controller.showTabOverview()
+        if overview.isVisible { failures.append("overview reopened before Control+Shift was released") }
+        controller.setNumberedTabHintsVisible(false)
+        controller.setNumberedTabHintsVisible(true)
+        controller.showTabOverview()
+        if !overview.isVisible { failures.append("overview did not reopen after Control+Shift was pressed again") }
+        controller.dismissTabOverview()
+        if overview.isVisible { failures.append("a key press did not close the overview") }
+        controller.setNumberedTabHintsVisible(false)
+        controller.setNumberedTabHintsVisible(true)
+        controller.showTabOverview()
+        controller.setNumberedTabHintsVisible(false)
+        if overview.isVisible { failures.append("releasing Control+Shift did not close the overview") }
+        controller.showsTabOverview = false
+        controller.setNumberedTabHintsVisible(true)
+        controller.showTabOverview()
+        if overview.isVisible { failures.append("overview opened while its setting was off") }
+        controller.setNumberedTabHintsVisible(false)
+        controller.showsTabOverview = true
+        controller.tabOverviewDelay = 0.05
+        controller.setNumberedTabHintsVisible(true)
+        let deadline = Date().addingTimeInterval(0.6)
+        while !overview.isVisible, Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        if !overview.isVisible { failures.append("overview did not open after the configured delay") }
+        controller.setNumberedTabHintsVisible(false)
+        return failures
+    }
+
+    /// While the overview is shown, Control+Shift with the arrow keys picks a thumbnail, which Return or releasing
+    /// Control+Shift switches to; Escape closes the overview without switching. The keys never reach the app in front.
+    static func runTabOverviewKeyChecks() -> [String] {
+        let model = Model(windowCount: 5)
+        let controller = WorkspaceController(name: "Tab overview keys \(UUID())", access: access(for: model))
+        let window = controller.window
+        defer {
+            controller.setNumberedTabHintsVisible(false)
+            controller.quitting = true
+            window.orderOut(nil)
+        }
+        guard let chrome = window.contentView as? WorkspaceChromeView else {
+            return ["overview key fixture has no chrome"]
+        }
+        func settle(_ seconds: TimeInterval, until condition: () -> Bool = { false }) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !condition(), Date() < deadline {
+                if let event = NSApp.nextEvent(
+                    matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true
+                ) {
+                    NSApp.sendEvent(event)
+                }
+            }
+        }
+        window.setFrame(NSRect(x: 200, y: 160, width: 1000, height: 640), display: true)
+        for index in 0 ..< 5 {
+            controller.session.add(
+                WindowCandidate(element: model.windows[index].element, application: .current, title: "Window \(index)")
+            )
+        }
+        window.orderFrontRegardless()
+        chrome.layoutSubtreeIfNeeded()
+        let tabs = controller.session.tabIDs
+        controller.session.select(tabs[2])
+        let overview = controller.tabOverview
+        var failures: [String] = []
+        func open() {
+            controller.setNumberedTabHintsVisible(false)
+            controller.setNumberedTabHintsVisible(true)
+            controller.showTabOverview()
+        }
+        func highlighted() -> [Int] { overview.itemViews.indices.filter { overview.itemViews[$0].isChosen } }
+        open()
+        let frames = overview.itemViews.map(\.frame)
+        guard overview.isVisible, controller.session.numberedTabTargets == [tabs[0], tabs[1], tabs[3], tabs[4]],
+              frames.count == 4, frames[0].minY == frames[1].minY, frames[2].minY == frames[3].minY,
+              frames[0].maxY < frames[2].minY, frames[0].minX < frames[1].minX
+        else { return ["overview of tabs 1, 2, 4 and 5 was not two rows of two: \(frames)"] }
+        if overview.selectedIndex != nil || !highlighted().isEmpty {
+            failures.append("overview opened with a thumbnail already picked")
+        }
+        let steps: [(TabOverviewKey, Int, String)] = [
+            (.move(.right), 2, "the first → did not pick the tab after the current one"),
+            (.move(.right), 3, "→ did not move to the next thumbnail"),
+            (.move(.right), 0, "→ on the last thumbnail did not wrap to the first"),
+            (.move(.left), 3, "← on the first thumbnail did not wrap to the last"),
+            (.move(.up), 1, "↑ did not move to the thumbnail above"),
+            (.move(.up), 1, "↑ on the top row moved"),
+            (.move(.down), 3, "↓ did not move to the thumbnail below"),
+            (.move(.left), 2, "← did not move to the previous thumbnail")
+        ]
+        for (key, expected, message) in steps {
+            overview.handle(key)
+            if overview.selectedIndex != expected || highlighted() != [expected] {
+                failures.append("\(message): picked \(String(describing: overview.selectedIndex)), "
+                    + "highlighted \(highlighted())")
+            }
+        }
+        overview.handle(.choose)
+        if controller.session.selectedID != tabs[3] || overview.isVisible {
+            failures.append("Return did not switch to the picked tab and close the overview")
+        }
+
+        // The current tab is now tab 4, so the first ← picks tab 3 just before it.
+        open()
+        overview.handle(.move(.left))
+        if overview.selectedIndex != 2 { failures.append("the first ← did not pick the tab before the current one") }
+        overview.handle(.cancel)
+        if overview.isVisible || controller.session.selectedID != tabs[3] {
+            failures.append("Escape did not close the overview without switching tabs")
+        }
+        controller.showTabOverview()
+        if overview.isVisible { failures.append("overview reopened after Escape before Control+Shift was released") }
+        controller.setNumberedTabHintsVisible(false, choosingOverviewSelection: true)
+        if controller.session.selectedID != tabs[3] {
+            failures.append("releasing Control+Shift after Escape switched tabs")
+        }
+
+        open()
+        overview.handle(.move(.left))
+        controller.setNumberedTabHintsVisible(false, choosingOverviewSelection: true)
+        if controller.session.selectedID != tabs[2] || overview.isVisible {
+            failures.append("releasing Control+Shift did not switch to the picked tab")
+        }
+        open()
+        controller.setNumberedTabHintsVisible(false, choosingOverviewSelection: true)
+        if controller.session.selectedID != tabs[2] {
+            failures.append("releasing Control+Shift with nothing picked switched tabs")
+        }
+        open()
+        overview.handle(.move(.right))
+        controller.setNumberedTabHintsVisible(false)
+        if controller.session.selectedID != tabs[2] {
+            failures.append("hiding the overview for another workspace switched to the picked tab")
+        }
+
+        let arrowFlags: CGEventFlags = [.maskSecondaryFn, .maskNumericPad]
+        if TabOverviewKey(keyCode: 124, flags: arrowFlags.union([.maskControl, .maskShift])) != .move(.right)
+            || TabOverviewKey(keyCode: 124, flags: arrowFlags.union([.maskControl, .maskShift, .maskCommand])) != nil
+            || TabOverviewKey(keyCode: 124, flags: arrowFlags.union(.maskShift)) != nil
+            || TabOverviewKey(keyCode: 0, flags: [.maskControl, .maskShift]) != nil
+        {
+            failures.append("overview keys were not exactly Control+Shift with an arrow, Return or Escape")
+        }
+
+        guard WindowAccess.isTrusted else {
+            print("tab overview keys: skipped posted keys without Accessibility permission")
+            return failures
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        settle(2) { NSApp.isActive && window.isKeyWindow }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+        else {
+            // Posted keys would reach whichever app is in front.
+            failures.append("overview key fixture could not come to the front to receive posted keys")
+            return failures
+        }
+        final class Received {
+            var keys: [UInt16] = []
+            var described: [String] = []
+        }
+        let received = Received()
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            received.keys.append(event.keyCode)
+            received.described.append("\(event.keyCode) \(modifiers)")
+            return nil
+        }
+        defer { monitor.map(NSEvent.removeMonitor) }
+        // Waits a little longer than the overview needs, so that a key the overview let through reaches the app.
+        func press(_ keyCode: CGKeyCode, _ flags: CGEventFlags, until condition: () -> Bool) {
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: down)
+                event?.flags = flags
+                event?.post(tap: .cghidEventTap)
+            }
+            settle(1, until: condition)
+            settle(0.3)
+        }
+        open()
+        if !overview.capturesKeys { failures.append("overview did not take its keys from the app in front") }
+        press(124, arrowFlags.union([.maskControl, .maskShift])) { overview.selectedIndex != nil }
+        if overview.selectedIndex != 2 || !received.keys.isEmpty {
+            failures.append("a pressed Control+Shift+→ did not pick a thumbnail, or also reached the app in front "
+                + "(picked \(String(describing: overview.selectedIndex)), app got \(received.described))")
+        }
+        press(124, arrowFlags) { !received.keys.isEmpty }
+        if received.keys != [124] || overview.selectedIndex != 2 {
+            failures.append("a plain → did not reach the app in front while the overview was shown "
+                + "(app got \(received.described), picked \(String(describing: overview.selectedIndex)))")
+        }
+        press(36, [.maskControl, .maskShift]) { !overview.isVisible }
+        if overview.isVisible || controller.session.selectedID != tabs[3] || received.keys != [124] {
+            failures.append("a pressed Control+Shift+Return did not switch to the picked tab, or reached the app "
+                + "(app got \(received.described))")
+        }
+        if overview.capturesKeys { failures.append("overview kept taking keys after it closed") }
+        return failures
+    }
+
+    /// Dragging the right button left or right over a workspace switches the tabs of the pane it started on, and
+    /// other gestures perform the actions the settings give them. The gesture's events never reach the window under
+    /// the pointer, a right click still arrives as a click, and presses elsewhere, with a modifier key, or with
+    /// gestures turned off pass through.
+    static func runMouseGestureChecks() -> [String] {
+        final class WindowNumbers {
+            var byModelIndex: [Int: CGWindowID] = [:]
+        }
+        let model = Model(windowCount: 4)
+        let numbers = WindowNumbers()
+        var client = access(for: model)
+        client.windowID = { element in
+            (try? model.index(of: element)).map { numbers.byModelIndex[$0] ?? CGWindowID(900_000 + $0) }
+        }
+        let controller = WorkspaceController(name: "Mouse gestures \(UUID())", access: client)
+        let window = controller.window
+        let monitor = MouseGestureMonitor { [controller] }
+        var applicationActions: [MouseGestureAction] = []
+        monitor.performApplicationAction = { action, target in
+            if target === controller { applicationActions.append(action) }
+        }
+        var fixtures: [NSWindow] = []
+        defer {
+            monitor.stop()
+            fixtures.forEach { $0.orderOut(nil) }
+            controller.quitting = true
+            window.orderOut(nil)
+        }
+        guard let chrome = window.contentView as? WorkspaceChromeView else { return ["gesture fixture has no chrome"] }
+        window.setFrame(NSRect(x: 200, y: 160, width: 1000, height: 640), display: true)
+        let session = controller.session
+        session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        for index in 0 ..< 4 {
+            session.add(
+                WindowCandidate(element: model.windows[index].element, application: .current, title: "Window \(index)")
+            )
+        }
+        // Other applications' windows can come forward while this runs; presses must not reach them.
+        window.level = .floating
+        window.orderFrontRegardless()
+        chrome.layoutSubtreeIfNeeded()
+        let panes = chrome.gridAreas.map { window.convertToScreen($0.convert($0.bounds, to: nil)) }
+        guard panes.count == 2, session.cells.count == 2, let left = session.cells[0], let right = session.cells[1]
+        else { return ["gesture fixture did not show two panes: \(session.cells)"] }
+        // Opaque windows of this process stand in for the managed windows shown in the panes.
+        func fixtureWindow(_ frame: NSRect, color: NSColor) -> NSWindow {
+            let fixture = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            fixture.isReleasedWhenClosed = false
+            fixture.backgroundColor = color
+            fixture.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+            fixture.orderFrontRegardless()
+            fixtures.append(fixture)
+            return fixture
+        }
+        let leftWindow = fixtureWindow(panes[0].insetBy(dx: 12, dy: 12), color: .systemTeal)
+        let rightWindow = fixtureWindow(panes[1].insetBy(dx: 12, dy: 12), color: .systemOrange)
+        let outside = fixtureWindow(NSRect(x: 20, y: 160, width: 160, height: 200), color: .systemPurple)
+        func show(_ id: UUID?, in fixture: NSWindow) {
+            let number = CGWindowID(fixture.windowNumber)
+            numbers.byModelIndex = numbers.byModelIndex.filter { $0.value != number }
+            if let element = id.flatMap({ session.managedByID[$0]?.candidate.element }),
+               let index = try? model.index(of: element)
+            {
+                numbers.byModelIndex[index] = number
+            }
+        }
+        show(left, in: leftWindow)
+        show(right, in: rightWindow)
+        monitor.isEnabled = true
+        guard monitor.isRunning else { return ["the mouse gesture event tap did not start"] }
+
+        let top = NSScreen.screens[0].frame.maxY
+        var delivered: [String] = []
+        var feedback: [String?] = []
+        let pressNames: [NSEvent.EventType: String] = [
+            .rightMouseDown: "down", .rightMouseDragged: "drag", .rightMouseUp: "up",
+        ]
+        func pump(_ seconds: TimeInterval, until done: () -> Bool = { false }) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !done(), Date() < deadline {
+                guard let event = NSApp.nextEvent(
+                    matching: .any, until: Date().addingTimeInterval(0.01), inMode: .default, dequeue: true
+                )
+                else { continue }
+                // Only record right presses: one reaching the workspace would open its context menu modally.
+                if let name = pressNames[event.type] {
+                    delivered.append(name)
+                } else {
+                    NSApp.sendEvent(event)
+                }
+            }
+        }
+        /// Presses the right button at `start`, drags it by `offsets`, notes the feedback while it is still held,
+        /// and releases it. The main thread keeps pumping events, so the pointer is driven from another thread.
+        var failures: [String] = []
+        func gesture(from start: NSPoint, by offsets: [CGVector], flags: CGEventFlags = []) {
+            delivered = []
+            feedback = []
+            // Never right-drag over another application's window, where a context menu could pick an item.
+            let front = NSWindow.windowNumber(at: start, belowWindowWithWindowNumber: 0)
+            guard NSApp.windows.contains(where: { $0.windowNumber == front && $0.isVisible }) else {
+                failures.append("skipped a press at \(start) that would reach another application's window \(front)")
+                return
+            }
+            let held = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            let done = DispatchSemaphore(value: 0)
+            let points = offsets.map { NSPoint(x: start.x + $0.dx, y: start.y + $0.dy) }
+            DispatchQueue.global().async {
+                let source = CGEventSource(stateID: .hidSystemState)
+                func post(_ type: CGEventType, _ point: NSPoint, wait: useconds_t) {
+                    let event = CGEvent(
+                        mouseEventSource: source, mouseType: type,
+                        mouseCursorPosition: CGPoint(x: point.x, y: top - point.y), mouseButton: .right
+                    )
+                    event?.flags = flags
+                    event?.post(tap: .cghidEventTap)
+                    usleep(wait)
+                }
+                post(.mouseMoved, start, wait: 100_000)
+                post(.rightMouseDown, start, wait: 80000)
+                for point in points { post(.rightMouseDragged, point, wait: 20000) }
+                held.signal()
+                release.wait()
+                post(.rightMouseUp, points.last ?? start, wait: 150_000)
+                done.signal()
+            }
+            pump(5) { held.wait(timeout: .now()) == .success }
+            pump(0.15)
+            feedback.append(monitor.feedbackText)
+            release.signal()
+            pump(5) { done.wait(timeout: .now()) == .success }
+            pump(0.2)
+            feedback.append(monitor.feedbackText)
+        }
+        func center(_ fixture: NSWindow) -> NSPoint { NSPoint(x: fixture.frame.midX, y: fixture.frame.midY) }
+        let rightward = (1 ... 8).map { CGVector(dx: CGFloat($0) * 15, dy: 0) }
+        let leftward = (1 ... 8).map { CGVector(dx: CGFloat($0) * -15, dy: 0) }
+        let upward = (1 ... 8).map { CGVector(dx: 0, dy: CGFloat($0) * 12) }
+        let downward = (1 ... 8).map { CGVector(dx: 0, dy: CGFloat($0) * -12) }
+        func then(_ first: [CGVector], _ second: [CGVector]) -> [CGVector] {
+            let end = first.last ?? CGVector(dx: 0, dy: 0)
+            return first + second.map { CGVector(dx: end.dx + $0.dx, dy: end.dy + $0.dy) }
+        }
+        func hud(_ strokes: [MouseGestureDirection], _ action: MouseGestureAction) -> String {
+            MouseGestureMonitor.feedback(for: MouseGesture(strokes)!, action)
+        }
+        let passedThrough: ([String]) -> Bool = { $0.first == "down" && $0.last == "up" && $0.contains("drag") }
+        // The WindowServer passes presses through windows until they have drawn.
+        pump(0.3)
+
+        gesture(from: center(rightWindow), by: rightward)
+        let next = session.cells[1]
+        if next == nil || next == right || session.cells[0] != left {
+            failures.append("dragging right over the right pane did not switch only its tab: \(session.cells)")
+        }
+        if !delivered.isEmpty { failures.append("a rightward gesture's events reached the window: \(delivered)") }
+        if feedback != [hud([.right], .nextTab), nil] {
+            failures.append("rightward gesture feedback while held and after release was \(feedback)")
+        }
+        show(next, in: rightWindow)
+
+        gesture(from: center(rightWindow), by: leftward)
+        if session.cells != [left, right] {
+            failures.append("dragging left over the right pane did not switch back: \(session.cells)")
+        }
+        if !delivered.isEmpty { failures.append("a leftward gesture's events reached the window: \(delivered)") }
+        if feedback != [hud([.left], .previousTab), nil] {
+            failures.append("leftward gesture feedback while held and after release was \(feedback)")
+        }
+        show(right, in: rightWindow)
+
+        gesture(from: center(leftWindow), by: [CGVector(dx: 4, dy: -3)])
+        if session.cells != [left, right] { failures.append("a right click switched tabs: \(session.cells)") }
+        if delivered != ["down", "up"] || feedback != [nil, nil] {
+            failures.append("a right click was not replayed as a click without feedback: \(delivered), \(feedback)")
+        }
+
+        // ↓← has no action by default.
+        gesture(from: center(leftWindow), by: then(downward, leftward))
+        if session.cells != [left, right] || !delivered.isEmpty || feedback != [nil, nil] {
+            failures.append(
+                "an unassigned gesture acted, showed feedback or reached the window: \(session.cells), \(delivered), "
+                    + "\(feedback)"
+            )
+        }
+
+        gesture(from: center(leftWindow), by: then(upward, rightward))
+        if applicationActions != [.nextWorkspace] || session.cells != [left, right] || !delivered.isEmpty
+            || feedback != [hud([.up, .right], .nextWorkspace), nil]
+        {
+            failures.append(
+                "↑→ did not ask for the next workspace: \(applicationActions), \(session.cells), \(delivered), "
+                    + "\(feedback)"
+            )
+        }
+
+        // Moving Next Tab to ↓→ frees →.
+        var configuration = MouseGestureConfiguration.defaults
+        configuration.isEnabled = true
+        configuration.set(MouseGesture([.down, .right])!, for: .nextTab)
+        monitor.configuration = configuration
+        gesture(from: center(leftWindow), by: then(downward, rightward))
+        let leftNext = session.cells[0]
+        if leftNext == nil || leftNext == left || session.cells[1] != right || !delivered.isEmpty
+            || feedback != [hud([.down, .right], .nextTab), nil]
+        {
+            failures.append(
+                "↓→ bound to Next Tab did not switch the left pane: \(session.cells), \(delivered), \(feedback)"
+            )
+        }
+        show(leftNext, in: leftWindow)
+        gesture(from: center(leftWindow), by: rightward)
+        if session.cells != [leftNext, right] || !delivered.isEmpty || feedback != [nil, nil] {
+            failures.append("→ still acted after Next Tab moved to ↓→: \(session.cells), \(delivered), \(feedback)")
+        }
+        gesture(from: center(leftWindow), by: leftward)
+        if session.cells != [left, right] {
+            failures.append("← did not switch the left pane back: \(session.cells)")
+        }
+        show(left, in: leftWindow)
+        configuration = MouseGestureConfiguration.defaults
+        configuration.isEnabled = true
+        monitor.configuration = configuration
+
+        let tabButtons = chrome.tabs.arrangedSubviews.compactMap {
+            ($0 as? WorkspaceTabGroup)?.arrangedSubviews.first as? NSButton
+        }
+        if let tab = tabButtons.first, let tabWindow = tab.window {
+            let frame = tabWindow.convertToScreen(tab.convert(tab.bounds, to: nil))
+            let point = NSPoint(x: frame.midX, y: frame.midY)
+            let located = monitor.target(at: CGPoint(x: point.x, y: top - point.y))
+            // The tab bar belongs to no pane, so the gesture switches the active one: the left pane acted last.
+            let active = session.activeCell
+            gesture(from: point, by: rightward)
+            if active != 0 || session.cells[0] == left || session.cells[1] != right || !delivered.isEmpty {
+                failures.append(
+                    "dragging right over the tab bar did not switch the active pane \(active)'s tab: \(session.cells) "
+                        + "from \([left, right]), \(delivered); tab \(frame) in window \(tabWindow.windowNumber) of "
+                        + "workspace \(window.windowNumber), target \(String(describing: located))"
+                )
+            }
+            show(session.cells[0], in: leftWindow)
+        } else {
+            failures.append("gesture fixture has no tab button")
+        }
+
+        let shown = session.cells
+        gesture(from: center(outside), by: rightward)
+        if session.cells != shown || !passedThrough(delivered) {
+            failures.append("a press outside workspaces was held back or acted: \(delivered), \(session.cells)")
+        }
+        gesture(from: center(rightWindow), by: rightward, flags: .maskAlternate)
+        if session.cells != shown || !passedThrough(delivered) {
+            failures.append("an Option-right-drag was held back or acted: \(delivered), \(session.cells)")
+        }
+        monitor.isEnabled = false
+        if monitor.isRunning { failures.append("turning mouse gestures off left the event tap running") }
+        gesture(from: center(rightWindow), by: rightward)
+        if session.cells != shown || !passedThrough(delivered) {
+            failures.append("a right-drag with gestures off was held back or acted: \(delivered), \(session.cells)")
+        }
+
+        configuration.set(MouseGesture([.down, .right])!, for: .splitPaneHorizontally)
+        configuration.set(MouseGesture([.down, .left])!, for: .splitPaneVertically)
+        configuration.set(MouseGesture([.left, .up])!, for: .unsplitPanes)
+        monitor.configuration = configuration
+        let tabsBeforeSplitting = session.windows.map(\.id)
+        let beforeSplitting = chrome.stage.paneLayout
+        let untouchedLeft = session.cells[0]
+        let splitWindow = session.cells[1]
+        session.activateCell(0)
+        session.setPanePinned(true, at: 1)
+        show(splitWindow, in: rightWindow)
+        gesture(from: center(rightWindow), by: then(downward, leftward))
+        guard session.cells.count == 3, chrome.gridAreas.count == 3 else {
+            return failures + ["the assigned top/bottom gesture did not split its pinned pane: \(session.cells)"]
+        }
+        if session.customLayout != beforeSplitting.splittingPane(at: 1, axis: .vertical)
+            || session.cells[0] != untouchedLeft || session.cells[1] != splitWindow || session.activeCell != 1
+            || !session.isPanePinned(1) || !delivered.isEmpty
+            || feedback != [hud([.down, .left], .splitPaneVertically), nil]
+        {
+            failures.append("the top/bottom gesture changed the wrong pane, its pin or its feedback")
+        }
+
+        func positionRightWindow() {
+            chrome.layoutSubtreeIfNeeded()
+            let area = chrome.gridAreas[1]
+            rightWindow.setFrame(window.convertToScreen(area.convert(area.bounds, to: nil)).insetBy(dx: 12, dy: 12),
+                                 display: true)
+            show(session.cells[1], in: rightWindow)
+            pump(0.3)
+        }
+        positionRightWindow()
+        let beforeHorizontalSplit = chrome.stage.paneLayout
+        session.activateCell(0)
+        gesture(from: center(rightWindow), by: then(downward, rightward))
+        guard session.cells.count == 4, chrome.gridAreas.count == 4 else {
+            return failures + ["the assigned left/right gesture did not split its pinned pane: \(session.cells)"]
+        }
+        if session.customLayout != beforeHorizontalSplit.splittingPane(at: 1, axis: .horizontal)
+            || session.cells[0] != untouchedLeft || session.cells[1] != splitWindow || session.activeCell != 1
+            || !delivered.isEmpty || feedback != [hud([.down, .right], .splitPaneHorizontally), nil]
+        {
+            failures.append("the left/right gesture did not split only its starting pane with the assigned feedback")
+        }
+
+        positionRightWindow()
+        session.activateCell(3)
+        gesture(from: center(rightWindow), by: then(leftward, upward))
+        if session.cells != [splitWindow] || session.customLayout != nil || session.gridSize != .single
+            || !session.pinnedCells.isEmpty || session.windows.map(\.id) != tabsBeforeSplitting
+            || !delivered.isEmpty || feedback != [hud([.left, .up], .unsplitPanes), nil]
+        {
+            failures.append("the unsplit gesture did not keep its pane's window and all tabs in a single pane")
+        }
+        monitor.isEnabled = false
+        controller.performMouseGesture(.unsplitPanes, cell: nil)
+        if session.cells != [splitWindow] || session.windows.map(\.id) != tabsBeforeSplitting {
+            failures.append("removing splits again from the tab bar changed an already-single pane")
+        }
+        controller.performMouseGesture(.splitPaneHorizontally, cell: nil)
+        if session.cells.count != 2 || chrome.stage.displayedGridSize != WorkspaceGridSize(columns: 2, rows: 1) {
+            failures.append("the left/right gesture over the tab bar did not split the active pane")
+        }
+
+        // Other actions reach the workspace the same way as the tab gestures above.
+        controller.performMouseGesture(.nextPane, cell: 0)
+        if session.activeCell != 1 { failures.append("Next Pane from the left pane did not activate the right one") }
+        controller.performMouseGesture(.previousPane, cell: nil)
+        if session.activeCell != 0 { failures.append("Previous Pane did not return to the left pane") }
+        let count = session.windows.count
+        let released = session.cells[1]
+        controller.performMouseGesture(.releaseTab, cell: 1)
+        if session.windows.count != count - 1 || session.windows.contains(where: { $0.id == released }) {
+            failures.append("Release Tab over the right pane did not release its window: \(session.cells)")
+        }
+        return failures
+    }
+
     static func runTabHoverSwitchPolicyChecks() -> [String] {
         var failures: [String] = []
         var policy = TabHoverSwitchPolicy()
@@ -6252,6 +7692,8 @@ enum WindowSessionSmoke {
         failures += runTabSearchChecks()
         failures += runTabWheelChecks()
         failures += runTabPreviewPanelChecks()
+        failures += runTabOverviewChecks()
+        failures += runTabOverviewKeyChecks()
         failures += runTabHoverSwitchPolicyChecks()
         failures += runNewTabChecks()
         failures += runNestedPaneChecks()
@@ -6681,6 +8123,7 @@ enum WindowSessionSmoke {
         var failures = checkShortcutTabBarReveal()
         failures += checkAutoHiddenWindowButtons()
         failures += checkKeyboardShortcutSettingsWindow()
+        failures += checkMouseGestureSettingsWindow()
         func key(
             _ flags: NSEvent.ModifierFlags = .control, code: UInt16 = 48, characters: String = "\t"
         ) -> NSEvent {
@@ -6991,6 +8434,114 @@ enum WindowSessionSmoke {
         guard ShortcutRecorderField.capture(key, firstResponder: window.firstResponder),
               savedConfiguration?.binding(for: .nextTab)?.matches(keyCode: 11, modifiers: .option) == true
         else { return ["recording a key did not update and save its shortcut"] }
+        let views = descendants(of: window.contentView)
+        guard let stepper = views.compactMap({ $0 as? NSStepper }).first,
+              let field = views.compactMap({ $0 as? NSTextField }).first(where: { $0.formatter != nil }),
+              let toggle = views.compactMap({ $0 as? NSButton })
+                  .first(where: { $0.title == L("押し続けると他のタブのサムネイルを表示") }),
+              toggle.state == .on, abs(field.doubleValue - 0.4) < 0.001,
+              window.contentView.map({ $0.bounds.contains(toggle.convert(toggle.bounds, to: $0)) }) == true,
+              window.contentView.map({ $0.bounds.contains(stepper.convert(stepper.bounds, to: $0)) }) == true
+        else { return ["thumbnail settings were missing, clipped or not at their defaults (on, 0.4 s)"] }
+        stepper.doubleValue = 0.5
+        _ = stepper.sendAction(stepper.action, to: stepper.target)
+        guard abs((savedConfiguration?.tabOverviewDelay ?? 0) - 0.5) < 0.001, abs(field.doubleValue - 0.5) < 0.001
+        else { return ["the thumbnail delay stepper did not save 0.5 s"] }
+        toggle.performClick(nil)
+        guard savedConfiguration?.showTabOverview == false, !stepper.isEnabled, !field.isEnabled
+        else { return ["turning off thumbnails did not save it and disable the delay"] }
+        return []
+    }
+
+    private static func checkMouseGestureSettingsWindow() -> [String] {
+        let windowsBefore = Set(NSApp.windows.map(ObjectIdentifier.init))
+        var saved: MouseGestureConfiguration?
+        let settings = MouseGestureSettingsWindow(configuration: .defaults) { saved = $0 }
+        settings.show()
+        guard let window = NSApp.windows.first(where: { !windowsBefore.contains(ObjectIdentifier($0)) }) else {
+            return ["mouse gesture settings did not open a window"]
+        }
+        defer { window.close() }
+        let views = descendants(of: window.contentView)
+        let popups = views.compactMap { $0 as? NSPopUpButton }
+        let checkboxes = views.compactMap { $0 as? NSButton }.filter { !($0 is NSPopUpButton) }
+        func popup(_ action: MouseGestureAction) -> NSPopUpButton? {
+            popups.first { $0.identifier?.rawValue == action.rawValue }
+        }
+        func checkbox(_ action: MouseGestureAction) -> NSButton? {
+            checkboxes.first { $0.identifier?.rawValue == action.rawValue }
+        }
+        let paneActions: [MouseGestureAction] = [.splitPaneHorizontally, .splitPaneVertically, .unsplitPanes]
+        func choose(_ gesture: MouseGesture, for action: MouseGestureAction) {
+            guard let popup = popup(action), let index = MouseGesture.all.firstIndex(of: gesture) else { return }
+            popup.selectItem(withTag: index)
+            _ = popup.sendAction(popup.action, to: popup.target)
+        }
+        let status = views.compactMap { $0 as? NSTextField }
+            .first { $0.identifier == MouseGestureSettingsWindow.statusIdentifier }
+        guard window.isVisible, let status,
+              let master = checkboxes.first(where: { $0.identifier == MouseGestureSettingsWindow.enableIdentifier }),
+              popups.count == MouseGestureAction.allCases.count,
+              MouseGestureAction.allCases.allSatisfy({ checkbox($0) != nil && popup($0) != nil }),
+              popups.allSatisfy({ $0.numberOfItems == MouseGesture.all.count })
+        else { return ["mouse gesture settings did not show a checkbox and every gesture for every action"] }
+        guard let document = popups.first?.enclosingScrollView, popups.allSatisfy({
+            let frame = $0.convert($0.bounds, to: document.documentView)
+            return frame.width >= 200 && frame.minX >= 0 && frame.maxX <= document.contentSize.width
+        })
+        else { return ["mouse gesture popups were narrow or clipped: \(popups.map(\.frame))"] }
+
+        guard master.state == .off, popup(.nextTab)?.titleOfSelectedItem == "→",
+              checkbox(.releaseTab)?.state == .off, popup(.releaseTab)?.isEnabled == false,
+              paneActions.allSatisfy({
+                  checkbox($0)?.state == .off && popup($0)?.isEnabled == false && popup($0)?.selectedItem == nil
+              })
+        else { return ["mouse gesture settings did not start at the defaults"] }
+        master.performClick(nil)
+        guard saved?.isEnabled == true else { return ["turning mouse gestures on was not saved"] }
+
+        let right = MouseGesture([.right])!
+        let rightItem = popup(.previousTab)?.item(at: MouseGesture.all.firstIndex(of: right)!)
+        guard rightItem?.isEnabled == false, rightItem?.title.contains(MouseGestureMonitor.title(of: .nextTab)) == true
+        else { return ["→ was not marked as taken by Next Tab: \(String(describing: rightItem?.title))"] }
+        choose(right, for: .previousTab)
+        guard saved?.gesture(for: .previousTab) == MouseGesture([.left]), !status.stringValue.isEmpty,
+              popup(.previousTab)?.titleOfSelectedItem == "←"
+        else { return ["choosing a taken gesture was not rejected: \(status.stringValue)"] }
+
+        let downRight = MouseGesture([.down, .right])!
+        choose(downRight, for: .nextTab)
+        guard saved?.gesture(for: .nextTab) == downRight, status.stringValue.isEmpty,
+              popup(.previousTab)?.item(at: MouseGesture.all.firstIndex(of: right)!)?.isEnabled == true
+        else { return ["moving Next Tab to ↓→ was not saved or did not free →"] }
+
+        checkbox(.releaseTab)?.performClick(nil)
+        guard let release = saved?.gesture(for: .releaseTab),
+              saved?.conflictingAction(for: release, excluding: .releaseTab) == nil,
+              popup(.releaseTab)?.isEnabled == true, popup(.releaseTab)?.titleOfSelectedItem == release.symbol
+        else { return ["turning on Release Tab did not give it a free gesture: \(String(describing: saved))"] }
+
+        for (action, direction) in zip(paneActions, [MouseGestureDirection.up, .down, .right]) {
+            checkbox(action)?.performClick(nil)
+            let gesture = MouseGesture([.left, direction])!
+            choose(gesture, for: action)
+            guard saved?.action(for: gesture.strokes) == action, checkbox(action)?.state == .on,
+                  popup(action)?.isEnabled == true, popup(action)?.titleOfSelectedItem == gesture.symbol,
+                  status.stringValue.isEmpty
+            else { return ["assigning a gesture to \(action) was not saved or shown in the settings"] }
+        }
+
+        guard let reset = checkboxes.first(where: { $0.title == L("デフォルトに戻す") }) else {
+            return ["mouse gesture settings had no reset button"]
+        }
+        reset.performClick(nil)
+        var expected = MouseGestureConfiguration.defaults
+        expected.isEnabled = true
+        guard saved == expected, checkbox(.releaseTab)?.state == .off, popup(.nextTab)?.titleOfSelectedItem == "→",
+              paneActions.allSatisfy({
+                  checkbox($0)?.state == .off && popup($0)?.isEnabled == false && popup($0)?.selectedItem == nil
+              })
+        else { return ["resetting mouse gestures did not restore the defaults: \(String(describing: saved))"] }
         return []
     }
 

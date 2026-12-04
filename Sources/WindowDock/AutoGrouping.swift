@@ -96,6 +96,8 @@ final class AutoGroupCoordinator {
     var readsWindowsInBackground = true
     /// Returns nil when the user cancels, otherwise whether to add the windows that are already open.
     var confirm: (AutoGroupConfirmation) -> Bool? = AutoGroupCoordinator.confirmWithAlert
+    /// Whether a collected window's tab is selected and its window focused, as if its tab were clicked.
+    var selectsAddedWindows = true
     private var watches: [pid_t: Watch] = [:]
     private var notificationObservers: [NSObjectProtocol] = []
     private var nextPoll = Date.distantPast
@@ -319,7 +321,7 @@ final class AutoGroupCoordinator {
                   !access.isFullScreen(candidate.element)
             else { continue }
             do {
-                try target.addAutomatically(candidate)
+                try target.addAutomatically(candidate, selecting: selectsAddedWindows)
             } catch {
                 Self.logger.error("Could not collect a new window: \(error.localizedDescription, privacy: .public)")
                 guard !watch.reportedFailure else { continue }
@@ -338,7 +340,8 @@ final class AutoGroupCoordinator {
             open.map { .init(workspace: .open(ObjectIdentifier($0)), bundleIDs: $0.autoGroupBundleIDs) }
                 + closedWorkspaces().filter { !names.contains($0.name) }.map {
                     .init(workspace: .closed($0.name), bundleIDs: $0.autoGroupBundleIDs ?? [])
-                })
+                }
+        )
     }
 
     private func name(of workspace: WorkspaceKey) -> String {
@@ -380,7 +383,8 @@ final class AutoGroupCoordinator {
         if !moves.isEmpty || existing > 0 {
             let request = AutoGroupConfirmation(
                 workspace: controller.name, applications: ids.map(AutoGroupApplication.name), moves: moves,
-                existingWindowCount: existing)
+                existingWindowCount: existing
+            )
             guard let answer = confirm(request) else { return false }
             includeExisting = answer
         }
@@ -411,7 +415,8 @@ final class AutoGroupCoordinator {
     private func reportUnidentified(_ names: [String], in controller: WorkspaceController) {
         guard !names.isEmpty else { return }
         controller.showNotice(.attention(L(
-            "%@ は識別できないため、新しいウィンドウを自動で追加できません。", ListFormatter.localizedString(byJoining: names))))
+            "%@ は識別できないため、新しいウィンドウを自動で追加できません。", ListFormatter.localizedString(byJoining: names)
+        )))
     }
 
     /// Makes the workspace collect exactly these apps; unchecked apps keep their tabs.
@@ -428,7 +433,8 @@ final class AutoGroupCoordinator {
         save(controller)
         if added.isEmpty {
             controller.showNotice(.information(L(
-                "%@の自動追加を止めました。追加済みのタブは残ります。", AutoGroupApplication.names(removed))))
+                "%@の自動追加を止めました。追加済みのタブは残ります。", AutoGroupApplication.names(removed)
+            )))
         }
         return true
     }
@@ -462,7 +468,8 @@ final class AutoGroupCoordinator {
             controller.showNotice(.attention(L("新しいウィンドウを自動で追加するにはアクセシビリティ権限が必要です。")))
         } else {
             controller.showNotice(.information(L(
-                "%@で新しく開いたウィンドウを、このワークスペースに追加します。", AutoGroupApplication.names(ids))))
+                "%@で新しく開いたウィンドウを、このワークスペースに追加します。", AutoGroupApplication.names(ids)
+            )))
         }
         return true
     }
@@ -473,7 +480,8 @@ final class AutoGroupCoordinator {
         controller.autoGroupBundleIDs.removeAll { $0 == bundleID }
         save(controller)
         controller.showNotice(.information(L(
-            "%@の自動追加を止めました。追加済みのタブは残ります。", AutoGroupApplication.name(bundleID))))
+            "%@の自動追加を止めました。追加済みのタブは残ります。", AutoGroupApplication.name(bundleID)
+        )))
     }
 
     // MARK: Choosing apps
@@ -523,7 +531,8 @@ final class AutoGroupCoordinator {
         let alert = NSAlert()
         alert.messageText = L("新しいウィンドウを自動で追加するアプリ")
         alert.informativeText = L(
-            "チェックしたアプリで今後開いたウィンドウを「%@」に追加します。チェックを外しても、追加済みのタブは残ります。", controller.name)
+            "チェックしたアプリで今後開いたウィンドウを「%@」に追加します。チェックを外しても、追加済みのタブは残ります。", controller.name
+        )
         alert.accessoryView = list
         alert.addButton(withTitle: L("保存"))
         alert.addButton(withTitle: L("キャンセル"))
@@ -559,7 +568,8 @@ final class AutoGroupCoordinator {
         }
         alert.informativeText = lines.joined(separator: "\n")
         let existing = NSButton(
-            checkboxWithTitle: L("今開いている%d件も追加", request.existingWindowCount), target: nil, action: nil)
+            checkboxWithTitle: L("今開いている%d件も追加", request.existingWindowCount), target: nil, action: nil
+        )
         existing.state = .off
         if request.existingWindowCount > 0 {
             existing.frame = NSRect(origin: .zero, size: existing.fittingSize)

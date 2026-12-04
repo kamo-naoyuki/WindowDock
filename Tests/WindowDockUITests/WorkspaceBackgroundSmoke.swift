@@ -41,10 +41,12 @@ enum WorkspaceBackgroundSmoke {
     @MainActor
     static func main() {
         let application = NSApplication.shared
-        if CommandLine.arguments.contains("--activation-helper") || CommandLine.arguments
-            .contains("--resizable-helper") {
+        let helperArguments = ["--activation-helper", "--resizable-helper", "--client-drag-helper"]
+        if CommandLine.arguments.contains(where: helperArguments.contains) {
+            let clientDrag = CommandLine.arguments.contains("--client-drag-helper")
             WindowSessionSmoke.runActivationHelper(
-                application, resizable: CommandLine.arguments.contains("--resizable-helper")
+                application, resizable: clientDrag || CommandLine.arguments.contains("--resizable-helper"),
+                clientDrag: clientDrag
             )
             application.run()
             return
@@ -61,7 +63,11 @@ enum WorkspaceBackgroundSmoke {
                 (try? WindowAccess.value($0, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole
             }
             let scan = WindowAccess.scan()
-            let found = scan.windows.filter { $0.application.processIdentifier == finder.processIdentifier }
+            // Windows on other desktops are found apart from AXWindows; compare only the listed ones.
+            let found = scan.windows.filter { candidate in
+                candidate.application.processIdentifier == finder.processIdentifier
+                    && elements.contains { CFEqual($0, candidate.element) }
+            }
             guard !scan.failedApplications.contains(finder.localizedName ?? "App"),
                   found.count == expected.count,
                   expected.allSatisfy({ element in found.contains { CFEqual(element, $0.element) } })
@@ -91,6 +97,19 @@ enum WorkspaceBackgroundSmoke {
             application.run()
             return
         }
+        if CommandLine.arguments.contains("--space-transfer-only") {
+            DispatchQueue.main.async {
+                let failures = SpaceTransferSmoke.run()
+                if let previous { _ = previous.activate(options: []) }
+                for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
+                if failures.isEmpty {
+                    print("PASS: a window carried to another desktop leaves its workspace and other windows behind")
+                }
+                exit(failures.isEmpty ? 0 : 1)
+            }
+            application.run()
+            return
+        }
         if CommandLine.arguments.contains("--stage-manager-only") {
             DispatchQueue.main.async {
                 let failures = WorkspaceActivationSmoke.runStageManagerChecks()
@@ -110,6 +129,8 @@ enum WorkspaceBackgroundSmoke {
             let nestedOnly = CommandLine.arguments.contains("--nested-split-only")
             let focusOnly = CommandLine.arguments.contains("--focus-sync-only")
             let refitOnly = CommandLine.arguments.contains("--window-refit-only")
+            let spacesOnly = CommandLine.arguments.contains("--spaces-only")
+            let spaceCycleOnly = CommandLine.arguments.contains("--space-cycle-only")
             let windowFollowOnly = CommandLine.arguments.contains("--window-follow-only")
             let constraintOnly = CommandLine.arguments.contains("--constraint-notice-only")
             let enhancedUIOnly = CommandLine.arguments.contains("--enhanced-ui-only")
@@ -121,10 +142,24 @@ enum WorkspaceBackgroundSmoke {
             let tabSearchOnly = CommandLine.arguments.contains("--tab-search-only")
             let tabWheelOnly = CommandLine.arguments.contains("--tab-wheel-only")
             let tabPreviewOnly = CommandLine.arguments.contains("--tab-preview-only")
+            let tabPreviewHoverOnly = CommandLine.arguments.contains("--tab-preview-hover-only")
+            let mouseGestureOnly = CommandLine.arguments.contains("--mouse-gesture-only")
             let failures: [String]
-            if tabPreviewOnly {
+            if mouseGestureOnly {
+                failures = WindowSessionSmoke.runMouseGestureChecks()
+            } else if tabPreviewHoverOnly {
+                failures = WindowSessionSmoke.runTabPreviewHoverChecks()
+            } else if spaceCycleOnly {
+                failures = WindowSessionSmoke.runOtherSpaceScanChecks(cycleTabs: true)
+            } else if spacesOnly {
+                failures = WindowSessionSmoke.runOtherSpaceChecks() + WindowSessionSmoke.runOtherSpaceScanChecks()
+                    + WindowSessionSmoke.runSpaceWorkspaceGroupChecks()
+            } else if tabPreviewOnly {
                 failures = WindowSessionSmoke.runTabPreviewPanelChecks()
+                    + WindowSessionSmoke.runTabPreviewHoverChecks()
                     + WindowSessionSmoke.runTabHoverSwitchPolicyChecks()
+                    + WindowSessionSmoke.runTabOverviewChecks()
+                    + WindowSessionSmoke.runTabOverviewKeyChecks()
             } else if tabWheelOnly {
                 failures = WindowSessionSmoke.runTabWheelChecks() + WindowSessionSmoke.runTabWheelRoutingChecks()
             } else if tabSearchOnly {
@@ -162,7 +197,8 @@ enum WorkspaceBackgroundSmoke {
                 failures = WindowSessionSmoke.runConstraintNoticeChecks()
                     + WindowSessionSmoke.runConstraintCollapseChecks()
             } else if refitOnly {
-                failures = WindowSessionSmoke.runDisplacedWindowChecks() + WindowSessionSmoke
+                failures = WindowSessionSmoke.runOtherSpaceChecks() + WindowSessionSmoke
+                    .runDisplacedWindowChecks() + WindowSessionSmoke
                     .runWindowEventRefitChecks() + WindowSessionSmoke.runWindowEventReturnPolicyChecks()
                     + WindowSessionSmoke.runClosedWindowSyncChecks() + WindowSessionSmoke.runActivationRefitChecks()
             } else if focusOnly {
@@ -197,6 +233,7 @@ enum WorkspaceBackgroundSmoke {
                         + checkGridLayout() + checkTabMoveRouting() + checkNativeWindowDrops()
                         + checkPaneApertureEvents() + checkApertureShadow()
                         + checkAudioIndicatorLayout() + WindowSessionSmoke.runAudioIndicatorChecks()
+                        + WindowSessionSmoke.runOtherSpaceChecks()
                         + checkAudioPlaybackDetection()
             }
             if let previous {
@@ -205,7 +242,13 @@ enum WorkspaceBackgroundSmoke {
             }
             if failures.isEmpty {
                 print(
-                    CommandLine.arguments.contains("--new-tab-only")
+                    mouseGestureOnly
+                        ? "PASS: mouse gestures and their actions, replayed right clicks and pass-through presses"
+                        : spaceCycleOnly
+                        ? "PASS: next and previous tab switched desktops and focused the helper windows"
+                        : spacesOnly
+                        ? "PASS: Space membership, suspended window following, tab indicators, return to panes, scanning other desktops and workspaces sharing tabs across desktops"
+                        : CommandLine.arguments.contains("--new-tab-only")
                         ? "PASS: inline start pages, selection, replacement, failure and closing"
                         : paneGroupOnly
                         ? "PASS: combined pane tabs, switching, ungrouping and persistence"

@@ -32,7 +32,8 @@ enum InstalledApplications {
                 .flatMap { MDItemCopyAttribute($0, kMDItemLastUsedDate) as? Date }
             let activated = bundle.bundleIdentifier.flatMap { usage[$0] }
             apps.append(LauncherApplication(url: url, name: files.displayName(atPath: url.path),
-                                            lastUsed: [opened, activated].compactMap { $0 }.max()))
+                                            lastUsed: [opened, activated].compactMap { $0 }.max(),
+                                            bundleIdentifier: bundle.bundleIdentifier))
         }
 
         // Prefer the running copy. This also includes Finder, which isn't in an Applications folder.

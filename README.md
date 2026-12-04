@@ -2,11 +2,13 @@
 
 Bring windows from different Mac apps together as tabs, just like in a browser.
 
-![WindowDock screenshot](docs/screenshot.png)
+![WindowDock screenshot](docs/screenshot.png
 
 ## Install
 
 On macOS 13 or later, download the DMG from [Releases](https://github.com/kamo-naoyuki/WindowDock/releases/latest), drag WindowDock to Applications, and open it. Allow WindowDock to manage windows in **System Settings → Privacy & Security → Accessibility**. Screen Recording is optional and enables window previews.
+
+WindowDock uses Accessibility permission to read window information and move, resize, and bring other apps' windows to the front. Its source code is available on [GitHub](https://github.com/kamo-naoyuki/WindowDock) for anyone to review.
 
 ### Build from source
 
@@ -22,12 +24,75 @@ open dist/WindowDock.app
 ## Use
 
 - **Add a window:** Drag it onto the tab bar, or click **+** and pick a window.
-- **Switch windows:** Click a tab or press **Control+Tab** for the next one. Switching to another tab’s window from
-  the Dock or by clicking the window also selects its tab and briefly shows the tab bar if it’s set to auto-hide.
+- **Search from a new tab:** Type an app, window, or workspace name. Each result is labeled: select a **Registered Tab**
+  to switch to it, an **Unregistered Window** to add it, or an **App Not Running** to launch it and add its window.
+  A **Running App** result opens a new window, even if its last window was closed. Press Return for the first match.
+  **⌘F** searches registered tabs by default. To search the same windows and apps as a new tab, enable
+  **Settings → Include Unregistered Windows and Apps in Find Window**.
+- **Switch windows:** Click a tab, or use **Control+Tab** (next) and **Control+Shift+Tab** (previous) to cycle through
+  the workspace’s tabs in order. If a tab’s window is on another desktop, you switch to that desktop.
+  Switching to another tab’s window from the Dock or by clicking the window also selects its tab and briefly shows
+  the tab bar if it’s set to auto-hide. To change how long it stays visible, go to **Settings → Tab Bar Auto-Hide
+  Delay (Seconds)…**. Leave the field blank for the defaults: 0.8 seconds after the pointer leaves and 1.5 seconds
+  after switching tabs.
+  While dragging a file or text, hold it over a tab to switch to that window and drop it there, like Finder’s
+  spring-loaded folders.
+- **See all tabs at once:** Hold **Control+Shift** for a moment to spread thumbnails of the workspace's other tabs
+  over it. Press the number shown on a thumbnail (still holding Control+Shift) or click it to switch; release the
+  keys to close. While holding Control+Shift you can also pick a thumbnail with the arrow keys, then press Return or
+  release the keys to switch to it; Esc closes the thumbnails without switching. Thumbnails of windows on another
+  desktop show the same overlapping-rectangles icon as their tabs.
+  Turn the thumbnails off or change how long to hold in **Keyboard Shortcuts** settings.
+- **Mouse gestures:** Turn on **Use Mouse Gestures** in **Settings → Mouse Gestures…**, then hold the right button
+  over a workspace or one of its windows, drag, and release. By default ← and → switch to the previous and next tab,
+  ↑ returns to the previously used tab, ↓ opens a new tab, and ↑← / ↑→ switch to the previous and next workspace.
+  In the same settings you can turn each action on or off and give it any one- or two-stroke gesture, including
+  pane switching, window search, adding or releasing windows, and minimizing or maximizing the workspace.
+  You can also assign gestures to split the current pane left/right or top/bottom, or remove all splits and return
+  to one pane; these three actions have no gesture by default. A right-click without dragging still opens the context
+  menu when you release it. Hold ⌘, ⌥, ⌃ or ⇧ to right-drag inside an app as usual.
 - **Snap a workspace:** Drag its title bar to the left or right screen edge to fill half the screen, or to the top edge
   to fill the available screen area. A translucent preview appears before you release. With **When moving a window
   directly → Move the workspace with it**, dragging one of its windows to a screen edge snaps the workspace too;
   drag that window away again to get back the workspace's earlier size.
 - **See two windows side by side:** Right-click the active tab and choose **Pane → Split Left and Right**.
+- **Windows on other desktops:** When you go to another desktop that holds some of a workspace's windows, the
+  workspace appears there too with the same tabs, and its panes show the windows on that desktop. An
+  overlapping-rectangles icon marks tabs whose windows are on another desktop; click one to switch to that desktop.
+  The workspace leaves a desktop once none of its windows remain there, and closing it on any desktop closes it
+  everywhere. **+** and restoring saved tabs also find windows on other desktops.
+
+## Features
+
+- **Tabs for windows from any app**, mixed freely in one tab bar
+- **Move, resize, maximize, or snap the workspace** and its windows together
+- Move a tabbed window directly to move the whole workspace with it or put the window back in its pane
+- **Split panes up to 4×4**, including nested splits, with draggable dividers and one-click equalizing
+- **Combine shown panes into one tab** and return to the same split later
+- **Pin a pane** to keep it in view while switching tabs; pin tabs to the front of the tab bar
+- **Multiple workspaces:** rename, merge, move tabs between them, or drag a tab out to start a new one
+- **Restore workspaces and tabs** the next time you open WindowDock; reopen closed workspaces
+- Automatically add new windows from apps you choose to a workspace and switch to their tabs; to keep them in the
+  background, turn off **Settings → Switch to tabs of automatically added windows**
+- **+** opens a new window of any installed app, launching it if needed, and adds it as a tab
+- **Find any window, tab, or workspace by name** (**⌘F**)
+- Customizable keyboard shortcuts for tabs, panes, and workspaces, including next tab, tab by number, and previously used tab
+- Hold **Control+Shift** to see thumbnails of the other tabs and pick one with the arrow keys
+- Optional right-button mouse gestures you can assign to actions
+- Hover a tab to preview its window or, optionally, to switch to it; scroll over the tab bar to switch tabs and
+  Shift-scroll to reorder them
+- Hold a dragged file or text over a tab to switch to that window and drop it there
+- **Audio indicators on tabs**, including window-level detection in Chrome and other Chromium browsers
+  (macOS 14.4 or later)
+- Clicking a window or its app in the Dock selects its tab
+- **Works across Mac desktops** and with Stage Manager
+- Tab bar on any edge of the workspace, with auto-hide, icon-only or compact tabs, two rows when crowded, and
+  adjustable opacity
+- Browser-style tab commands: sort by app or window name, and release or close tabs to the left, to the right, or
+  all others
+- **Windows stay the apps' own windows** and return to their original positions when released or when you quit
+- English, Japanese, Chinese, Korean, and Spanish
+- Automatic updates
+- Free and open source; macOS 13 or later
 
 [MIT License](LICENSE)

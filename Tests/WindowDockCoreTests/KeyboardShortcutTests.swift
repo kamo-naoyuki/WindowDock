@@ -52,6 +52,32 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertFalse(decoded.revealTabBarWithControlShift)
     }
 
+    func testTabOverviewSettingsDefaultForOldDataRoundTripAndClamp() throws {
+        let old = try JSONDecoder().decode(
+            KeyboardShortcutConfiguration.self, from: Data(#"{"revealTabBarWithControlShift":true}"#.utf8)
+        )
+        XCTAssertTrue(old.showTabOverview)
+        XCTAssertEqual(old.tabOverviewDelay, 0.4)
+
+        var configuration = KeyboardShortcutConfiguration.defaults
+        configuration.showTabOverview = false
+        configuration.tabOverviewDelay = 1.2
+        let decoded = try JSONDecoder().decode(
+            KeyboardShortcutConfiguration.self, from: JSONEncoder().encode(configuration)
+        )
+        XCTAssertFalse(decoded.showTabOverview)
+        XCTAssertEqual(decoded.tabOverviewDelay, 1.2)
+
+        configuration.tabOverviewDelay = -1
+        XCTAssertEqual(configuration.tabOverviewDelay, 0)
+        configuration.tabOverviewDelay = 99
+        XCTAssertEqual(configuration.tabOverviewDelay, 3)
+        let stored = try JSONDecoder().decode(
+            KeyboardShortcutConfiguration.self, from: Data(#"{"tabOverviewDelay":-5}"#.utf8)
+        )
+        XCTAssertEqual(stored.tabOverviewDelay, 0)
+    }
+
     func testRejectsReservedShortcutsAndAllowsModifiedShortcuts() {
         XCTAssertFalse(KeyboardShortcut(keyCode: 12, modifiers: .command, characters: "q").isValid)
         XCTAssertFalse(KeyboardShortcut(keyCode: 49, modifiers: .command, characters: " ").isValid)

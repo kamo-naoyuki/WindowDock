@@ -109,14 +109,31 @@ public struct KeyboardShortcutConfiguration: Codable, Equatable {
     public private(set) var bindings: [String: KeyboardShortcut]
     public private(set) var disabledActions: Set<String>
     public var revealTabBarWithControlShift: Bool
+    /// Holding Control+Shift also spreads thumbnails of the other tabs over the workspace.
+    public var showTabOverview: Bool
+    /// Seconds Control+Shift is held before the thumbnails appear.
+    public var tabOverviewDelay: Double {
+        didSet { tabOverviewDelay = Self.clampedTabOverviewDelay(tabOverviewDelay) }
+    }
+
+    public static let defaultTabOverviewDelay = 0.4
+    public static let tabOverviewDelayRange = 0.0 ... 3.0
 
     public init(
         bindings: [String: KeyboardShortcut] = [:], disabledActions: Set<String> = [],
-        revealTabBarWithControlShift: Bool = true
+        revealTabBarWithControlShift: Bool = true, showTabOverview: Bool = true,
+        tabOverviewDelay: Double = Self.defaultTabOverviewDelay
     ) {
         self.bindings = bindings
         self.disabledActions = disabledActions
         self.revealTabBarWithControlShift = revealTabBarWithControlShift
+        self.showTabOverview = showTabOverview
+        self.tabOverviewDelay = Self.clampedTabOverviewDelay(tabOverviewDelay)
+    }
+
+    private static func clampedTabOverviewDelay(_ delay: Double) -> Double {
+        guard delay.isFinite else { return defaultTabOverviewDelay }
+        return min(max(delay, tabOverviewDelayRange.lowerBound), tabOverviewDelayRange.upperBound)
     }
 
     public static var defaults: Self {
@@ -170,6 +187,8 @@ public struct KeyboardShortcutConfiguration: Codable, Equatable {
         case bindings
         case disabledActions
         case revealTabBarWithControlShift
+        case showTabOverview
+        case tabOverviewDelay
     }
 
     public init(from decoder: Decoder) throws {
@@ -178,6 +197,10 @@ public struct KeyboardShortcutConfiguration: Codable, Equatable {
         disabledActions = try container.decodeIfPresent(Set<String>.self, forKey: .disabledActions) ?? []
         revealTabBarWithControlShift =
             try container.decodeIfPresent(Bool.self, forKey: .revealTabBarWithControlShift) ?? true
+        showTabOverview = try container.decodeIfPresent(Bool.self, forKey: .showTabOverview) ?? true
+        tabOverviewDelay = Self.clampedTabOverviewDelay(
+            try container.decodeIfPresent(Double.self, forKey: .tabOverviewDelay) ?? Self.defaultTabOverviewDelay
+        )
         for (action, shortcut) in KeyboardShortcutAction.defaults where bindings[action.rawValue] == nil {
             bindings[action.rawValue] = shortcut
         }

@@ -4,10 +4,37 @@ import WindowDockCore
 
 final class WorkspaceWindow: NSWindow {
     private(set) var isApplyingWorkspaceFrame = false
+    /// Set while the user moves or resizes the workspace itself with the mouse.
+    var isTrackingUserFrameChange = false
     var onWorkspaceFrameChange: (() -> Void)?
+    /// Set while none of the workspace's windows are on its desktop. Ordering it in would show its empty frame there,
+    /// or, while another desktop is shown, switch to its desktop, so every request to order it in is ignored.
+    var holdsOrderedOut = false {
+        didSet { if holdsOrderedOut, !oldValue { orderOut(nil) } }
+    }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    override func orderFront(_ sender: Any?) {
+        if !holdsOrderedOut { super.orderFront(sender) }
+    }
+
+    override func orderFrontRegardless() {
+        if !holdsOrderedOut { super.orderFrontRegardless() }
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        if !holdsOrderedOut { super.makeKeyAndOrderFront(sender) }
+    }
+
+    override func orderBack(_ sender: Any?) {
+        if !holdsOrderedOut { super.orderBack(sender) }
+    }
+
+    override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+        if place == .out || !holdsOrderedOut { super.order(place, relativeTo: otherWin) }
+    }
 
     override init(
         contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing backingStoreType: NSWindow.BackingStoreType,
@@ -19,15 +46,22 @@ final class WorkspaceWindow: NSWindow {
     }
 
     private static var mousePassThroughMonitors: [Any] = []
+    /// The drag pasteboard's change count when another application took the last press; a change since then means
+    /// that application started a drag and drop session.
+    private static var dragPasteboardCountAtForeignPress: Int?
+    private static var followsForeignDragAndDrop = false
 
     /// The window server treats a titled, resizable window as solid even where it is transparent, so it would take
     /// scrolling, hovering and clicks from the pane windows shown through its apertures.
     private var blocksTransparentMouseEvents: Bool { styleMask.isSuperset(of: [.titled, .resizable]) }
 
     /// Lets mouse events reach the pane window beneath an aperture while the pointer is over it. The state never
-    /// changes while a button is down, so a drag keeps going to the window it started in.
+    /// changes while a button is down, so a drag keeps going to the window it started in, except for another
+    /// application's drag and drop: the window under the pointer receives it, so the workspace's tabs must take it
+    /// over the tab bar, e.g. a file from a pane's Finder springing a tab open, and the panes beneath apertures.
     func updateMousePassThrough(at screenPoint: NSPoint = NSEvent.mouseLocation) {
-        guard blocksTransparentMouseEvents, NSEvent.pressedMouseButtons == 0 else { return }
+        guard blocksTransparentMouseEvents, NSEvent.pressedMouseButtons == 0 || Self.followsForeignDragAndDrop
+        else { return }
         Self.monitorMousePassThrough()
         let passes = (contentView as? WorkspaceBackgroundView)?.passesMouseEvents(at: screenPoint) == true
         guard ignoresMouseEvents != passes else { return }
@@ -40,22 +74,56 @@ final class WorkspaceWindow: NSWindow {
     /// workspace ignores the mouse, so follow them all to notice the pointer entering or leaving an aperture.
     private static func monitorMousePassThrough() {
         guard mousePassThroughMonitors.isEmpty else { return }
+        let presses: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let drags: NSEvent.EventTypeMask = [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         let events: NSEvent.EventTypeMask = [
             .mouseMoved, .mouseEntered, .mouseExited, .scrollWheel, .leftMouseUp, .rightMouseUp, .otherMouseUp,
         ]
         let update = {
             MainActor.assumeIsolated {
+                if NSEvent.pressedMouseButtons == 0 { followsForeignDragAndDrop = false }
                 let point = NSEvent.mouseLocation
                 for case let window as WorkspaceWindow in NSApp.windows {
                     window.updateMousePassThrough(at: point)
+                    if followsForeignDragAndDrop {
+                        (window.contentView as? WorkspaceChromeView)?.updateSpringLoad(
+                            at: point, pasteboard: NSPasteboard(name: .drag)
+                        )
+                    }
                 }
             }
+        }
+        // Dragged events go only to the application that took the press, so the global monitor sees just others'.
+        let followForeignDrag = { (event: NSEvent) in
+            let follows = MainActor.assumeIsolated { () -> Bool in
+                if presses.contains(NSEvent.EventTypeMask(type: event.type)) {
+                    followsForeignDragAndDrop = false
+                    dragPasteboardCountAtForeignPress = NSPasteboard(name: .drag).changeCount
+                    return false
+                }
+                if !followsForeignDragAndDrop, let count = dragPasteboardCountAtForeignPress,
+                   NSPasteboard(name: .drag).changeCount != count {
+                    followsForeignDragAndDrop = true
+                }
+                return followsForeignDragAndDrop
+            }
+            if follows { update() }
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { _ in update() }) {
             mousePassThroughMonitors.append(global)
         }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: events, handler: { event in
-            update()
+        if let foreign = NSEvent.addGlobalMonitorForEvents(matching: presses.union(drags), handler: followForeignDrag) {
+            mousePassThroughMonitors.append(foreign)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: events.union(presses), handler: { event in
+            if presses.contains(NSEvent.EventTypeMask(type: event.type)) {
+                MainActor.assumeIsolated {
+                    followsForeignDragAndDrop = false
+                    dragPasteboardCountAtForeignPress = nil
+                }
+            } else {
+                update()
+            }
             return event
         }) {
             mousePassThroughMonitors.append(local)
@@ -97,11 +165,23 @@ final class WorkspaceWindow: NSWindow {
 
     private var preparingFrameChange = false
 
+    /// AppKit reports a move of a window the server can't drag, made while the button is down, to Dock as the user
+    /// dragging that window, so that holding it at a screen edge carries it to the next desktop. AppKit decides this
+    /// with a flag that a control or tracking loop taking the release leaves set, e.g. after a tab click, so moving the
+    /// workspace along with another window being dragged would let Dock carry the workspace instead. Only the user's
+    /// own drag of the workspace is reported.
+    private func withoutDockDrag(_ change: () -> Void) {
+        guard !isMovable, !isTrackingUserFrameChange, NSEvent.pressedMouseButtons & 1 != 0 else { return change() }
+        isMovable = true
+        defer { isMovable = false }
+        change()
+    }
+
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
         guard !preparingFrameChange, !isApplyingWorkspaceFrame,
               frameRect != frame, let workspace = contentView as? WorkspaceBackgroundView
         else {
-            super.setFrame(frameRect, display: flag)
+            withoutDockDrag { super.setFrame(frameRect, display: flag) }
             return
         }
         preparingFrameChange = true
@@ -110,14 +190,14 @@ final class WorkspaceWindow: NSWindow {
             workspace.finishFrameChange()
             preparingFrameChange = false
         }
-        super.setFrame(frameRect, display: flag)
+        withoutDockDrag { super.setFrame(frameRect, display: flag) }
     }
 
     override func setFrameOrigin(_ point: NSPoint) {
         guard !preparingFrameChange, !isApplyingWorkspaceFrame,
               point != frame.origin, let workspace = contentView as? WorkspaceBackgroundView
         else {
-            super.setFrameOrigin(point)
+            withoutDockDrag { super.setFrameOrigin(point) }
             return
         }
         preparingFrameChange = true
@@ -126,7 +206,7 @@ final class WorkspaceWindow: NSWindow {
             workspace.finishFrameChange()
             preparingFrameChange = false
         }
-        super.setFrameOrigin(point)
+        withoutDockDrag { super.setFrameOrigin(point) }
     }
 
     func toggleMaximize() { zoom(nil) }
@@ -276,6 +356,8 @@ class WorkspaceBackgroundView: NSView {
 
     private func trackFrameChange(with event: NSEvent, edges: WorkspaceResizeEdges, startMouse: NSPoint) {
         guard let window = window as? WorkspaceWindow else { return }
+        window.isTrackingUserFrameChange = true
+        defer { window.isTrackingUserFrameChange = false }
         onFrameInteractionBegin?()
         if edges.isEmpty, event.clickCount == 2 {
             window.toggleMaximize()

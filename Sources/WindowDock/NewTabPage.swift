@@ -13,6 +13,7 @@ struct NewTabPage: View {
     var isAvailable: (WindowCandidate) -> Bool
     var launch: (URL) async throws -> [WindowCandidate]
     var choose: ([WindowCandidate]) -> Bool
+    var searchItems: () -> [WindowSearchItem] = { [] }
     /// Chooses an item of an installed app's Dock menu and returns the new windows it opened.
     var chooseDockMenuItem: (DockMenuPath, [DockMenuItem], URL) async throws -> [WindowCandidate] = { _, _, _ in [] }
     var applications: () async -> [LauncherApplication] = InstalledApplications.load
@@ -40,30 +41,31 @@ struct NewTabPage: View {
     @State private var loading = true
     @State private var needsPermission = false
     @State private var previews: WindowThumbnails?
+    @State private var query = ""
+    @State private var runningApps = NSWorkspace.shared.runningApplications
 
     var body: some View {
-        ScrollView {
+        let filter = WindowSearchQuery(query)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text(restoration.map { L("「%@」のタブを復元", $0.workspace.name) } ?? L("開いているウィンドウ")).font(.headline)
-                    Spacer()
-                    if let restoration {
-                        Button(L("復元しない"), action: restoration.skip).keyboardShortcut(.cancelAction).hoverGlow()
-                    }
-                    Button { request = Request() } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }.hoverGlow().help(L("一覧を更新")).accessibilityLabel(L("一覧を更新"))
+                if restoration == nil {
+                    searchFieldAndResults(for: filter)
+                    Divider()
                 }
+                if filter.isEmpty { windowListHeader }
                 if restoration != nil {
                     Text(L("前回のタブに一致するウィンドウが選択されています。復元するウィンドウを確認してください。"))
                         .foregroundStyle(.secondary)
                 }
-                if loading { ProgressView().controlSize(.small) }
+                if loading || (!filter.isEmpty && apps == nil) { ProgressView().controlSize(.small) }
                 if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+                else if filter.isEmpty && !loading && choices.isEmpty && request.apps.isEmpty {
+                    Text(L("追加できるウィンドウがありません。")).foregroundStyle(.secondary)
+                }
                 if needsPermission {
                     Button(L("権限設定")) { access.requestPermission() }.hoverGlow()
                 }
-                if !choices.isEmpty, previews == nil {
+                if filter.isEmpty, !choices.isEmpty, previews == nil {
                     Button(L("画面収録を許可してプレビューを表示…")) {
                         if CGRequestScreenCaptureAccess() {
                             request = Request()
@@ -76,12 +78,12 @@ struct NewTabPage: View {
                         }
                     }.controlSize(.small).hoverGlow()
                 }
-                if !choices.isEmpty {
+                if filter.isEmpty, !choices.isEmpty {
                     WindowChoiceGrid(windows: choices, previews: previews, restoring: initialSelection,
                                      selected: preselected, choose: choose)
                         .id(listID)
                 }
-                if restoration == nil {
+                if filter.isEmpty, restoration == nil {
                     if autoGroup.isAvailable, !autoGroup.bundleIDs.isEmpty { AutoGroupSection(model: autoGroup) }
                     launchActions
                 }
@@ -90,6 +92,24 @@ struct NewTabPage: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .task(id: request) { await load(request) }
         .task(id: dockMenuChoice) { await perform(dockMenuChoice) }
+        .task(id: request.id) {
+            guard restoration == nil, request.apps.isEmpty else { return }
+            let installed = await applications()
+            if !Task.isCancelled { apps = installed }
+        }
+    }
+
+    private var windowListHeader: some View {
+        HStack {
+            Text(restoration.map { L("「%@」のタブを復元", $0.workspace.name) } ?? L("開いているウィンドウ")).font(.headline)
+            Spacer()
+            if let restoration {
+                Button(L("復元しない"), action: restoration.skip).keyboardShortcut(.cancelAction).hoverGlow()
+            }
+            Button { request = Request() } label: {
+                Image(systemName: "arrow.clockwise")
+            }.hoverGlow().help(L("一覧を更新")).accessibilityLabel(L("一覧を更新"))
+        }
     }
 
     @ViewBuilder
@@ -114,10 +134,6 @@ struct NewTabPage: View {
             } else {
                 Text(L("起動できるアプリが見つかりませんでした。")).foregroundStyle(.secondary)
             }
-        }.task(id: request.id) {
-            guard request.apps.isEmpty else { return }
-            let installed = await applications()
-            if !Task.isCancelled { apps = installed }
         }
     }
 
@@ -155,9 +171,7 @@ struct NewTabPage: View {
     /// The open windows that can be added, and a note naming apps whose windows couldn't be read.
     private func scanWindows() async -> (windows: [WindowCandidate], note: String) {
         let scan = await Task.detached(priority: .userInitiated) { [scan = access.scan] in scan() }.value
-        let note = scan.failedApplications.isEmpty
-            ? "" : L("取得できなかったアプリ: %@", scan.failedApplications.joined(separator: L("、")))
-        return (scan.windows.filter(isAvailable), note)
+        return (scan.windows.filter(isAvailable), scan.failureNote)
     }
 
     private func show(_ windows: [WindowCandidate]) {
@@ -195,11 +209,7 @@ struct NewTabPage: View {
         let open = await scanWindows()
         guard !Task.isCancelled else { return }
         var candidates = open.windows
-        if !open.note.isEmpty {
-            message = open.note
-        } else if candidates.isEmpty {
-            message = L("追加できるウィンドウがありません。")
-        }
+        message = open.note
         if let saved = restoration?.workspace.windows {
             let sorted = await Task.detached(priority: .userInitiated) { [candidates, frame = access.frame] in
                 SavedLayout.restoreChoices(saved, among: candidates, frameOf: frame)
@@ -220,6 +230,48 @@ struct NewTabPage: View {
         } catch {
             if !(error is CancellationError), !Task.isCancelled { message = error.localizedDescription }
         }
+    }
+
+    private func searchResults(for filter: WindowSearchQuery) -> [WindowSearchItem] {
+        guard !filter.isEmpty else { return [] }
+        let additional = WindowSearchItem.additionalEntries(
+            windows: choices.filter(isAvailable), apps: apps ?? [], running: runningApps,
+            choose: { _ = choose([$0]) }, launch: { request = Request(apps: [$0]) }
+        )
+        return (searchItems() + additional).filter { $0.matches(filter) }
+    }
+
+    private func searchFieldAndResults(for filter: WindowSearchQuery) -> some View {
+        let results = searchResults(for: filter)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                TextField(L("アプリ名、ウィンドウ名、ワークスペース名で検索"), text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { if let first = results.first { select(first) } }
+                    .onExitCommand { query = "" }
+            }
+            if !filter.isEmpty, results.isEmpty, !loading, apps != nil {
+                Text(L("一致する項目がありません。")).foregroundStyle(.secondary)
+            }
+            ForEach(results.indices, id: \.self) { index in
+                let result = results[index]
+                Button { select(result) } label: {
+                    HStack {
+                        Text(verbatim: result.kind.category).font(.caption).foregroundStyle(.secondary).fixedSize()
+                        Text(verbatim: result.label).lineLimit(1)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(4).hoverGlow()
+                }.buttonStyle(.plain).help(result.label).accessibilityLabel(result.categorizedLabel)
+            }
+        }
+        .onReceive(NSWorkspace.shared.publisher(for: \.runningApplications)) { apps in
+            if runningApps != apps { runningApps = apps }
+        }
+    }
+
+    private func select(_ item: WindowSearchItem) {
+        query = ""
+        item.select()
     }
 }
 

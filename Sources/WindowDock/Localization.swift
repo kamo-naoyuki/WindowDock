@@ -106,6 +106,13 @@ private let translations: [String: [String]] = [
         "Control+Shift를 누르고 있는 동안 숨겨진 탭 막대 표시",
         "Mostrar la barra oculta al mantener Control+Shift",
     ],
+    "押し続けると他のタブのサムネイルを表示": [
+        "Keep holding to show thumbnails of other tabs",
+        "持续按住以显示其他标签的缩略图",
+        "계속 누르고 있으면 다른 탭의 미리보기 표시",
+        "Mantener pulsado para ver miniaturas de otras pestañas",
+    ],
+    "表示までの秒数": ["Delay (seconds)", "显示前的秒数", "표시까지의 초", "Segundos de espera"],
     "デフォルトに戻す": ["Restore Defaults", "恢复默认设置", "기본값으로 복원", "Restaurar valores por omisión"],
     "キーを押してください…": ["Press a key…", "请按下按键…", "키를 누르세요…", "Pulsa una tecla…"],
     "このキーは「%@」に割り当て済みです。": [
@@ -163,6 +170,10 @@ private let translations: [String: [String]] = [
         "Automatically delete workspaces when they become empty", "自动删除变为空的工作区",
         "비게 된 작업 공간 자동 삭제", "Eliminar automáticamente los espacios de trabajo cuando queden vacíos",
     ],
+    "自動で追加したウィンドウのタブに切り替える": [
+        "Switch to tabs of automatically added windows", "切换到自动添加的窗口的标签页",
+        "자동으로 추가된 창의 탭으로 전환", "Cambiar a las pestañas de las ventanas añadidas automáticamente",
+    ],
     "新しいワークスペースではタブバーを自動的に隠す": [
         "Automatically hide the tab bar in new workspaces", "在新工作区中自动隐藏标签栏",
         "새 작업 공간에서 탭 막대 자동으로 숨기기", "Ocultar automáticamente la barra de pestañas en espacios de trabajo nuevos",
@@ -186,6 +197,20 @@ private let translations: [String: [String]] = [
     "選択中のタブを解除": ["Release Selected Tab", "解除所选标签页", "선택한 탭 해제", "Liberar pestaña seleccionada"],
     "タブバーを自動的に隠す": [
         "Automatically Hide Tab Bar", "自动隐藏标签栏", "탭 막대 자동으로 숨기기", "Ocultar automáticamente la barra de pestañas",
+    ],
+    "タブバーを隠すまでの秒数": [
+        "Tab Bar Auto-Hide Delay (Seconds)", "标签栏自动隐藏延迟（秒）", "탭 막대를 숨기기까지의 시간(초)",
+        "Tiempo antes de ocultar la barra de pestañas (segundos)",
+    ],
+    "空欄で保存すると、ポインタが離れてから%@秒、タブ切り替え後は%@秒で隠れます。": [
+        "Leave blank to use the defaults: %@ seconds after the pointer leaves and %@ seconds after switching tabs.",
+        "留空并保存以使用默认值：指针移开后 %@ 秒，切换标签页后 %@ 秒。",
+        "비워 두고 저장하면 포인터가 떠난 후 %@초, 탭 전환 후 %@초 뒤에 숨깁니다.",
+        "Deja el campo vacío para usar los valores predeterminados: %@ segundos al retirar el puntero y %@ al cambiar de pestaña.",
+    ],
+    "0以上の秒数を入力してください。": [
+        "Enter a number of seconds greater than or equal to zero.", "请输入大于或等于零的秒数。",
+        "0 이상의 초 단위 숫자를 입력하세요.", "Introduce un número de segundos mayor o igual que cero.",
     ],
     "タブバーの位置": ["Tab Bar Position", "标签栏位置", "탭 막대 위치", "Posición de la barra de pestañas"],
     "タブにアイコンだけを表示する（ウィンドウ名を隠す）": [
@@ -251,6 +276,21 @@ private let translations: [String: [String]] = [
         "Search app, window, or workspace names", "搜索应用、窗口或工作区名称", "앱, 윈도우 또는 작업 공간 이름 검색",
         "Buscar nombres de apps, ventanas o espacios de trabajo"
     ],
+    "登録済みのタブ": ["Registered Tab", "已注册标签页", "등록된 탭", "Pestaña registrada"],
+    "未登録のウィンドウ": ["Unregistered Window", "未注册窗口", "등록되지 않은 윈도우", "Ventana sin registrar"],
+    "未起動のアプリ": ["App Not Running", "未运行的应用", "실행 중이 아닌 앱", "App sin abrir"],
+    "起動中のアプリ": ["Running App", "运行中的应用", "실행 중인 앱", "App en ejecución"],
+    "%@ — 新規ウィンドウを開く": [
+        "%@ — Open New Window", "%@ — 打开新窗口", "%@ — 새 윈도우 열기", "%@ — Abrir una ventana nueva",
+    ],
+    "ウィンドウとアプリを読み込み中…": [
+        "Loading windows and apps…", "正在载入窗口和应用…", "윈도우 및 앱을 불러오는 중…", "Cargando ventanas y apps…",
+    ],
+    "ウィンドウ検索に未登録のウィンドウとアプリを含める": [
+        "Include Unregistered Windows and Apps in Find Window", "在窗口搜索中包含未注册的窗口和应用",
+        "윈도우 검색에 등록되지 않은 윈도우와 앱 포함", "Incluir ventanas sin registrar y apps en Buscar ventana",
+    ],
+    "一致する項目がありません。": ["No matches.", "没有匹配项。", "일치하는 항목이 없습니다.", "No hay coincidencias."],
     "切り替え": ["Switch", "切换", "전환", "Cambiar"],
     "タブにカーソルを合わせると切り替える": [
         "Switch Tabs on Hover", "悬停时切换标签页", "탭에 마우스를 올려 전환", "Cambiar pestañas al pasar el cursor"
@@ -265,9 +305,28 @@ private let translations: [String: [String]] = [
     "ペインを固定": ["Pin Pane", "固定窗格", "패널 고정", "Fijar panel"],
     "固定中": ["Pinned", "已固定", "고정됨", "Fijado"],
     "音声を再生中": ["Playing audio", "正在播放音频", "오디오 재생 중", "Reproduciendo audio"],
+    "別のデスクトップにあります": [
+        "On another desktop", "位于其他桌面", "다른 데스크탑에 있음", "En otro escritorio",
+    ],
+    "ウィンドウのデスクトップの取得": [
+        "getting the window's desktop", "获取窗口所在桌面", "창의 데스크탑 가져오기", "obtener el escritorio de la ventana",
+    ],
+    "ワークスペースをデスクトップに配置": [
+        "placing the workspace on a desktop", "将工作区放到桌面", "작업 공간을 데스크탑에 배치",
+        "colocar el espacio de trabajo en un escritorio",
+    ],
     "ペイン %d": ["Pane %d", "窗格 %d", "패널 %d", "Panel %d"],
     "左右に分割": ["Split Left and Right", "左右分割", "좌우로 분할", "Dividir a izquierda y derecha"],
     "上下に分割": ["Split Top and Bottom", "上下分割", "상하로 분할", "Dividir arriba y abajo"],
+    "現在のペインを左右に分割": [
+        "Split Current Pane Left and Right", "左右分割当前窗格", "현재 패널을 좌우로 분할",
+        "Dividir el panel actual a izquierda y derecha",
+    ],
+    "現在のペインを上下に分割": [
+        "Split Current Pane Top and Bottom", "上下分割当前窗格", "현재 패널을 상하로 분할",
+        "Dividir el panel actual arriba y abajo",
+    ],
+    "分割を解除": ["Remove All Splits", "取消所有分割", "모든 분할 해제", "Eliminar todas las divisiones"],
     "ペインを閉じる": ["Close Pane", "关闭窗格", "패널 닫기", "Cerrar panel"],
     "この分割を均等にする": [
         "Equalize This Split", "均分此分割", "이 분할 균등하게 만들기", "Igualar esta división",
@@ -308,6 +367,31 @@ private let translations: [String: [String]] = [
         "无法启动键盘/鼠标监控。请检查辅助功能权限并重新启动 WindowDock。",
         "키/마우스 감시를 시작할 수 없습니다. 손쉬운 사용 권한을 확인하고 WindowDock을 다시 실행하세요.",
         "No se pudo iniciar la supervisión de teclado/ratón. Compruebe el permiso de Accesibilidad y reinicie WindowDock.",
+    ],
+    "マウスジェスチャー": ["Mouse Gestures", "鼠标手势", "마우스 제스처", "Gestos del ratón"],
+    "マウスジェスチャー…": ["Mouse Gestures…", "鼠标手势…", "마우스 제스처…", "Gestos del ratón…"],
+    "マウスジェスチャーを使う": ["Use Mouse Gestures", "使用鼠标手势", "마우스 제스처 사용", "Usar gestos del ratón"],
+    "ワークスペースの上で右ボタンを押したまま上下左右にドラッグし、ボタンを離すと割り当てた操作を実行します。修飾キーを押しながらの右ドラッグは、そのままアプリに届きます。": [
+        "Hold the right button over a workspace, drag up, down, left, or right, and release to perform the assigned action. Right-drags with a modifier key held reach the app as usual.",
+        "在工作区上按住右键向上、下、左、右拖动，松开按键即执行所分配的操作。按住修饰键进行的右键拖动会照常传给应用。",
+        "작업 공간 위에서 오른쪽 버튼을 누른 채 상하좌우로 드래그하고 버튼을 놓으면 할당한 동작을 실행합니다. 수정 키를 누른 채 하는 오른쪽 드래그는 그대로 앱에 전달됩니다.",
+        "Mantén pulsado el botón derecho sobre un espacio de trabajo, arrastra hacia arriba, abajo, la izquierda o la derecha y suéltalo para realizar la acción asignada. Arrastrar con el botón derecho mientras se mantiene una tecla modificadora llega a la app como siempre.",
+    ],
+    "このジェスチャーは「%@」に割り当て済みです。": [
+        "This gesture is already assigned to “%@”.", "此手势已分配给“%@”。",
+        "이 제스처는 이미 '%@'에 할당되어 있습니다.", "Este gesto ya está asignado a «%@».",
+    ],
+    "マウスジェスチャー設定を保存できませんでした: %@": [
+        "Could not save mouse gestures: %@",
+        "无法保存鼠标手势：%@",
+        "마우스 제스처를 저장하지 못했습니다: %@",
+        "No se pudieron guardar los gestos del ratón: %@",
+    ],
+    "マウスジェスチャーを開始できませんでした。アクセシビリティ権限を確認してください。": [
+        "Could not start mouse gestures. Check the Accessibility permission.",
+        "无法启动鼠标手势。请检查辅助功能权限。",
+        "마우스 제스처를 시작할 수 없습니다. 손쉬운 사용 권한을 확인하세요.",
+        "No se pudieron iniciar los gestos del ratón. Compruebe el permiso de Accesibilidad.",
     ],
     "追加にはアクセシビリティ権限が必要です。システム設定で現在の WindowDock を許可してください。": [
         "Accessibility permission is required to add windows. Allow the current WindowDock in System Settings.",

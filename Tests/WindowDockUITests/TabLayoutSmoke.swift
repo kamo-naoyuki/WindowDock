@@ -8,9 +8,9 @@ private final class TabLayoutDragInfo: NSObject, NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     let draggingSource: Any?
     let draggingDestinationWindow: NSWindow?
-    let draggingLocation: NSPoint
+    var draggingLocation: NSPoint
 
-    init(board: NSPasteboard, source: NSButton, window: NSWindow, location: NSPoint) {
+    init(board: NSPasteboard, source: NSButton?, window: NSWindow, location: NSPoint) {
         draggingPasteboard = board
         draggingSource = source
         draggingDestinationWindow = window
@@ -24,7 +24,7 @@ private final class TabLayoutDragInfo: NSObject, NSDraggingInfo {
     var draggingFormation: NSDraggingFormation = .none
     var animatesToDestination = false
     var numberOfValidItemsForDrop = 1
-    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    var springLoadingHighlight: NSSpringLoadingHighlight = .none
     func slideDraggedImage(to screenPoint: NSPoint) {}
     func resetSpringLoading() {}
     func enumerateDraggingItems(
@@ -50,6 +50,92 @@ private final class TabBarTrackingEvent: NSEvent {
 private final class TabCloseProbe: NSObject {
     var remove: (Int) -> Void = { _ in }
     @objc func click(_ sender: NSButton) { remove(sender.tag) }
+}
+
+private final class TabSelectProbe: NSObject {
+    var tags: [Int] = []
+    @objc func select(_ sender: NSButton) { tags.append(sender.tag) }
+}
+
+/// Starts a real file drag from its own window, as Finder does. Runs in `--file-drag-helper`, another application.
+private final class FileDragSource: NSView, NSDraggingSource {
+    let file: URL
+    private var dragging = false
+    var onBegin: (() -> Void)?
+    var onEnter: (() -> Void)?
+    var onEnd: ((NSDragOperation) -> Void)?
+
+    init(file: URL) {
+        self.file = file
+        super.init(frame: .zero)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// Refuses its own file, so the drag can come back to the pane without dropping it anywhere.
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        onEnter?()
+        return []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { [] }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) { dragging = false }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !dragging else { return }
+        dragging = true
+        onBegin?()
+        let item = NSDraggingItem(pasteboardWriter: file as NSURL)
+        item.setDraggingFrame(bounds, contents: NSImage(size: bounds.size))
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(
+        _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation { .copy }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        onEnd?(operation)
+    }
+}
+
+/// Lies beneath a real drag and refuses it, so the drag never reaches the user's own windows. A drag held over a
+/// background window brings that window forward, so whatever lies beneath the path may end up taking the drop.
+private final class RefusingDropView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { [] }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { [] }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { false }
+}
+
+/// Lines a child process prints, collected off the main thread while the main thread pumps events.
+private final class ChildProcessOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text = ""
+
+    func append(_ data: Data) {
+        lock.lock()
+        text += String(decoding: data, as: UTF8.self)
+        lock.unlock()
+    }
+
+    var lines: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return text.split(separator: "\n").map(String.init)
+    }
 }
 
 private final class PaneCellProbe: NSView {
@@ -316,11 +402,19 @@ enum TabLayoutSmoke {
                 return values
             }
         }
+        guard let runningID = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier).first else {
+            return ["the search fixture needs a running app"]
+        }
         let apps = (1 ... 13).map {
-            LauncherApplication(url: URL(fileURLWithPath: "/Fixture\($0).app"), name: "Fixture \($0)", lastUsed: nil)
+            LauncherApplication(url: URL(fileURLWithPath: "/Fixture\($0).app"), name: "Fixture \($0)", lastUsed: nil,
+                                bundleIdentifier: $0 == 1 ? runningID : nil)
         }
         var launched: [URL] = []
         var chosen: [[String]] = []
+        var switched: [String] = []
+        let searchItems = ["Café", "Notes"].map { title in
+            WindowSearchItem(title: title, kind: .tab("Elsewhere")) { switched.append(title) }
+        }
         var registered: [[URL]] = []
         var dockChoices: [(path: DockMenuPath, url: URL)] = []
         let offMain = Recorder()
@@ -368,6 +462,7 @@ enum TabLayoutSmoke {
                 chosen.append($0.map(\.title).sorted())
                 return true
             },
+            searchItems: { searchItems },
             chooseDockMenuItem: { path, _, url in
                 dockChoices.append((path, url))
                 return [WindowCandidate(element: AXUIElementCreateApplication(910_900), application: .current,
@@ -459,6 +554,83 @@ enum TabLayoutSmoke {
         }
 
         var failures: [String] = []
+        guard let field = descendants(of: host).compactMap({ $0 as? NSTextField }).first(where: \.isEditable) else {
+            return ["the new tab page had no search field"]
+        }
+        func search(_ query: String) async -> NSTextView? {
+            guard window.makeFirstResponder(field),
+                  let editor = field.currentEditor() as? NSTextView else { return nil }
+            editor.insertText(query, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+            await settle()
+            return editor
+        }
+        guard await search("  elsewhere  ") != nil,
+              let second = buttons()["\(L("登録済みのタブ")): \(searchItems[1].label)"],
+              second.node.accessibilityPerformPress?() == true,
+              await waitFor({ switched == ["Notes"] }) else {
+            return ["searching by workspace on the new tab page did not switch to the chosen result"]
+        }
+        guard let editor = await search("cafe"), buttons()["\(L("登録済みのタブ")): \(searchItems[0].label)"] != nil,
+              buttons()["\(L("登録済みのタブ")): \(searchItems[1].label)"] == nil else {
+            return ["the new tab search did not narrow the results by title"]
+        }
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        guard await waitFor({ switched == ["Notes", "Café"] }), chosen.isEmpty, launched.isEmpty else {
+            return ["Return in new tab search did not switch without adding or launching a window"]
+        }
+        guard await search("existing") != nil,
+              buttons()["\(L("未登録のウィンドウ")): \(existing.label)"]?.node.accessibilityPerformPress?() == true,
+              await waitFor({ chosen == [[existing.title]] }), launched.isEmpty else {
+            return ["selecting an unregistered window result did not add that window"]
+        }
+        chosen.removeAll()
+        guard await search("fixture 1") != nil else { return ["could not search for the running app"] }
+        let appButtons = buttons()
+        let runningResult = "\(L("起動中のアプリ")): \(L("%@ — 新規ウィンドウを開く", apps[0].name))"
+        guard appButtons["\(L("未起動のアプリ")): Fixture 1"] == nil,
+              appButtons["\(L("未起動のアプリ")): Fixture 10"] != nil,
+              appButtons[runningResult]?.node.accessibilityPerformPress?() == true,
+              await waitFor({ launched == [apps[0].url] && chosen == [["Fixture1.app"]] }) else {
+            return ["a running app without a matching window result could not open a new window from search"]
+        }
+        launched.removeAll()
+        chosen.removeAll()
+        guard let appEditor = await search("fixture 10") else { return ["could not search for the unlaunched app"] }
+        appEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        guard await waitFor({ launched == [apps[9].url] && chosen == [["Fixture10.app"]] }) else {
+            return ["Return did not launch the first matching unlaunched app and add its window"]
+        }
+        launched.removeAll()
+        chosen.removeAll()
+        let expanded = TabSearchPanel.ExpandedSearch(access: access, isAvailable: { _ in true },
+                                                     choose: { chosen.append([$0.title]) },
+                                                     launch: { launched.append($0) },
+                                                     applications: { apps })
+        let find = TabSearchPanel(items: [], expanded: expanded)
+        find.present(on: window) { selected in
+            if window.attachedSheet == nil { selected?.select() }
+        }
+        guard let content = window.attachedSheet?.contentView,
+              let searchField = descendants(of: content).compactMap({ $0 as? NSSearchField }).first,
+              let table = descendants(of: content).compactMap({ $0 as? NSTableView }).first else {
+            return ["expanded Find Window did not present on an empty workspace"]
+        }
+        searchField.stringValue = "Fixture 1"
+        find.filterResults(for: searchField.stringValue)
+        guard await waitFor({ table.numberOfRows == 5 }),
+              (table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue == runningResult
+        else { return ["expanded Find Window did not apply the current query to the asynchronously loaded apps"] }
+        searchField.stringValue = "existing"
+        find.filterResults(for: searchField.stringValue)
+        guard find.filteredResultCount == 1,
+              let add = descendants(of: content).compactMap({ $0 as? NSButton }).first(where: { $0.title == L("追加") })
+        else { return ["expanded Find Window did not offer to add the matching unregistered window"] }
+        add.performClick(nil)
+        guard await waitFor({ chosen == [[existing.title]] }), launched.isEmpty else {
+            return ["expanded Find Window did not add the chosen window after dismissing the sheet: "
+                + "attached=\(window.attachedSheet != nil), selected=\(table.selectedRow), chosen=\(chosen)"]
+        }
+        chosen.removeAll()
         guard let one = await reveal("Fixture 1")?.frame, let two = buttons()["Fixture 2"]?.frame else {
             return ["the installed apps grid did not show its first apps"]
         }
@@ -664,7 +836,7 @@ enum TabLayoutSmoke {
         }
         let restore = L("%d件を復元", 0)
         return checkToolbarHover()
-            + checkHoverGlow(page, size: NSSize(width: 560, height: 380),
+            + checkHoverGlow(page, size: NSSize(width: 560, height: 450),
                              items: ["Finder", "TextEdit", L("一覧を更新"), L("アプリを複数選択")])
             + checkHoverGlow(WindowChoiceGrid(windows: windows, previews: nil, restoring: []) { _ in false },
                              size: NSSize(width: 560, height: 260), items: ["Glow 0", "Glow 1", restore],
@@ -1177,6 +1349,65 @@ enum TabLayoutSmoke {
         return []
     }
 
+    @MainActor
+    private static func checkTabBarHideDelay(_ controller: WorkspaceController, edge: NSPoint, outside: NSPoint)
+        -> [String]
+    {
+        let suite = "WindowDockTabBarHideDelaySmoke-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["could not create isolated settings"] }
+        let settings = TabBarHideDelaySettings(defaults: defaults)
+        controller.setAutoHideTabs(true)
+        defer {
+            controller.setAutoHideTabs(false)
+            controller.tabBarHideDelay = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        func edit(_ entries: [String]) -> Bool {
+            var remaining = entries[...]
+            let timer = Timer(timeInterval: 0.05, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    guard let window = NSApp.modalWindow else { return }
+                    guard let field = window.initialFirstResponder as? NSTextField, let text = remaining.popFirst()
+                    else { NSApp.abortModal(); return }
+                    field.stringValue = text
+                    NSApp.stopModal(withCode: .alertFirstButtonReturn)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .modalPanel)
+            defer { timer.invalidate() }
+            return settings.edit() && remaining.isEmpty
+        }
+
+        var failures: [String] = []
+        func checkTimeout(from start: TimeInterval, delay: TimeInterval, reason: String) {
+            if delay > 0 { controller.updateAutoHiddenTabBar(at: outside, now: start + delay - 0.01) }
+            if !controller.isAutoHiddenToolbarVisible { failures.append("\(reason): hid before \(delay) s") }
+            controller.updateAutoHiddenTabBar(at: outside, now: start + delay + 0.01)
+            if controller.isAutoHiddenToolbarVisible { failures.append("\(reason): still visible after \(delay) s") }
+        }
+        var start = ProcessInfo.processInfo.systemUptime
+        func checkDelays(pointer: TimeInterval, temporary: TimeInterval) {
+            controller.tabBarHideDelay = TabBarHideDelaySettings(defaults: defaults).seconds
+            controller.updateAutoHiddenTabBar(at: edge, now: start)
+            controller.updateAutoHiddenTabBar(at: edge, now: start + 0.1)
+            checkTimeout(from: start + 0.1, delay: pointer, reason: "pointer left tab bar")
+            start += 10
+            controller.revealAutoHiddenTabBarTemporarily(now: start)
+            checkTimeout(from: start, delay: temporary, reason: "temporarily revealed tab bar")
+            start += 10
+        }
+        checkDelays(pointer: 0.8, temporary: 1.5)
+        for delay in [0, 0.25, 2.75] {
+            let entries = delay == 0 ? ["-1", "2x", "0"] : [delay.formatted()]
+            guard edit(entries) else { return failures + ["could not edit the tab bar hide delay"] }
+            checkDelays(pointer: delay, temporary: delay)
+        }
+        guard edit([""]) else { return failures + ["could not reset the tab bar hide delay"] }
+        checkDelays(pointer: 0.8, temporary: 1.5)
+        return failures
+    }
+
     /// The tab bar opacity setting lists opaque and lower levels, checks the chosen one, remembers it, and reports each
     /// choice; an unknown stored value falls back to opaque.
     @MainActor
@@ -1430,6 +1661,265 @@ enum TabLayoutSmoke {
         return failures
     }
 
+    /// Holding a file over a tab selects it like a click, as Finder's spring-loaded folders open. With `realDrag`,
+    /// another application drags a file from a pane window through the workspace with the real pointer, so only
+    /// `--spring-load-only` does that.
+    @MainActor
+    private static func checkSpringLoadedTabs(realDrag: Bool) -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 200, y: 200, width: 720, height: 360),
+                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                   backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        host.isOpaque = false
+        host.backgroundColor = .clear
+        host.titlebarAppearsTransparent = true
+        host.titleVisibility = .hidden
+        host.isMovable = false
+        host.level = .floating
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        host.orderFrontRegardless()
+        defer { host.close() }
+        chrome.setTabBarPosition(.top)
+        let tabs = chrome.setTabs([
+            WorkspaceTabItem(id: UUID(), title: "Selected", selected: true),
+            WorkspaceTabItem(id: UUID(), title: "Target", selected: false),
+        ])
+        let probe = TabSelectProbe()
+        for (index, tab) in tabs.enumerated() {
+            tab.select.tag = index
+            tab.select.target = probe
+            tab.select.action = #selector(TabSelectProbe.select(_:))
+        }
+        chrome.layoutSubtreeIfNeeded()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("WindowDock spring-load smoke.txt")
+        try? Data("spring".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let fileBoard = NSPasteboard(name: NSPasteboard.Name("WindowDockSmoke.springFile.\(UUID())"))
+        let tabBoard = NSPasteboard(name: NSPasteboard.Name("WindowDockSmoke.springTab.\(UUID())"))
+        defer {
+            fileBoard.releaseGlobally()
+            tabBoard.releaseGlobally()
+        }
+        fileBoard.clearContents()
+        fileBoard.writeObjects([file as NSURL])
+        tabBoard.clearContents()
+        tabBoard.setString("token", forType: workspaceTabDragType)
+        let target = tabs[1]
+        guard target.view.registeredDraggedTypes.contains(.fileURL) else {
+            return ["a tab does not take part in spring-loading while a file is held over it"]
+        }
+        var failures: [String] = []
+        func pump(until finished: () -> Bool) {
+            while !finished() {
+                if let event = NSApp.nextEvent(
+                    matching: .any, until: Date(timeIntervalSinceNow: 0.02), inMode: .default, dequeue: true
+                ) {
+                    NSApp.sendEvent(event)
+                }
+            }
+        }
+        var backgrounds: Set<[CGFloat]> = []
+        func wait(_ seconds: TimeInterval) {
+            let end = Date(timeIntervalSinceNow: seconds)
+            pump {
+                backgrounds.insert(target.view.layer?.backgroundColor?.components ?? [])
+                return Date() >= end
+            }
+        }
+        let enabled = UserDefaults.standard.object(forKey: "com.apple.springing.enabled") as? Bool != false
+        let delay = min(max(UserDefaults.standard.object(forKey: "com.apple.springing.delay") as? Double ?? 0.5, 0), 2)
+        let location = target.view.convert(NSPoint(x: target.view.bounds.midX, y: target.view.bounds.midY), to: nil)
+        let fileInfo = TabLayoutDragInfo(board: fileBoard, source: nil, window: host, location: location)
+        let tabInfo = TabLayoutDragInfo(board: tabBoard, source: tabs[0].select, window: host, location: location)
+        _ = tabs[0].view.draggingEntered(fileInfo)
+        wait(delay + 0.3)
+        tabs[0].view.draggingExited(fileInfo)
+        _ = target.view.draggingEntered(tabInfo)
+        wait(delay + 0.3)
+        target.view.draggingExited(tabInfo)
+        if probe.tags != [] {
+            failures.append("a WindowDock tab or the selected tab was spring-loaded (\(probe.tags))")
+        }
+        // With no delay set in System Settings, any pause springs a tab, so only a delay shows these apart.
+        if delay >= 0.1 {
+            _ = target.view.draggingEntered(fileInfo)
+            wait(delay * 0.6)
+            target.view.draggingExited(fileInfo)
+            // A file swept along the tab bar keeps moving, so it must not switch tabs on its way.
+            _ = target.view.draggingEntered(fileInfo)
+            for step in 1 ... 6 {
+                wait(delay * 0.4)
+                fileInfo.draggingLocation.x = location.x + CGFloat(step % 2 == 0 ? 0 : 10)
+                _ = target.view.draggingUpdated(fileInfo)
+            }
+            if probe.tags != [] {
+                failures.append("a file passing over a tab switched to it (\(probe.tags))")
+            }
+        } else {
+            _ = target.view.draggingEntered(fileInfo)
+        }
+        backgrounds = []
+        wait(delay + 0.4)
+        target.view.draggingExited(fileInfo)
+        if !enabled {
+            if probe.tags != [] { failures.append("a tab spring-loaded although System Settings turned it off") }
+            print("SKIP: spring-loading is turned off in System Settings, so no tab was held until it switched")
+            return failures
+        }
+        if probe.tags != [1] {
+            failures.append("holding a file over a tab did not select it like a click exactly once (\(probe.tags))")
+        }
+        if backgrounds.count < 3 {
+            failures.append("a tab held under a file does not highlight and then flash as it switches")
+        }
+        probe.tags = []
+        let screenLocation = host.convertPoint(
+            toScreen: target.view.convert(NSPoint(x: target.view.bounds.midX, y: target.view.bounds.midY), to: nil)
+        )
+        chrome.updateSpringLoad(at: screenLocation, pasteboard: fileBoard)
+        wait(delay + 0.3)
+        for tab in tabs {
+            tab.view.updateSpringLoad(at: .zero, pasteboard: fileBoard)
+        }
+        if probe.tags != [1] {
+            failures.append("tracking the file drag over a tab did not switch it exactly once (\(probe.tags))")
+        }
+        guard realDrag else { return failures }
+
+        probe.tags = []
+        func screenPoint(_ view: NSView, x: CGFloat) -> NSPoint {
+            host.convertPoint(toScreen: view.convert(NSPoint(x: x, y: view.bounds.midY), to: nil))
+        }
+        let over = screenPoint(target.select, x: target.select.bounds.midX)
+        // Another application's window shown through the workspace's pane aperture, like Finder in a pane.
+        let sourceFrame = NSRect(x: over.x - 60, y: host.frame.minY + 40, width: 120, height: 80)
+        let backdrop = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        backdrop.isReleasedWhenClosed = false
+        backdrop.contentView = RefusingDropView(frame: .zero)
+        backdrop.orderFrontRegardless()
+        defer { backdrop.close() }
+        guard let executable = Bundle.main.executableURL else {
+            return failures + ["the file-drag helper could not find its executable"]
+        }
+        let helper = Process()
+        let helperInput = Pipe()
+        let helperOutput = Pipe()
+        helper.executableURL = executable
+        helper.arguments = ["--file-drag-helper"]
+            + [sourceFrame.minX, sourceFrame.minY, sourceFrame.width, sourceFrame.height].map { "\($0)" }
+            + [file.path]
+        helper.standardInput = helperInput
+        helper.standardOutput = helperOutput
+        do { try helper.run() } catch {
+            return failures + ["the file-drag helper failed to launch: \(error.localizedDescription)"]
+        }
+        defer {
+            helper.terminate()
+            helper.waitUntilExit()
+        }
+        guard String(decoding: helperOutput.fileHandleForReading.availableData, as: UTF8.self)
+            .hasPrefix("ready")
+        else { return failures + ["the file-drag helper did not show its window"] }
+        let reports = ChildProcessOutput()
+        helperOutput.fileHandleForReading.readabilityHandler = { reports.append($0.availableData) }
+        defer { helperOutput.fileHandleForReading.readabilityHandler = nil }
+        chrome.setGrid(WorkspaceGridSize(columns: 1, rows: 1), activeCell: 0)
+        chrome.layoutSubtreeIfNeeded()
+        chrome.showManagedWindows(true)
+        chrome.presentFrames([0: sourceFrame])
+        host.orderFrontRegardless()
+        wait(0.3)
+        let start = NSPoint(x: sourceFrame.midX, y: sourceFrame.midY)
+        let top = NSScreen.screens[0].frame.maxY
+        let holdSteps = Int((delay + 0.8) / 0.05)
+        let posted = DispatchSemaphore(value: 0)
+        // The main thread keeps pumping events for the workspace, so the pointer is driven from another thread.
+        DispatchQueue.global().async {
+            let events = CGEventSource(stateID: .hidSystemState)
+            func post(_ type: CGEventType, _ point: NSPoint, wait: useconds_t) {
+                CGEvent(
+                    mouseEventSource: events, mouseType: type,
+                    mouseCursorPosition: CGPoint(x: point.x, y: top - point.y), mouseButton: .left
+                )?.post(tap: .cghidEventTap)
+                usleep(wait)
+            }
+            func drag(from: NSPoint, to: NSPoint, steps: Int) {
+                for step in 1 ... steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    post(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t),
+                         wait: 25000)
+                }
+            }
+            post(.mouseMoved, start, wait: 150_000)
+            post(.leftMouseDown, start, wait: 150_000)
+            drag(from: start, to: over, steps: 16)
+            for _ in 0 ..< holdSteps { post(.leftMouseDragged, over, wait: 50000) }
+            drag(from: over, to: start, steps: 10)
+            post(.leftMouseDragged, start, wait: 300_000)
+            post(.leftMouseUp, start, wait: 300_000)
+            posted.signal()
+        }
+        pump { posted.wait(timeout: .now()) == .success }
+        let reported = Date(timeIntervalSinceNow: 3)
+        pump { reports.lines.contains { $0.hasPrefix("ended ") } || Date() >= reported }
+        let lines = reports.lines
+        let operation = lines.first { $0.hasPrefix("ended ") }
+            .flatMap { $0.split(separator: " ").dropFirst().first }.flatMap { UInt($0) }
+        if !lines.contains("began") || operation == nil {
+            failures.append("another application could not drag a file through the workspace's pane aperture "
+                + "(\(lines))")
+        } else {
+            if probe.tags != [1] {
+                failures.append("holding another application's file over a tab did not switch to it exactly once "
+                    + "(\(probe.tags))")
+            }
+            // The pane's window took the drag where it started; it must take it again after the tab bar.
+            if lines.filter({ $0 == "entered" }).count < 2 {
+                failures.append("a file brought back from the tab bar did not reach the pane's window (\(lines))")
+            }
+        }
+        if let operation, operation != 0 {
+            failures.append("releasing the file over its own window dropped it (\(operation))")
+        }
+        return failures
+    }
+
+    /// Child process for `checkSpringLoadedTabs`: an inactive application whose window starts a file drag.
+    @MainActor
+    private static func runFileDragHelper(_ app: NSApplication, arguments: [String]) {
+        let values = arguments.prefix(4).compactMap { Double($0) }
+        guard values.count == 4, arguments.count == 5 else {
+            fputs("file-drag helper needs x y width height file\n", stderr)
+            exit(2)
+        }
+        app.setActivationPolicy(.accessory)
+        let source = FileDragSource(file: URL(fileURLWithPath: arguments[4]))
+        source.wantsLayer = true
+        source.layer?.backgroundColor = NSColor.systemBlue.cgColor
+        func report(_ line: String) {
+            print(line)
+            fflush(stdout)
+        }
+        source.onBegin = { report("began") }
+        source.onEnter = { report("entered") }
+        source.onEnd = { operation in report("ended \(operation.rawValue)") }
+        let window = NSWindow(
+            contentRect: NSRect(x: values[0], y: values[1], width: values[2], height: values[3]),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = source
+        window.orderFrontRegardless()
+        print("ready")
+        fflush(stdout)
+        DispatchQueue.global().async {
+            while readLine() != nil {}
+            exit(0)
+        }
+        withExtendedLifetime((source, window)) { app.run() }
+    }
+
     @MainActor
     private static func checkTabStripFeedback() -> [String] {
         let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 960, height: 640),
@@ -1570,6 +2060,10 @@ enum TabLayoutSmoke {
 
     @MainActor
     static func main() {
+        if let index = CommandLine.arguments.firstIndex(of: "--file-drag-helper") {
+            runFileDragHelper(NSApplication.shared, arguments: Array(CommandLine.arguments[(index + 1)...]))
+            return
+        }
         let hoverOnly = CommandLine.arguments.contains("--hover-help-only")
         if hoverOnly {
             UserDefaults.standard
@@ -1590,6 +2084,17 @@ enum TabLayoutSmoke {
             return
         }
         app.setActivationPolicy(hoverOnly ? .prohibited : .accessory)
+        if CommandLine.arguments.contains("--spring-load-only") {
+            app.finishLaunching()
+            let previous = NSWorkspace.shared.frontmostApplication
+            let failures = checkSpringLoadedTabs(realDrag: true)
+            _ = previous?.activate(options: [])
+            for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
+            if failures.isEmpty {
+                print("PASS: holding a dragged file over a tab switches to it once and does not drop the file")
+            }
+            exit(failures.isEmpty ? 0 : 1)
+        }
         if hoverOnly {
             app.finishLaunching()
             let failures = [false, true].flatMap { detached in
@@ -1611,7 +2116,7 @@ enum TabLayoutSmoke {
         chrome.workspaceButton.title = "Workspace"
         var failures = checkTabStripFeedback() + checkCloseSlotsAndWrapping() + checkIconOnlyTabs()
             + checkCompactTabBar() + checkAutoHiddenTabAppearance()
-            + checkTabBarOpacitySettings() + checkTabBarOpacity()
+            + checkTabBarOpacitySettings() + checkTabBarOpacity() + checkSpringLoadedTabs(realDrag: false)
 
         func settle() {
             for _ in 0 ..< 4 {
@@ -2656,6 +3161,7 @@ enum TabLayoutSmoke {
         } else {
             failures.append("auto-hide smoke workspace has no screen")
         }
+        failures += checkTabBarHideDelay(autoHideController, edge: revealPoint, outside: outsidePoint)
         autoHideController.window.orderOut(nil)
         failures += positionChecks()
         if failures.isEmpty {

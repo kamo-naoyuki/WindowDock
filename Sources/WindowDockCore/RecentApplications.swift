@@ -18,11 +18,13 @@ public struct LauncherApplication {
     public let url: URL
     public let name: String
     public let lastUsed: Date?
+    public let bundleIdentifier: String?
 
-    public init(url: URL, name: String, lastUsed: Date?) {
+    public init(url: URL, name: String, lastUsed: Date?, bundleIdentifier: String? = nil) {
         self.url = url
         self.name = name
         self.lastUsed = lastUsed
+        self.bundleIdentifier = bundleIdentifier
     }
 
     public static func inUsageOrder(_ apps: [Self]) -> [Self] {

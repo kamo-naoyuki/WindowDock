@@ -93,6 +93,21 @@ final class WindowSession {
     var targetFrames: (() -> [Int: CGRect])?
     var fitMinimumSizes: (([Int: CGSize]) -> Bool)?
     let access: WindowAccessClient
+    var workspaceWindowID: (() -> CGWindowID?)?
+    var onSpacePlacementChange: ((Set<UUID>, Set<UUID>) -> Void)?
+    /// Asked to show a tab's window that is on another desktop; returns whether a workspace there showed it.
+    /// Otherwise the window is switched to without being selected.
+    var onFocusOtherSpaceWindow: ((UUID) -> Bool)?
+    /// Set while workspaces on other desktops share these tabs: a window on another display's shown desktop is then
+    /// theirs, not one to bring back into a pane here.
+    var sharesTabsAcrossDesktops = false {
+        didSet { if oldValue != sharesTabsAcrossDesktops { refreshSpacePlacement(force: true) } }
+    }
+    private(set) var windowsOnOtherSpaces: Set<UUID> = []
+    private var lastSpaceCheck: TimeInterval = -.infinity
+    private var spaceCheckedTabs: [UUID] = []
+    private var spaceWindowIDs: [UUID: (element: AXUIElement, number: CGWindowID)] = [:]
+    private var reportedSpaceQueryFailure = false
     private var requestedFrames: [UUID: CGRect] = [:]
     private var suspendedWindowIDs: Set<UUID> = []
     private var assignments: [UUID: Int] = [:]
@@ -124,6 +139,83 @@ final class WindowSession {
 
     init(access: WindowAccessClient = WindowAccessClient()) {
         self.access = access
+    }
+
+    @discardableResult
+    func refreshSpacePlacement(force: Bool = false) -> Bool {
+        guard !windows.isEmpty, let workspaceID = workspaceWindowID?() else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard force || spaceCheckedTabs != tabIDs || now - lastSpaceCheck >= 0.1 else { return false }
+        lastSpaceCheck = now
+        spaceCheckedTabs = tabIDs
+        spaceWindowIDs = spaceWindowIDs.filter { managedByID[$0.key] != nil }
+        let ids = windows.compactMap { window -> (UUID, CGWindowID)? in
+            let element = window.candidate.element
+            if let cached = spaceWindowIDs[window.id], CFEqual(cached.element, element) {
+                return (window.id, cached.number)
+            }
+            guard let number = access.windowID(element) else { return nil }
+            spaceWindowIDs[window.id] = (element, number)
+            return (window.id, number)
+        }
+        do {
+            let snapshot = try access.spaceSnapshot([workspaceID] + ids.map(\.1))
+            reportedSpaceQueryFailure = false
+            var elsewhere = windowsOnOtherSpaces.intersection(managedByID.keys)
+            for (id, number) in ids {
+                guard let placement = SpacePlacement.of(
+                    window: snapshot.windows[number] ?? [],
+                    workspace: snapshot.windows[workspaceID] ?? [],
+                    shown: snapshot.shown
+                ) else { continue } // A hidden/minimized window may have no Space; keep its last known placement.
+                if placement == .elsewhere || placement == .beside && sharesTabsAcrossDesktops {
+                    elsewhere.insert(id)
+                } else {
+                    elsewhere.remove(id)
+                }
+            }
+            guard elsewhere != windowsOnOtherSpaces else { return false }
+            let changed = elsewhere.symmetricDifference(windowsOnOtherSpaces)
+            windowsOnOtherSpaces = elsewhere
+            for id in changed {
+                resetSpaceDependentState(of: id)
+            }
+            onSpacePlacementChange?(changed, elsewhere.intersection(changed))
+            return true
+        } catch {
+            if !reportedSpaceQueryFailure {
+                WindowAccess.logger
+                    .error("Could not query window Spaces: \(error.localizedDescription, privacy: .public)")
+                reportedSpaceQueryFailure = true
+            }
+            return false
+        }
+    }
+
+    /// Treats a window as on another Space before its own Space is known, e.g. one still between desktops while it
+    /// is carried to the one being shown. Its next known placement replaces this.
+    func assumeOnOtherSpace(_ id: UUID) {
+        guard managedByID[id] != nil, !windowsOnOtherSpaces.contains(id) else { return }
+        windowsOnOtherSpaces.insert(id)
+        resetSpaceDependentState(of: id)
+    }
+
+    private func resetSpaceDependentState(of id: UUID) {
+        requestedFrames.removeValue(forKey: id)
+        alignedFrames.removeValue(forKey: id)
+        recentFrameRequests.removeValue(forKey: id)
+        cancelConstraintRecovery(for: id)
+        if windowsOnOtherSpaces.contains(id) { withdrawPresentation(of: id) }
+    }
+
+    /// Whether a display shows the workspace's desktop, or unknown. Raising its windows while another desktop is
+    /// shown switches to theirs, taking along a window the user is carrying to the shown one.
+    var isWorkspaceOnShownSpace: Bool {
+        guard let workspaceID = workspaceWindowID?(),
+              let snapshot = try? access.spaceSnapshot([workspaceID]),
+              let spaces = snapshot.windows[workspaceID], !spaces.isEmpty, !snapshot.shown.isEmpty
+        else { return true }
+        return !spaces.isDisjoint(with: snapshot.shown)
     }
 
     var selectedID: UUID? { cells[activeCell] }
@@ -202,6 +294,8 @@ final class WindowSession {
     var isLiveFollowMoveActive: Bool { liveFollowMove != nil }
 
     func beginLiveFollowMove(excluding leaderID: UUID) {
+        refreshSpacePlacement()
+        guard !windowsOnOtherSpaces.contains(leaderID) else { return }
         guard liveFollowMove?.leader != leaderID else { return }
         let targets = currentTargets()
         let area = targets.values.reduce(CGRect.null) { $0.union($1) }
@@ -218,7 +312,7 @@ final class WindowSession {
             if timeoutError != .success {
                 WindowAccess.logger.error("Could not set live AX timeout: \(timeoutError.rawValue, privacy: .public)")
             }
-            guard !access.isFullScreen(managed.candidate.element),
+            guard !windowsOnOtherSpaces.contains(managed.id), !access.isFullScreen(managed.candidate.element),
                   let frame = target(for: managed.id, in: targets, area: area)
             else { continue }
             frames[managed.id] = frame
@@ -237,6 +331,8 @@ final class WindowSession {
         by offset: CGVector,
         excluding leaderID: UUID
     ) -> (frames: [UUID: CGRect], requests: [LiveWindowMoveRequest]) {
+        refreshSpacePlacement()
+        guard !windowsOnOtherSpaces.contains(leaderID) else { return ([:], []) }
         if liveFollowMove?.leader != leaderID { beginLiveFollowMove(excluding: leaderID) }
         guard let liveFollowMove, liveFollowMove.leader == leaderID else { return ([:], []) }
         var presented: [UUID: CGRect] = [:]
@@ -245,7 +341,8 @@ final class WindowSession {
         let visibleIDs = Set(visibleWindows.map(\.id))
         let order = presentationOrder + windows.filter { !visibleIDs.contains($0.id) }
         for managed in order where managed.id != leaderID {
-            guard let base = liveFollowMove.frames[managed.id] else { continue }
+            guard !windowsOnOtherSpaces.contains(managed.id),
+                  let base = liveFollowMove.frames[managed.id] else { continue }
             let frame = base.offsetBy(dx: offset.dx, dy: offset.dy)
             guard let windowID = liveFollowMove.windowIDs[managed.id] else {
                 errors.append(WindowAccessError(operation: L("移動中ウィンドウの検出"), code: .invalidUIElement))
@@ -738,7 +835,9 @@ final class WindowSession {
     }
 
     func observeFocusedWindow(_ element: AXUIElement) {
-        guard let window = windows.first(where: { CFEqual($0.candidate.element, element) }) else { return }
+        refreshSpacePlacement()
+        guard let window = windows.first(where: { CFEqual($0.candidate.element, element) }),
+              !windowsOnOtherSpaces.contains(window.id) else { return }
         // A running app can briefly focus its old window before the requested new one appears.
         guard !pendingWindowLaunches.values.contains(where: {
             $0.pid == window.candidate.application.processIdentifier && cells.contains($0.page)
@@ -793,7 +892,8 @@ final class WindowSession {
         }
         presentedFrames = Dictionary(
             uniqueKeysWithValues: visibleWindows.compactMap { window in
-                guard !access.isFullScreen(window.candidate.element) else { return nil }
+                guard !windowsOnOtherSpaces.contains(window.id),
+                      !access.isFullScreen(window.candidate.element) else { return nil }
                 return alignedFrames[window.id].map { (window.id, $0) }
             }
         )
@@ -1037,7 +1137,9 @@ final class WindowSession {
         }
         assignments[window.id] = preferred
         onChange?()
-        if !access.isFullScreen(candidate.element), let target = currentTargets()[preferred] {
+        refreshSpacePlacement()
+        if !windowsOnOtherSpaces.contains(window.id), !access.isFullScreen(candidate.element),
+           let target = currentTargets()[preferred] {
             do {
                 try align(window, to: target)
                 alignedFrames[window.id] = try access.frame(candidate.element)
@@ -1063,7 +1165,8 @@ final class WindowSession {
                 errors.append(error)
             }
         }
-        for window in added.dropLast() {
+        refreshSpacePlacement()
+        for window in added.dropLast() where !windowsOnOtherSpaces.contains(window.id) {
             do {
                 _ = try access.minimize(window.candidate.element, false)
             } catch {
@@ -1075,17 +1178,35 @@ final class WindowSession {
             emptyCells.remove(at: position)
             emptyCells.insert(activeCell, at: 0)
         }
-        for (window, empty) in zip(added, emptyCells) {
+        for (window, empty) in zip(added.filter({ !windowsOnOtherSpaces.contains($0.id) }), emptyCells) {
             cells[empty] = window.id
             assignments[window.id] = empty
         }
-        if let last = added.last {
+        // A window on another desktop can't be selected here; it is only listed.
+        if let last = added.last, !windowsOnOtherSpaces.contains(last.id) {
             select(last.id)
-        } else if leavesGroup {
+        } else if !added.isEmpty || leavesGroup {
             onChange?()
             presentVisibleWindows()
         }
         report(errors)
+    }
+
+    /// Switches to a tab's window if it is on another desktop, leaving the tabs and panes as they are: a pane can't
+    /// show it there. Returns whether it was.
+    @discardableResult
+    func focusIfOnOtherSpace(_ id: UUID) -> Bool {
+        guard managedByID[id] != nil else { return false }
+        refreshSpacePlacement()
+        guard windowsOnOtherSpaces.contains(id) else { return false }
+        if onFocusOtherSpaceWindow?(id) != true { focus(id) }
+        return true
+    }
+
+    /// Whether selecting a tab bar entry would only switch to its windows on other desktops.
+    func isOnlyOnOtherSpaces(_ entry: UUID) -> Bool {
+        let members = paneGroups[entry] == nil ? [entry] : groupMembers(entry)
+        return !members.isEmpty && members.allSatisfy(windowsOnOtherSpaces.contains)
     }
 
     /// Selects a tab, or a combined tab by its entry ID. A tab shown by other panes brings those panes back.
@@ -1095,6 +1216,8 @@ final class WindowSession {
             return
         }
         guard tabIDs.contains(id) else { return }
+        if activate, focusIfOnOtherSpace(id) { return }
+        if windowsOnOtherSpaces.contains(id) { return }
         let previousSelection = selectedID
         let group = groupID(containing: id)
         let switching = group != activeGroupID
@@ -1124,31 +1247,28 @@ final class WindowSession {
     }
 
     private func selectGroup(_ group: UUID, activate: Bool) {
+        if isOnlyOnOtherSpaces(group) {
+            let members = groupMembers(group)
+            let selected = paneState(ofGroup: group).flatMap { state in
+                state.cells.indices.contains(state.activeCell) ? state.cells[state.activeCell] : nil
+            }
+            if activate, let id = selected.flatMap({ members.contains($0) ? $0 : nil }) ?? members.first {
+                focusIfOnOtherSpace(id)
+            }
+            return
+        }
         let previousSelection = selectedID
         switchPaneState(to: group)
         recordSelectionChange(from: previousSelection)
         onChange?()
-        if activate, let id = selectedID, managedByID[id] != nil { focus(id) }
+        if activate {
+            let local = { (id: UUID) in self.managedByID[id] != nil && !self.windowsOnOtherSpaces.contains(id) }
+            if let id = selectedID.flatMap({ local($0) ? $0 : nil }) ?? groupMembers(group).first(where: local) {
+                focus(id)
+            }
+        }
         presentVisibleWindows()
         if activate, selectedID.map(isStartPage) == true { onFocusStartPage?() }
-    }
-
-    private func select(_ id: UUID, inCell cell: Int, activate: Bool) {
-        guard tabIDs.contains(id), cells.indices.contains(cell),
-              !pinnedCells.contains(cell), cellIndex(for: id) == nil || cellIndex(for: id) == cell
-        else { return }
-        let previousSelection = selectedID
-        let displaced = cells[cell]
-        cells[cell] = id
-        assignments[id] = cell
-        activeCell = cell
-        lastUnpinnedCell = cell
-        recordSelectionChange(from: previousSelection)
-        replacePresentation(of: displaced, with: id)
-        onChange?()
-        if activate, managedByID[id] != nil { focus(id) }
-        presentVisibleWindows()
-        if activate, isStartPage(id) { onFocusStartPage?() }
     }
 
     /// Focuses a window; if its AX element went stale, re-resolves it once and retries.
@@ -1174,7 +1294,7 @@ final class WindowSession {
     }
 
     func moveWindow(_ id: UUID, toCell destination: Int) {
-        guard tabIDs.contains(id), cells.indices.contains(destination),
+        guard tabIDs.contains(id), cells.indices.contains(destination), !windowsOnOtherSpaces.contains(id),
               [nil, activeGroupID].contains(groupID(containing: id))
         else { return }
         if let source = cellIndex(for: id) {
@@ -1240,6 +1360,9 @@ final class WindowSession {
         }
         if pinnedTabIDs.remove(id) != nil { destination.pinnedTabIDs.insert(id) }
         if cell == nil { destination.switchPaneState(to: nil) }
+        // A window on another desktop can't be shown in a pane, so it only joins the tab bar.
+        let elsewhere = windowsOnOtherSpaces.remove(id) != nil
+        if elsewhere { destination.windowsOnOtherSpaces.insert(id) }
         tabIDs.remove(at: index)
         destination.tabIDs.insert(id, at: insertion)
         destination.managedByID[id] = managedByID.removeValue(forKey: id)
@@ -1254,11 +1377,13 @@ final class WindowSession {
             cells[0] = replacementTab(near: index)
         }
         reconcilePanes()
-        destination.cells[targetCell] = id
-        destination.assignments[id] = targetCell
-        destination.activeCell = targetCell
-        if !destination.pinnedCells.contains(targetCell) {
-            destination.lastUnpinnedCell = targetCell
+        if !elsewhere {
+            destination.cells[targetCell] = id
+            destination.assignments[id] = targetCell
+            destination.activeCell = targetCell
+            if !destination.pinnedCells.contains(targetCell) {
+                destination.lastUnpinnedCell = targetCell
+            }
         }
         destination.clearPresentation()
         if !pinnedTabIDs.isEmpty { reorderTabEntries(tabEntries) }
@@ -1290,6 +1415,7 @@ final class WindowSession {
             source.tabIDs.removeAll { $0 == id }
             tabIDs.append(id)
             managedByID[id] = source.managedByID.removeValue(forKey: id)
+            source.windowsOnOtherSpaces.remove(id)
             minimumSizes[id] = source.minimumSizes.removeValue(forKey: id)
             if source.constraintWarningIDs.remove(id) != nil { constraintWarningIDs.insert(id) }
             source.cancelConstraintRecovery(for: id)
@@ -1316,9 +1442,113 @@ final class WindowSession {
         return ids.count
     }
 
+    // MARK: Tabs shared with workspaces on other desktops
+
+    /// Gives this workspace the window tabs of `source`, a workspace sharing them on another desktop: the same windows
+    /// in the same order, pinned alike. Windows that left there leave without being put back, joining ones wait
+    /// behind the panes until they are on this workspace's desktop, and start pages and combined tabs stay its own.
+    func matchSharedWindows(with source: WindowSession) {
+        guard source !== self else { return }
+        let order = source.tabIDs.filter { source.managedByID[$0] != nil }
+        let shared = Set(order)
+        var changed = false
+        for id in tabIDs where managedByID[id] != nil && !shared.contains(id) {
+            forgetSharedWindow(id)
+            changed = true
+        }
+        for id in order {
+            guard let window = source.managedByID[id] else { continue }
+            if let current = managedByID[id] {
+                if !CFEqual(current.candidate.element, window.candidate.element)
+                    || current.candidate.title != window.candidate.title {
+                    managedByID[id]?.candidate = window.candidate
+                    changed = true
+                }
+                continue
+            }
+            if !tabIDs.contains(id) { tabIDs.append(id) }
+            managedByID[id] = window
+            // Until its desktop is checked below, it isn't fitted into a pane.
+            windowsOnOtherSpaces.insert(id)
+            assignments[id] = tabSwitchCell ?? activeCell
+            changed = true
+        }
+        var remaining = order[...]
+        let ordered = tabIDs.map { managedByID[$0] == nil ? $0 : remaining.popFirst() ?? $0 }
+        let pinned = pinnedTabIDs.filter { managedByID[$0] == nil }.union(source.pinnedTabIDs.filter(shared.contains))
+        if ordered != tabIDs || pinned != pinnedTabIDs {
+            tabIDs = ordered
+            pinnedTabIDs = pinned
+            changed = true
+        }
+        guard changed else { return }
+        reconcilePanes()
+        refreshSpacePlacement(force: true)
+        showLocalTabsInPanes(arrived: [])
+        onChange?()
+        presentVisibleWindows()
+    }
+
+    /// Drops a window that a workspace sharing the tabs released or passed on, without putting it back.
+    private func forgetSharedWindow(_ id: UUID) {
+        guard let index = tabIDs.firstIndex(of: id) else { return }
+        withdrawPresentation(of: id)
+        managedByID.removeValue(forKey: id)
+        windowsOnOtherSpaces.remove(id)
+        tabIDs.remove(at: index)
+        pinnedTabIDs.remove(id)
+        if previousSelectedID == id { previousSelectedID = nil }
+        if !isSplit, cells[0] == id { cells[0] = replacementTab(near: index) }
+        requestedFrames.removeValue(forKey: id)
+        alignedFrames.removeValue(forKey: id)
+        suspendedWindowIDs.remove(id)
+        assignments.removeValue(forKey: id)
+        minimumSizes.removeValue(forKey: id)
+        constraintWarningIDs.remove(id)
+        cancelConstraintRecovery(for: id)
+        pendingClosedIDs.remove(id)
+    }
+
+    /// Keeps the panes showing tabs on this workspace's desktop once windows moved between desktops: a pane showing
+    /// a window that left shows one of those that `arrived`, or else the nearest tab still here; an empty pane takes
+    /// an arrived window.
+    func updatePanesAfterSpaceChange(arrived: Set<UUID>) {
+        guard showLocalTabsInPanes(arrived: arrived) else { return }
+        onChange?()
+        presentVisibleWindows()
+    }
+
+    @discardableResult
+    private func showLocalTabsInPanes(arrived: Set<UUID>) -> Bool {
+        guard activeGroupID == nil else { return false }
+        let loose = looseTabIDs
+        let isHere = { (id: UUID) in self.managedByID[id] == nil || !self.windowsOnOtherSpaces.contains(id) }
+        var incoming = loose.filter {
+            arrived.contains($0) && managedByID[$0] != nil && isHere($0) && !cells.contains($0)
+        }
+        var changed = false
+        for index in cells.indices {
+            let current = cells[index]
+            guard current.map({ !isHere($0) }) ?? !incoming.isEmpty else { continue }
+            var replacement = incoming.isEmpty ? nil : incoming.removeFirst()
+            if replacement == nil, let current {
+                let available = { (id: UUID) in isHere(id) && !self.cells.contains(id) }
+                let position = loose.firstIndex(of: current) ?? loose.count
+                replacement = loose[position...].first(where: available) ?? loose[..<position].last(where: available)
+            }
+            guard let replacement else { continue }
+            if let current { withdrawPresentation(of: current) }
+            cells[index] = replacement
+            assignments[replacement] = index
+            changed = true
+        }
+        return changed
+    }
+
     private func presentVisibleWindows() {
+        refreshSpacePlacement()
         var errors: [Error] = []
-        for window in visibleWindows {
+        for window in visibleWindows where !windowsOnOtherSpaces.contains(window.id) {
             do {
                 _ = try access.minimize(window.candidate.element, false)
             } catch {
@@ -1329,27 +1559,17 @@ final class WindowSession {
         report(errors)
     }
 
+    /// Cycles in tab-bar order across desktops, leaving the other panes' local windows in place.
     func cycle(_ offset: Int) {
-        guard !paneGroups.isEmpty else {
-            guard let cell = tabSwitchCell else { return }
-            let candidates = tabIDs.filter { id in
-                guard let index = cellIndex(for: id) else { return true }
-                return index == cell
-            }
-            guard candidates.count > 1 else { return }
-            let index = candidates.firstIndex { cellIndex(for: $0) == cell } ?? (offset > 0 ? -1 : 0)
-            let next = ((index + offset) % candidates.count + candidates.count) % candidates.count
-            select(candidates[next], inCell: cell, activate: true)
-            return
-        }
+        refreshSpacePlacement()
         let switchCell = tabSwitchCell
+        let current = activeGroupID ?? switchCell.flatMap { cells[$0] }
         let candidates = tabEntries.filter { entry in
             guard paneGroups[entry] == nil, activeGroupID == nil else { return true }
             guard let switchCell else { return false }
-            return cellIndex(for: entry).map { $0 == switchCell } ?? true
+            return windowsOnOtherSpaces.contains(entry) || (cellIndex(for: entry).map { $0 == switchCell } ?? true)
         }
         guard candidates.count > 1 else { return }
-        let current = activeGroupID ?? switchCell.flatMap { cells[$0] }
         let index = current.flatMap(candidates.firstIndex(of:)) ?? (offset > 0 ? -1 : 0)
         let next = ((index + offset) % candidates.count + candidates.count) % candidates.count
         select(candidates[next], activate: true)
@@ -1381,17 +1601,19 @@ final class WindowSession {
 
     /// Makes the next refit compare a shown window with its pane, e.g. one left out of syncing while it was resized.
     func expectPaneFrame(for id: UUID) {
-        guard cells.contains(id), let target = currentTargets()[assignments[id] ?? 0] else { return }
+        guard !windowsOnOtherSpaces.contains(id), cells.contains(id),
+              let target = currentTargets()[assignments[id] ?? 0] else { return }
         alignedFrames[id] = target
         requestedFrames.removeValue(forKey: id)
     }
 
     /// Puts windows that were moved, resized, maximized or minimized outside WindowDock back into their panes.
     func refitDisplacedWindows() {
+        refreshSpacePlacement()
         var displaced = false
         var errors: [Error] = []
         for window in windows where !suspendedWindowIDs.contains(window.id) {
-            guard !access.isFullScreen(window.candidate.element) else {
+            guard !windowsOnOtherSpaces.contains(window.id), !access.isFullScreen(window.candidate.element) else {
                 requestedFrames.removeValue(forKey: window.id)
                 alignedFrames.removeValue(forKey: window.id)
                 withdrawPresentation(of: window.id)
@@ -1440,8 +1662,13 @@ final class WindowSession {
     }
 
     func resume() {
+        refreshSpacePlacement(force: true)
         var errors: [Error] = []
         for window in windows where suspendedWindowIDs.contains(window.id) || cells.contains(window.id) {
+            guard !windowsOnOtherSpaces.contains(window.id) else {
+                suspendedWindowIDs.remove(window.id)
+                continue
+            }
             do {
                 _ = try access.minimize(window.candidate.element, false)
                 suspendedWindowIDs.remove(window.id)
@@ -1455,7 +1682,10 @@ final class WindowSession {
     }
 
     func raiseSelected(activate: Bool = false) {
-        let order = presentationOrder.filter { !access.isFullScreen($0.candidate.element) }
+        refreshSpacePlacement()
+        let order = presentationOrder.filter {
+            !windowsOnOtherSpaces.contains($0.id) && !access.isFullScreen($0.candidate.element)
+        }
         let selectingStartPage = selectedID.map(isStartPage) == true
         guard !activate || selectingStartPage else {
             // Front-window-only activation brings one window per call above other apps, so every visible
@@ -1482,7 +1712,8 @@ final class WindowSession {
     private func minimums(for assignments: [UUID: Int]) -> [Int: CGSize] {
         let parked = parkedIDs
         return windows.reduce(into: [Int: CGSize]()) { result, window in
-            guard !parked.contains(window.id), let size = minimumSizes[window.id] else { return }
+            guard !windowsOnOtherSpaces.contains(window.id), !parked.contains(window.id),
+                  let size = minimumSizes[window.id] else { return }
             let cell = assignments[window.id] ?? 0
             let previous = result[cell] ?? .zero
             result[cell] = CGSize(width: max(previous.width, size.width), height: max(previous.height, size.height))
@@ -1530,6 +1761,7 @@ final class WindowSession {
         bringToFront: Bool, raiseWindows: Bool = true, showShortcutHint: Bool = true, excluding: UUID? = nil
     ) {
         guard !windows.isEmpty else { return }
+        refreshSpacePlacement()
         // A resize event (e.g. the zoom animation) can arrive while syncing; rerun afterwards so the final frame isn't lost.
         guard !isSynchronizing else {
             resyncRequested = true
@@ -1573,7 +1805,8 @@ final class WindowSession {
                 return
             }
             let changed = windows.contains {
-                $0.id != excluding && requestedFrames[$0.id] != target(for: $0.id, in: targets, area: area)
+                $0.id != excluding && !windowsOnOtherSpaces.contains($0.id)
+                    && requestedFrames[$0.id] != target(for: $0.id, in: targets, area: area)
             }
             guard bringToFront || changed || !retryingWindows.isEmpty || rejectedWindows != nil else { return }
             var errors: [Error] = []
@@ -1583,8 +1816,7 @@ final class WindowSession {
             let order = windows.filter { $0.id != excluding && !visibleIDs.contains($0.id) }
                 + presentationOrder.filter { $0.id != excluding }
             for window in order {
-                // Native full-screen windows live in another Space and cannot be fitted until they leave it.
-                guard !access.isFullScreen(window.candidate.element) else {
+                guard !windowsOnOtherSpaces.contains(window.id), !access.isFullScreen(window.candidate.element) else {
                     requestedFrames.removeValue(forKey: window.id)
                     alignedFrames.removeValue(forKey: window.id)
                     continue
@@ -1637,7 +1869,7 @@ final class WindowSession {
                     errors.append(error)
                 }
             }
-            if let excluding, let leader = managedByID[excluding] {
+            if let excluding, !windowsOnOtherSpaces.contains(excluding), let leader = managedByID[excluding] {
                 do {
                     actualFrames[excluding] = try access.frame(leader.candidate.element)
                 } catch {
@@ -1656,9 +1888,10 @@ final class WindowSession {
                 continue
             }
             var frames: [UUID: CGRect] = [:]
+            let raisesWindows = raiseWindows && isWorkspaceOnShownSpace
             for window in presentationOrder {
                 guard let actual = actualFrames[window.id] else { continue }
-                if raiseWindows {
+                if raisesWindows {
                     do {
                         try access.raise(window.candidate.element)
                     } catch {
@@ -1770,8 +2003,9 @@ final class WindowSession {
     }
 
     private func confirmConstraintRecovery(for id: UUID, wasFitted: Bool) {
+        refreshSpacePlacement()
         constraintRecoveryTimers.removeValue(forKey: id)
-        guard constraintWarningIDs.contains(id), !parkedIDs.contains(id),
+        guard !windowsOnOtherSpaces.contains(id), constraintWarningIDs.contains(id), !parkedIDs.contains(id),
               let window = windows.first(where: { $0.id == id }),
               let target = currentTargets()[assignments[id] ?? 0]
         else { return }
@@ -1819,8 +2053,9 @@ final class WindowSession {
     }
 
     func suspend() {
+        refreshSpacePlacement(force: true)
         var errors: [Error] = []
-        for window in windows {
+        for window in windows where !windowsOnOtherSpaces.contains(window.id) {
             do {
                 if try access.minimize(window.candidate.element, true) {
                     suspendedWindowIDs.insert(window.id)
@@ -1871,6 +2106,7 @@ final class WindowSession {
             }
         }
         managedByID.removeValue(forKey: id)
+        windowsOnOtherSpaces.remove(id)
         tabIDs.remove(at: index)
         pinnedTabIDs.remove(id)
         if previousSelectedID == id { previousSelectedID = nil }
@@ -1956,6 +2192,7 @@ final class WindowSession {
         WindowAccess.logger.notice("prune removing \(confirmed.count) windows")
         let ids = confirmed
         for id in ids { managedByID.removeValue(forKey: id) }
+        windowsOnOtherSpaces.subtract(ids)
         tabIDs.removeAll { ids.contains($0) }
         pinnedTabIDs.subtract(ids)
         requestedFrames = requestedFrames.filter { !ids.contains($0.key) }

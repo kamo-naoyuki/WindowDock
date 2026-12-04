@@ -719,6 +719,7 @@ struct WindowAccessClient {
     var raise: (AXUIElement) throws -> Void = WindowAccess.raise
     var close: (AXUIElement) throws -> Void = WindowAccess.close
     var windowID: (AXUIElement) -> CGWindowID? = WindowAccess.windowID(of:)
+    var spaceSnapshot: ([CGWindowID]) throws -> WindowSpaceSnapshot = WindowAccess.spaceSnapshot(for:)
     var windowElements: (NSRunningApplication) -> [AXUIElement]? = WindowAccess.windowElements
     var focus: (AXUIElement, NSRunningApplication) throws -> Void = WindowAccess.focus
     /// Reads the title while checking whether the element is still available.
@@ -761,6 +762,10 @@ struct WindowCandidate {
 struct WindowScan {
     var windows: [WindowCandidate] = []
     var failedApplications: [String] = []
+
+    var failureNote: String {
+        failedApplications.isEmpty ? "" : L("取得できなかったアプリ: %@", failedApplications.joined(separator: L("、")))
+    }
 }
 
 extension WindowAccess {
@@ -808,15 +813,21 @@ extension WindowAccess {
 
     /// Every normal-layer window the app owns, including minimized ones and ones on other Spaces that AX doesn't list.
     static func allWindowIDs(of application: NSRunningApplication) -> [CGWindowID]? {
+        allWindowIDsByProcess().map { $0[application.processIdentifier] ?? [] }
+    }
+
+    private static func allWindowIDsByProcess() -> [pid_t: [CGWindowID]]? {
         guard let entries = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        let pid = application.processIdentifier
-        return entries.compactMap { entry in
-            guard entry[kCGWindowOwnerPID as String] as? pid_t == pid,
-                  entry[kCGWindowLayer as String] as? Int == 0 else { return nil }
-            return entry[kCGWindowNumber as String] as? CGWindowID
+        var windows: [pid_t: [CGWindowID]] = [:]
+        for entry in entries {
+            guard let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
+                  entry[kCGWindowLayer as String] as? Int == 0,
+                  let id = entry[kCGWindowNumber as String] as? CGWindowID else { continue }
+            windows[pid, default: []].append(id)
         }
+        return windows
     }
 
     /// The window a click at `point` (AppKit screen coordinates) would reach, skipping `excluded` windows. Unlike the
@@ -978,6 +989,7 @@ extension WindowAccess {
 
     static func scan() -> WindowScan {
         var scan = WindowScan()
+        let windowServerWindows = allWindowIDsByProcess() ?? [:]
         for app in NSWorkspace.shared.runningApplications
             where app.activationPolicy == .regular && app.processIdentifier != ProcessInfo.processInfo
             .processIdentifier {
@@ -989,6 +1001,11 @@ extension WindowAccess {
                 }
                 for window in windows {
                     if let candidate = try candidate(window, application: app) { scan.windows.append(candidate) }
+                }
+                for window in otherSpaceWindows(
+                    of: app, among: windowServerWindows[app.processIdentifier] ?? [], listed: windows
+                ) {
+                    if let candidate = try? candidate(window, application: app) { scan.windows.append(candidate) }
                 }
             } catch {
                 logger.error(

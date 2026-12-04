@@ -52,10 +52,12 @@ final class WorkspaceActivation {
     }
 
     /// Shows the workspace `offset` places from the front one in the Workspace menu's order, skipping minimized ones.
+    /// A workspace standing in for another on a different desktop counts as that one.
     @discardableResult
     func cycle(_ offset: Int) -> WorkspaceController? {
-        let controllers = controllers()
-        let current = frontController.flatMap { front in controllers.firstIndex { $0 === front } }
+        let controllers = controllers().filter { !$0.isSpaceMember }
+        let front = frontController.map { $0.spaceGroup.primary ?? $0 }
+        let current = front.flatMap { front in controllers.firstIndex { $0 === front } }
         guard let index = WorkspaceCycle.target(from: current, offset: offset, count: controllers.count, isEligible: {
             !controllers[$0].quitting && !controllers[$0].window.isMiniaturized
         }) else { return nil }
@@ -63,8 +65,21 @@ final class WorkspaceActivation {
         return controllers[index]
     }
 
-    /// Brings a workspace forward on request, e.g. from the Dock menu or the Workspace menu.
+    /// Brings a workspace forward on request, e.g. from the Dock menu or the Workspace menu. On a desktop where
+    /// another workspace stands in for it, that one comes forward.
     func show(_ controller: WorkspaceController) {
+        bringForward(controller.spaceGroup.workspaceOnActiveDesktop ?? controller)
+    }
+
+    /// Selects the tab of `id` and brings forward the workspace whose desktop holds its window.
+    func show(_ id: UUID, in controller: WorkspaceController) {
+        let target = controller.spaceGroup.workspace(holding: id) ?? controller
+        if target.session.focusIfOnOtherSpace(id) { return }
+        target.session.select(id)
+        bringForward(target)
+    }
+
+    private func bringForward(_ controller: WorkspaceController) {
         controller.present()
         // No activation may follow (the app is already active), or the Dock may already have activated the app,
         // raising every workspace and keying the last used one, before its menu item's action arrives.
@@ -125,8 +140,10 @@ final class WorkspaceActivation {
         RunLoop.main.perform(inModes: [.default]) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let active = active ?? self.activeController else { return }
+                // The workspaces sharing the active one's tabs are on other desktops.
                 for controller in self.controllers()
-                    where controller !== active && controller.window.isVisible && !controller.window.isMiniaturized {
+                    where !active.spaceGroup.contains(controller) && controller.window.isVisible
+                    && !controller.window.isMiniaturized {
                     controller.window.orderBack(nil)
                 }
             }

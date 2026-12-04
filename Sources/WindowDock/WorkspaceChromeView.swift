@@ -478,6 +478,7 @@ struct WorkspaceTabItem {
     var shortcutNumber: Int? = nil
     var canPinTab = false
     var playingAudio = false
+    var onOtherSpace = false
     /// A combined tab: it shows a remembered pane state, so its tab only reorders when dragged.
     var paneGroup = false
     /// The windows of a combined tab, each shown as its icon and a name shortened to keep every window visible.
@@ -538,6 +539,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     var onTabHover: ((UUID, Bool) -> Void)?
     var onPaneLayoutChange: (() -> Void)?
     var onMoveTab: ((Int, Int) -> Void)?
+    /// Whether a tab can be put into a pane; one whose window is on another desktop would leave the pane empty.
+    var canPlaceTabInPane: ((UUID) -> Bool)?
     var onReorderTabs: (([Int]) -> Void)?
     var closesWindowsOnRelease = false
     var onReleaseTabs: ((TabReleaseRequest) -> Void)?
@@ -734,6 +737,15 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
 
     func hideTabPreview() {
         tabPreviewPanel?.orderOut(nil)
+    }
+
+    func isPointerOverTab(_ id: UUID, at screenPoint: NSPoint = NSEvent.mouseLocation) -> Bool {
+        guard let tab = tabSizing.first(where: { $0.id == id }),
+              !tab.view.isFloating,
+              let window = tab.view.window, window.isVisible
+        else { return false }
+        let point = tab.view.convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+        return tab.view.visibleRect.contains(point)
     }
 
     override func layout() {
@@ -1671,7 +1683,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
 
     func showWindowDropTarget(
         at screenPoint: NSPoint, requiresPermission: Bool, application: NSRunningApplication? = nil,
-        title: String? = nil) {
+        title: String? = nil
+    ) {
         guard acceptsWindowDrop(at: screenPoint), window != nil else { return hideWindowDropTarget() }
         if requiresPermission {
             removeWindowDropPreview()
@@ -1854,10 +1867,22 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         return point.y >= tabScroll.bounds.minY && point.y <= tabScroll.bounds.maxY
     }
 
+    /// Whether the dragged tab, from this or another workspace's tab bar, can be put into a pane.
+    private static func canPlaceInPane(_ source: NSButton?) -> Bool {
+        guard let button = source as? WorkspaceTabButton, let owner = button.chrome,
+              owner.tabSizing.indices.contains(button.tag)
+        else { return true }
+        return owner.canPlaceTabInPane?(owner.tabSizing[button.tag].id) ?? true
+    }
+
+    private func paneDropIndex(at screenPoint: NSPoint, for source: NSButton?) -> Int? {
+        Self.canPlaceInPane(source) ? paneDropIndex(at: screenPoint) : nil
+    }
+
     @discardableResult
     func completeTabDrop(pasteboard: NSPasteboard, source: NSButton?, screenPoint: NSPoint) -> Bool {
         guard window != nil else { return false }
-        if let cell = paneDropIndex(at: screenPoint) {
+        if let cell = paneDropIndex(at: screenPoint, for: source) {
             return performTabDrop(pasteboard: pasteboard, source: source, cell: cell)
         }
         return performTabReorder(pasteboard: pasteboard, source: source, screenPoint: screenPoint)
@@ -1996,12 +2021,14 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
 
     func beginTabDrag(
         source: NSButton, token: String, anchor: NSPoint? = nil, previewImage: NSImage? = nil,
-        reordersOnly: Bool = false) {
+        reordersOnly: Bool = false
+    ) {
         endCloseSizing()
         endTabDrag()
         guard let group = source.superview as? WorkspaceTabGroup,
               let index = tabs.arrangedSubviews.firstIndex(of: group)
         else { return }
+        group.clearHover()
         let frame = group.frame
         dragSource = source
         dragToken = token
@@ -2103,14 +2130,14 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
            acceptsExternalTab?(token, source) == true
         {
             (source as? WorkspaceTabButton)?.chrome?.showDetachedTab(at: screenPoint)
-            highlightPane(paneDropIndex(at: screenPoint))
+            highlightPane(paneDropIndex(at: screenPoint, for: source))
             showIncomingTabMarker(at: screenPoint)
             return true
         }
         guard acceptsTabDrag(pasteboard: pasteboard, source: source),
               window != nil, let dragGroup
         else { return false }
-        highlightPane(dragReordersOnly ? nil : paneDropIndex(at: screenPoint))
+        highlightPane(dragReordersOnly ? nil : paneDropIndex(at: screenPoint, for: source))
         if tabRowContains(screenPoint) || dragReordersOnly {
             enterTabReorderMode()
         } else {
@@ -2283,6 +2310,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
 
     @discardableResult
     func performTabDrop(pasteboard: NSPasteboard, source: NSButton?, cell: Int) -> Bool {
+        guard Self.canPlaceInPane(source) else { return false }
         if let token = pasteboard.string(forType: workspaceTabDragType),
            acceptsExternalTab?(token, source) == true, gridAreas.indices.contains(cell)
         {
@@ -2357,10 +2385,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             (closesWindowsOnRelease ? "他のタブのウィンドウをすべて閉じる" : "他のタブをすべて解除", all.subtracting(own)),
             (
                 closesWindowsOnRelease ? "右側のタブのウィンドウを閉じる" : "右側のタブを解除",
-                IndexSet(integersIn: min(button.tag + 1, count) ..< count)),
+                IndexSet(integersIn: min(button.tag + 1, count) ..< count)
+            ),
             (
                 closesWindowsOnRelease ? "左側のタブのウィンドウを閉じる" : "左側のタブを解除",
-                IndexSet(integersIn: 0 ..< min(button.tag, count))),
+                IndexSet(integersIn: 0 ..< min(button.tag, count))
+            ),
             (closesWindowsOnRelease ? "すべてのタブのウィンドウを閉じる" : "すべてのタブを解除", all),
         ]
         for (title, indexes) in releases {
@@ -2377,7 +2407,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     private func addPaneItems(to menu: NSMenu, for button: NSButton) {
         let move = NSMenuItem(title: L("配置を入れ替え"), action: nil, keyEquivalent: "")
         let destinations = NSMenu()
-        for index in gridAreas.indices {
+        // Without destinations the item has neither a submenu nor an action, so it is disabled.
+        for index in gridAreas.indices where Self.canPlaceInPane(button) {
             let row = index / gridSize.columns + 1
             let column = index % gridSize.columns + 1
             let title = stage.customLayout == nil ? L("%d行 %d列", row, column) : L("ペイン %d", index + 1)
@@ -2387,7 +2418,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             item.representedObject = WorkspaceTabMoveItem(button)
             destinations.addItem(item)
         }
-        move.submenu = destinations
+        move.submenu = destinations.items.isEmpty ? nil : destinations
         menu.addItem(move)
         if let pane = paneForTab?(button.tag) {
             let item = menu.addItem(withTitle: L("ペイン"), action: nil, keyEquivalent: "")
@@ -2557,11 +2588,18 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         for (tab, item) in zip(tabSizing, items) { configure(tab, for: item) }
     }
 
+    func updateSpringLoad(at screenPoint: NSPoint, pasteboard: NSPasteboard) {
+        for tab in tabSizing {
+            tab.view.updateSpringLoad(at: screenPoint, pasteboard: pasteboard)
+        }
+    }
+
     @discardableResult
     func appendTab(
         id: UUID = UUID(), title: String, toolTip: String? = nil, icon: NSImage? = nil, selected: Bool,
         displayed: Bool = false,
-        pinned: Bool = false, tabSwitchTarget: Bool = false, playingAudio: Bool = false) -> Tab {
+        pinned: Bool = false, tabSwitchTarget: Bool = false, playingAudio: Bool = false
+    ) -> Tab {
         endCloseSizing()
         let tab = makeTab(id: id)
         configure(tab, for: WorkspaceTabItem(id: id, title: title, toolTip: toolTip, icon: icon, selected: selected,
@@ -2632,6 +2670,10 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let group = WorkspaceTabGroup(views: [select, close])
         group.detachesHiddenViews = true
         group.onHover = { [weak self] isHovering in self?.onTabHover?(id, isHovering) }
+        group.onSpringLoad = { [weak select] in
+            guard let select, let action = select.action else { return }
+            select.sendAction(action, to: select.target)
+        }
         group.onScrollWheel = { [weak self] event in self?.handleTabScrollWheel(event, over: id) == true }
         group.acceptsTabDrop = { [weak self] pasteboard, source in
             self?.acceptsTabDrag(pasteboard: pasteboard, source: source) == true
@@ -2710,7 +2752,10 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         select.toolTip = tabToolTip
         tab.view.toolTip = tabToolTip
         select.font = .systemFont(ofSize: 12, weight: item.selected ? .semibold : .regular)
-        select.setAccessibilityValue(item.selected ? L("操作対象") : (item.displayed ? L("分割表示中") : L("未選択")))
+        select.setAccessibilityValue(
+            (item.selected ? L("操作対象") : (item.displayed ? L("分割表示中") : L("未選択")))
+                + (item.onOtherSpace ? " · " + L("別のデスクトップにあります") : "")
+        )
         let closeTitle = closesWindowsOnRelease ? L("ウィンドウを閉じる") : L("元の位置に戻してタブから解除")
         // Assigning NSButton.title again would switch its cell out of image-only mode.
         tab.close.toolTip = closeTitle
@@ -2722,6 +2767,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         tab.pin.setAccessibilityLabel(L("固定中"))
         select.hasPinBadge = showsPin
         select.showsAudioIndicator = item.playingAudio
+        select.showsOtherSpaceIndicator = item.onOtherSpace
         select.shortcutNumber = item.shortcutNumber
         tab.view.setSelectedAppearance(item.selected)
         tab.view.isTabPinned = item.tabPinned

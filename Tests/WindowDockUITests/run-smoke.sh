@@ -1,8 +1,15 @@
 #!/bin/bash
 # Builds and runs the AppKit smoke harnesses against real windows (not SwiftPM targets).
-# Usage: Tests/WindowDockUITests/run-smoke.sh [--restore-only | --finder-scan-only | --new-window-only | --dock-menu-only | --new-tab-only | --tab-layout-only | --hover-help-only | --tab-move-only | --window-drop-only | --activation-only | --shortcut-only | --nested-split-only | --focus-sync-only | --window-refit-only | --window-follow-only | --constraint-notice-only | --enhanced-ui-only | --empty-workspace-only | --auto-group-only | --audio-indicator-only | --pane-group-only | --previous-used-tab-only | --tab-search-only | --tab-wheel-only | --tab-preview-only | --snap-only | --stage-manager-only]
+# Usage: Tests/WindowDockUITests/run-smoke.sh [--restore-only | --finder-scan-only | --new-window-only | --dock-menu-only | --new-tab-only | --tab-layout-only | --hover-help-only | --tab-move-only | --window-drop-only | --activation-only | --shortcut-only | --nested-split-only | --focus-sync-only | --window-refit-only | --window-follow-only | --constraint-notice-only | --enhanced-ui-only | --empty-workspace-only | --auto-group-only | --audio-indicator-only | --pane-group-only | --previous-used-tab-only | --tab-search-only | --tab-wheel-only | --tab-preview-only | --tab-preview-hover-only | --snap-only | --stage-manager-only | --space-transfer-only | --spring-load-only | --mouse-gesture-only]
 # --stage-manager-only turns Stage Manager on while it runs, which rearranges the desktop, so a full run skips it.
 # --dock-menu-only briefly shows Finder's real Dock menu and opens and closes a Finder window, so a full run skips it.
+# --spaces-only checks Space membership, cross-Space follow/refit suppression, tab indicators and the workspaces that share
+# a workspace's tabs on other desktops. It also places a helper window on another desktop (without showing that desktop)
+# to check scanning, so it needs a second desktop.
+# --space-cycle-only switches to a helper window on a second desktop and back with next/previous tab.
+# --space-transfer-only carries a window to the next desktop with Control-Arrow keys and the real pointer, so a full run skips it.
+# --spring-load-only drags a temporary file over a tab with the real pointer, so a full run skips that drag.
+# --mouse-gesture-only right-clicks and right-drags with the real pointer over windows it opens, so a full run skips it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -45,7 +52,8 @@ PLIST
 fi
 
 build Tests/WindowDockUITests/WorkspaceBackgroundSmoke.swift Tests/WindowDockUITests/WindowSessionSmoke.swift \
-  Tests/WindowDockUITests/WorkspaceActivationSmoke.swift -o "$OUT/workspace-smoke"
+  Tests/WindowDockUITests/WorkspaceActivationSmoke.swift Tests/WindowDockUITests/SpaceTransferSmoke.swift \
+  -o "$OUT/workspace-smoke"
 build Tests/WindowDockUITests/TabLayoutSmoke.swift -o "$OUT/tab-layout-smoke"
 
 if [[ "${1:-}" == --stage-manager-only ]]; then
@@ -64,7 +72,7 @@ if [[ "${1:-}" == --stage-manager-only ]]; then
   exit
 fi
 
-if [[ "${1:-}" == --tab-layout-only || "${1:-}" == --hover-help-only ]]; then
+if [[ "${1:-}" == --tab-layout-only || "${1:-}" == --hover-help-only || "${1:-}" == --spring-load-only ]]; then
   "$OUT/tab-layout-smoke" "$@"
 else
   "$OUT/workspace-smoke" "$@"

@@ -56,6 +56,10 @@ Write development and improvement plans in Japanese as `development/<plan-name>.
   - `WindowHitTesting.swift` – recognizes a click on an own window that just activated the app.
   - `AudioPlayback.swift` – which applications a process playing audio counts for (itself, its responsible process, their ancestors), and how long a stopped application stays audible.
   - `BrowserTabAudio.swift` – classifies a Chromium tab's accessibility label as playing, muted, another alert, or silent (playing/muted markers for every Chrome UI language).
+  - `OtherSpaceWindowSearch.swift` – which window IDs are on other Spaces (absent from AX window lists), and the bounded element-number search that finds them.
+  - `SpaceWorkspaceGroupLayout.swift` – which shown Spaces need a workspace sharing a workspace's tabs, and which of those workspaces should close.
+  - `TabOverviewLayout.swift` – arranges the Control+Shift overview's tab thumbnails in rows (Mission Control style), and which thumbnail an arrow key moves to.
+  - `MouseGesture.swift` – splits a held right button's path into strokes; one- or two-stroke gestures, their actions, and the saved per-action assignments (`MouseGestureConfiguration`).
 - `WindowDock` (`Sources/WindowDock`): the app (depends on Core and Sparkle).
 
 ## Where things are (`Sources/WindowDock`)
@@ -72,6 +76,9 @@ Write development and improvement plans in Japanese as `development/<plan-name>.
 | Tab button (including its speaker while its window plays audio), tab-move drag session, per-pane tab drop overlay | `WorkspaceTabDrag.swift` |
 | Applications playing audio, from Core Audio process objects (macOS 14.4+; notification-driven, no polling), narrowed to windows for Chromium browsers by reading their tab strips while audible; `isPlaying(_:)` drives tab speakers (`AudioPlaybackMonitor`) | `AudioPlaybackMonitor.swift` |
 | Per-application serial, latest-position-wins AX writer for live window following | `LiveWindowMover.swift` |
+| Workspaces on other Spaces: a real `WorkspaceController` per shown Space holding some of a workspace's windows, sharing its tabs (`WindowSession.matchSharedWindows`) while fitting only that Space's windows; only the primary is listed, saved and restored (`AppDelegate.primary(of:)`; `allControllers` includes the others), and the others close when their Space holds none of the windows. A workspace with none of its windows on its Space is held ordered out (`WorkspaceWindow.holdsOrderedOut`), since ordering in a window on a hidden Space switches to that Space | `SpaceWorkspaceGroup.swift` (`run-smoke.sh --spaces-only`) |
+| Control+Shift overview: numbered thumbnails of a workspace's other tabs spread over its panes; while shown, an active key event tap takes Control+Shift+arrows/Return/Esc from the front app (`TabOverviewKey`), and releasing Control+Shift switches to the picked thumbnail | `TabOverviewPanel.swift` (`run-smoke.sh --tab-preview-only` posts real keys) |
+| Right-drag mouse gestures (opt-in): active event tap on its own thread that holds right presses over workspaces, replays plain clicks, shows the HUD, and runs the assigned action (`MouseGestureMonitor`); settings window like the keyboard shortcut one (`MouseGestureSettingsWindow`, saved in UserDefaults key `mouseGestureConfiguration`) | `MouseGestureMonitor.swift`, `MouseGestureSettings.swift` (`run-smoke.sh --mouse-gesture-only` uses the real pointer; the settings window is checked by `--shortcut-only`) |
 | Pane grid layout (`WorkspaceGridSize` up to 4×4, `WorkspaceGridView`) | `WorkspaceGridView.swift` |
 | Ctrl+Tab shortcut context, registered-window check for window drags (`WorkspaceWindowDragRegistration`) | `WorkspaceInput.swift` |
 | "Add windows" sheet | `WindowPicker.swift` |

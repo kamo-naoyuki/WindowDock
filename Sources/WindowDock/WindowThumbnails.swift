@@ -7,7 +7,12 @@ actor WindowThumbnails {
     private var tail: Task<CGImage?, Never>?
     private let cache = NSCache<NSNumber, CGImage>()
 
-    init() { cache.countLimit = 40 }
+    private let maxSize: CGSize
+
+    init(maxSize: CGSize = CGSize(width: 320, height: 200)) {
+        self.maxSize = maxSize
+        cache.countLimit = 40
+    }
 
     func image(for id: CGWindowID) async -> CGImage? {
         guard !Task.isCancelled, CGPreflightScreenCaptureAccess() else { return nil }
@@ -41,7 +46,7 @@ actor WindowThumbnails {
                 let filter = SCContentFilter(desktopIndependentWindow: window)
                 let size = filter.contentRect.size
                 guard size.width > 0, size.height > 0 else { return nil }
-                let scale = min(1, 320 / size.width, 200 / size.height)
+                let scale = min(1, maxSize.width / size.width, maxSize.height / size.height)
                 let config = SCStreamConfiguration()
                 config.width = max(1, Int(size.width * scale))
                 config.height = max(1, Int(size.height * scale))
@@ -55,7 +60,7 @@ actor WindowThumbnails {
         } else {
             guard let full = CGWindowListCreateImage(.null, .optionIncludingWindow, id,
                                                      [.boundsIgnoreFraming, .nominalResolution]) else { return nil }
-            let scale = min(1, 320 / Double(full.width), 200 / Double(full.height))
+            let scale = min(1, maxSize.width / Double(full.width), maxSize.height / Double(full.height))
             let width = max(1, Int(Double(full.width) * scale)), height = max(1, Int(Double(full.height) * scale))
             guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                           space: CGColorSpaceCreateDeviceRGB(),

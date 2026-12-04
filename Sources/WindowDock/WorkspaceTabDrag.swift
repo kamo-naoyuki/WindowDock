@@ -3,6 +3,11 @@ import WindowDockCore
 
 let workspaceTabDragType = NSPasteboard.PasteboardType("local.windowdock.tab-move")
 
+/// What other apps drag that a tab switches to when held over it, like Finder's spring-loaded folders.
+private let workspaceTabSpringLoadedTypes: [NSPasteboard.PasteboardType] = [
+    .fileURL, .URL, .string, .rtf, .rtfd, .html, .pdf, .png, .tiff, .color, .fileContents,
+] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+
 enum TabOutsideDropAction: String, CaseIterable {
     case release
     case newWorkspace
@@ -149,21 +154,31 @@ final class WorkspaceTabGroup: NSStackView {
     private var hovered = false {
         didSet { if oldValue != hovered { updateBackground() } }
     }
+    private var springLoadingHighlight: NSSpringLoadingHighlight = .none {
+        didSet { if oldValue != springLoadingHighlight { updateBackground() } }
+    }
     var acceptsTabDrop: ((NSPasteboard, NSButton?) -> Bool)?
     var updateTabDrop: ((NSPasteboard, NSButton?, NSPoint) -> Bool)?
     var performTabDrop: ((NSPasteboard, NSButton?, NSPoint) -> Bool)?
     var onScrollWheel: ((NSEvent) -> Bool)?
     var onHover: ((Bool) -> Void)?
+    /// Selects the tab after a file or other content has been held over it.
+    var onSpringLoad: (() -> Void)?
+    private var springLoadTimer: Timer?
+    private var springLoadPoint: NSPoint?
+    private var springLoadedDuringDrag = false
+    /// How far the pointer may drift while held over a tab, as a hand never keeps it perfectly still.
+    private static let springLoadSlop: CGFloat = 6
 
     init(views: [NSView]) {
         super.init(frame: .zero)
         views.forEach(addArrangedSubview)
-        registerForDraggedTypes([workspaceTabDragType])
+        registerForDraggedTypes([workspaceTabDragType] + workspaceTabSpringLoadedTypes)
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        registerForDraggedTypes([workspaceTabDragType])
+        registerForDraggedTypes([workspaceTabDragType] + workspaceTabSpringLoadedTypes)
     }
 
     func setSelectedAppearance(_ value: Bool) {
@@ -172,6 +187,11 @@ final class WorkspaceTabGroup: NSStackView {
         }
         selected = value
         updateBackground()
+    }
+
+    func clearHover() {
+        hovered = false
+        onHover?(false)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -202,7 +222,12 @@ final class WorkspaceTabGroup: NSStackView {
             let unpinned = selected ? NSColor.controlBackgroundColor
                 : NSColor.unemphasizedSelectedContentBackgroundColor.withAlphaComponent(0.35)
             let base = isTabPinned ? unpinned.blended(withFraction: 0.16, of: .systemOrange) ?? unpinned : unpinned
-            let color = hovered ? base.blended(withFraction: 0.13, of: .controlAccentColor) ?? base : base
+            let accent: CGFloat = switch springLoadingHighlight {
+            case .emphasized: 0.35
+            case .standard: 0.13
+            default: hovered ? 0.13 : 0
+            }
+            let color = accent > 0 ? base.blended(withFraction: accent, of: .controlAccentColor) ?? base : base
             layer?.backgroundColor = color.cgColor
         }
     }
@@ -214,7 +239,10 @@ final class WorkspaceTabGroup: NSStackView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard acceptsTabDrop?(sender.draggingPasteboard, sender.draggingSource as? NSButton) == true,
               let screenPoint = sender.tabDragScreenPoint
-        else { return [] }
+        else {
+            holdForSpringLoad(sender)
+            return []
+        }
         _ = updateTabDrop?(sender.draggingPasteboard, sender.draggingSource as? NSButton, screenPoint)
         return .move
     }
@@ -222,18 +250,101 @@ final class WorkspaceTabGroup: NSStackView {
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard acceptsTabDrop?(sender.draggingPasteboard, sender.draggingSource as? NSButton) == true,
               let screenPoint = sender.tabDragScreenPoint
-        else { return [] }
+        else {
+            holdForSpringLoad(sender)
+            return []
+        }
         _ = updateTabDrop?(sender.draggingPasteboard, sender.draggingSource as? NSButton, screenPoint)
         return .move
     }
 
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        cancelSpringLoad()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        cancelSpringLoad()
+    }
+
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        acceptsTabDrop?(sender.draggingPasteboard, sender.draggingSource as? NSButton) == true
+        cancelSpringLoad()
+        return acceptsTabDrop?(sender.draggingPasteboard, sender.draggingSource as? NSButton) == true
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let screenPoint = sender.tabDragScreenPoint else { return false }
         return performTabDrop?(sender.draggingPasteboard, sender.draggingSource as? NSButton, screenPoint) == true
+    }
+
+    /// Selects the tab once content dragged from anywhere has rested over it for the system's spring-loading delay,
+    /// as Finder opens a folder. AppKit's own spring-loading never reaches a workspace while another application,
+    /// such as Finder, is active, so the tab times the hold itself and restarts it while the pointer keeps moving.
+    func updateSpringLoad(at screenPoint: NSPoint, pasteboard: NSPasteboard) {
+        guard let window,
+              window.convertToScreen(convert(bounds, to: nil)).contains(screenPoint)
+        else {
+            cancelSpringLoad()
+            return
+        }
+        holdForSpringLoad(at: screenPoint, pasteboard: pasteboard)
+    }
+
+    private func holdForSpringLoad(_ sender: NSDraggingInfo) {
+        guard let point = sender.tabDragScreenPoint else {
+            cancelSpringLoad()
+            return
+        }
+        holdForSpringLoad(at: point, pasteboard: sender.draggingPasteboard)
+    }
+
+    private func holdForSpringLoad(at point: NSPoint, pasteboard: NSPasteboard) {
+        guard onSpringLoad != nil, !isFloating, !springLoadedDuringDrag, selected == false,
+              pasteboard.availableType(from: [workspaceTabDragType]) == nil,
+              UserDefaults.standard.object(forKey: "com.apple.springing.enabled") as? Bool != false
+        else { return }
+        if springLoadTimer != nil, let held = springLoadPoint,
+           hypot(point.x - held.x, point.y - held.y) <= Self.springLoadSlop
+        {
+            return
+        }
+        springLoadTimer?.invalidate()
+        springLoadPoint = point
+        springLoadingHighlight = .standard
+        let delay = UserDefaults.standard.object(forKey: "com.apple.springing.delay") as? Double ?? 0.5
+        springLoadTimer = scheduleSpringLoadTimer(after: min(max(delay, 0), 2)) { [weak self] in
+            self?.springLoad()
+        }
+    }
+
+    private func springLoad() {
+        springLoadedDuringDrag = true
+        springLoadingHighlight = .emphasized
+        onSpringLoad?()
+        // A short flash marks the switch, as a spring-loaded folder blinks.
+        springLoadTimer = scheduleSpringLoadTimer(after: 0.15) { [weak self] in
+            self?.springLoadTimer = nil
+            self?.springLoadingHighlight = .none
+        }
+    }
+
+    private func cancelSpringLoad() {
+        springLoadTimer?.invalidate()
+        springLoadTimer = nil
+        springLoadPoint = nil
+        springLoadedDuringDrag = false
+        springLoadingHighlight = .none
+    }
+
+    /// Fires in every run loop mode, so a hold still counts while the workspace tracks something itself.
+    private func scheduleSpringLoadTimer(
+        after delay: TimeInterval,
+        _ action: @escaping @MainActor () -> Void
+    ) -> Timer {
+        let timer = Timer(timeInterval: delay, repeats: false) { _ in
+            MainActor.assumeIsolated { action() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
     }
 }
 
@@ -343,11 +454,15 @@ final class WorkspaceTabButton: NSButton {
     var showsAudioIndicator = false {
         didSet { if showsAudioIndicator != oldValue { updateIndicators() } }
     }
+    var showsOtherSpaceIndicator = false {
+        didSet { if showsOtherSpaceIndicator != oldValue { updateIndicators() } }
+    }
     /// Whether the tab's pin badge covers the button's top trailing corner; the speaker moves clear of it.
     var hasPinBadge = false {
         didSet { if hasPinBadge != oldValue { updateIndicators() } }
     }
     private(set) var audioIndicator: NSImageView?
+    private(set) var otherSpaceIndicator: NSImageView?
     private(set) var shortcutNumberBadge: WorkspaceTabNumberBadge?
     var shortcutNumber: Int? {
         didSet { if shortcutNumber != oldValue { updateIndicators() } }
@@ -365,9 +480,26 @@ final class WorkspaceTabButton: NSButton {
 
     private func updateIndicators() {
         let pinWidth: CGFloat = hasPinBadge ? 14 : 0
-        let showsNumber = shortcutNumber != nil && bounds.width >= 22 + pinWidth
+        let showsSpace = showsOtherSpaceIndicator && bounds.width >= 16
+        let spaceWidth: CGFloat = showsSpace ? 18 : 0
+        if showsSpace, otherSpaceIndicator == nil {
+            let indicator = WorkspaceTabIndicatorView()
+            indicator.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: nil)
+            indicator.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            indicator.imageScaling = .scaleProportionallyDown
+            indicator.contentTintColor = .secondaryLabelColor
+            indicator.setAccessibilityElement(false)
+            addSubview(indicator)
+            otherSpaceIndicator = indicator
+        }
+        otherSpaceIndicator?.isHidden = !showsSpace
+        let spaceSide: CGFloat = bounds.width < 32 + pinWidth ? 10 : 16
+        otherSpaceIndicator?.frame = NSRect(x: max(0, bounds.maxX - pinWidth - spaceSide - 1),
+                                            y: spaceSide == 10 ? 0 : (bounds.height - spaceSide) / 2,
+                                            width: spaceSide, height: spaceSide)
+        let showsNumber = shortcutNumber != nil && bounds.width >= 22 + pinWidth + spaceWidth
         // A narrow tab keeps its application icon instead.
-        let visible = showsAudioIndicator && bounds.width >= 36 + pinWidth
+        let visible = showsAudioIndicator && bounds.width >= 36 + pinWidth + spaceWidth
         if visible, audioIndicator == nil {
             let indicator = WorkspaceTabIndicatorView()
             indicator.image = NSImage(systemSymbolName: "speaker.wave.2.fill", accessibilityDescription: nil)
@@ -381,7 +513,12 @@ final class WorkspaceTabButton: NSButton {
         audioIndicator?.isHidden = !visible
         let audioHeight: CGFloat = showsNumber ? 14 : 16
         let audioY = showsNumber ? 0 : (bounds.height - audioHeight) / 2
-        audioIndicator?.frame = NSRect(x: bounds.maxX - pinWidth - 17, y: audioY, width: 16, height: audioHeight)
+        audioIndicator?.frame = NSRect(
+            x: bounds.maxX - pinWidth - spaceWidth - 17,
+            y: audioY,
+            width: 16,
+            height: audioHeight
+        )
         if showsNumber, shortcutNumberBadge == nil {
             let badge = WorkspaceTabNumberBadge()
             badge.setAccessibilityElement(false)
@@ -390,16 +527,19 @@ final class WorkspaceTabButton: NSButton {
         }
         shortcutNumberBadge?.number = shortcutNumber
         shortcutNumberBadge?.isHidden = !showsNumber
-        shortcutNumberBadge?.frame = NSRect(x: bounds.maxX - pinWidth - 17, y: bounds.maxY - 14,
+        shortcutNumberBadge?.frame = NSRect(x: bounds.maxX - pinWidth - spaceWidth - 17, y: bounds.maxY - 14,
                                             width: 14, height: 14)
-        let inset = (visible || showsNumber) ? pinWidth + 20 : 0
+        let inset = (visible || showsNumber) ? pinWidth + spaceWidth + 20 : (showsSpace ? pinWidth + 20 : 0)
         if let cell = cell as? WorkspaceTabButtonCell, cell.trailingInset != inset {
             cell.trailingInset = inset
             needsDisplay = true
         }
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? { makeContextMenu?() }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        (superview as? WorkspaceTabGroup)?.clearHover()
+        return makeContextMenu?()
+    }
 
     // Like browser tabs, a tab of an inactive workspace can be chosen or dragged with the first click.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -659,8 +799,10 @@ final class WorkspaceTabTransfer {
         controller.onTabDragEnd = { [weak self] token, board, point, cancelled in
             self?.end(token: token, pasteboard: board, at: point, cancelled: cancelled)
         }
+        // A workspace standing in for another on a different desktop is reached through that one.
         controller.tabSendDestinations = { [weak self, weak controller] in
-            self?.controllers().filter { $0 !== controller } ?? []
+            guard let self, let controller else { return [] }
+            return self.controllers().filter { !$0.isSpaceMember && !controller.spaceGroup.contains($0) }
         }
         controller.onSendTab = { [weak self, weak controller] id, destination in
             guard let self, let controller else { return }
@@ -672,7 +814,7 @@ final class WorkspaceTabTransfer {
     @discardableResult
     func send(_ id: UUID, from source: WorkspaceController, to destination: WorkspaceController?) -> Bool {
         if let destination {
-            guard destination !== source, destination.acceptsWindowDrag else { return false }
+            guard !source.spaceGroup.contains(destination), destination.acceptsWindowDrag else { return false }
             return transfer(id, from: source, to: destination)
         }
         guard let created = createWorkspace(nil) else { return failToCreateWorkspace(for: source) }
@@ -727,7 +869,7 @@ final class WorkspaceTabTransfer {
 
     private func accepts(_ controller: WorkspaceController, token: String, button: NSButton?) -> Bool {
         guard let drag else { return false }
-        return drag.source !== controller && drag.token == token && drag.button === button
+        return !drag.source.spaceGroup.contains(controller) && drag.token == token && drag.button === button
     }
 
     private func drop(on destination: WorkspaceController, token: String, button: NSButton?, index: Int?, cell: Int?)
@@ -791,7 +933,9 @@ final class WorkspaceTabTransfer {
             if window === source.window {
                 destinationsInFront = candidates.count
             } else if let controller = controllers.first(where: {
-                $0 !== source && $0.window === window && $0.acceptsWindowDrag
+                // The workspaces sharing the source's tabs already hold the tab, on other desktops.
+                !source.spaceGroup.contains($0) && $0.window === window && $0.window.isOnActiveSpace
+                    && $0.acceptsWindowDrag
             }) {
                 candidates.append(controller)
             }

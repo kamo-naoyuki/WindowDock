@@ -23,6 +23,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let startFrame: CGRect
         let startWindowServerFrame: CGRect
         let workspaceFrame: NSRect
+        let followerFrames: [UUID: CGRect]
         let pane: CGRect
         let workspaceContent: CGRect
         /// The resize or divider move applied while the mouse is still down.
@@ -58,7 +59,9 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// A shown window just released after a move: macOS tiles a window dropped on a screen edge after the release.
     /// `frame` is the window's frame when it was last checked, to tell whether macOS is still animating it.
     private var releasedManagedWindowMove: (id: UUID, untiled: UntiledShape, deadline: TimeInterval, frame: CGRect)?
+    private var pendingSpaceTransferRollback: (drag: ManagedWindowDrag, deadline: TimeInterval)?
     private static let releasedManagedWindowTileInterval: TimeInterval = 3
+    private static let spaceTransferRollbackInterval: TimeInterval = 2
     /// Presses this close to a window's edges can resize it rather than move it.
     private static let windowResizeMargin: CGFloat = 8
     /// Set while the user moves, resizes or maximizes the workspace itself, which its windows follow.
@@ -87,19 +90,33 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private var startPages: [UUID: NSHostingView<NewTabPage>] = [:]
     private let tabThumbnails = WindowThumbnails()
     private var tabPreviewTask: Task<Void, Never>?
+    private var tabPreviewMonitorTask: Task<Void, Never>?
     private var tabHoverSwitchTask: Task<Void, Never>?
     private var tabHoverSwitchPolicy = TabHoverSwitchPolicy()
     private var switchesTabsOnHover = false
     private var showsNumberedTabHints = false
+    let tabOverview = TabOverviewPanel()
+    private var tabOverviewTimer: Timer?
+    /// Set once a key or a choice ended the overview; it stays closed until Control+Shift is released.
+    private var tabOverviewDismissed = false
+    var showsTabOverview = true
+    var tabOverviewDelay: TimeInterval = KeyboardShortcutConfiguration.defaultTabOverviewDelay
     private var tabIDs: [UUID] { session.tabIDs }
     /// The tab bar's entries: tabs and combined tabs.
     private var tabEntries: [UUID] { session.tabEntries }
     private var windowObservers: [pid_t: WindowEventObserver] = [:]
+    /// This workspace and the ones standing in for it on other desktops, sharing its tabs.
+    private(set) lazy var spaceGroup = SpaceWorkspaceGroup(primary: self)
+    /// Whether this workspace stands in on another desktop for the one the user opened.
+    var isSpaceMember: Bool { spaceGroup.primary !== self }
+    private var spaceGroupLastRefresh: TimeInterval = -.infinity
+    private var spaceChangeRefreshes: [DispatchWorkItem] = []
     private var windowRaisePending = false
     private var windowRaiseScheduled = false
     private var tabBarHoverStart: TimeInterval?
     private var tabBarLastActive: TimeInterval = 0
-    private var tabBarForcedVisibleUntil: TimeInterval = 0
+    private var tabBarLastTemporaryReveal: TimeInterval = -.infinity
+    var tabBarHideDelay: TimeInterval?
     private var isToolbarMenuOpen = false
     /// When a focus handoff was requested; activation can complete well after the request.
     private var windowFocusRequest: TimeInterval?
@@ -109,7 +126,15 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
     private(set) var autoHideTabs = false
     var quitting = false {
-        didSet { if oldValue != quitting { autoGrouping?.refresh() } }
+        didSet {
+            if quitting {
+                spacePlacementTimer?.invalidate()
+                spacePlacementTimer = nil
+                hideTabOverview()
+                if isSpaceMember { spaceGroup.memberDidClose(self) } else { spaceGroup.closeMembers() }
+            }
+            if oldValue != quitting { autoGrouping?.refresh() }
+        }
     }
     /// Apps whose new windows this workspace collects automatically.
     var autoGroupBundleIDs: [String] = [] {
@@ -167,10 +192,12 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         didSet {
             window.title = name
             workspace.setWorkspaceName(name)
+            if !isSpaceMember { spaceGroup.members.values.forEach { $0.name = name } }
         }
     }
     var onClose: ((WorkspaceController) -> Void)?
     var onRename: ((WorkspaceController) -> Void)?
+    var tabSearchItems: () -> [WindowSearchItem] = { [] }
     var onSessionChange: ((WorkspaceController) -> Void)?
     var onDelete: ((WorkspaceController) -> Void)?
     var onAutoDelete: ((WorkspaceController) -> Void)?
@@ -205,6 +232,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(audioPlaybackChanged), name: AudioPlaybackMonitor.didChange, object: self.audio
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(activeSpaceDidChange), name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
         self.audio.start()
     }
 
@@ -229,18 +260,153 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         window.tabbingMode = .disallowed
         window.delegate = self
         window.center()
+    }
 
-        workspace.addButton.target = self
-        workspace.addButton.action = #selector(newTab)
-        workspace.permissionButton.target = self
-        workspace.permissionButton.action = #selector(openPermission)
+    private func wireChrome(_ chrome: WorkspaceChromeView) {
+        chrome.addButton.target = self
+        chrome.addButton.action = #selector(newTab)
+        chrome.permissionButton.target = self
+        chrome.permissionButton.action = #selector(openPermission)
+        chrome.autoGroupMenuItems = { [weak self] tab in self?.autoGroupMenuItems(forTab: tab) ?? [] }
+        chrome.sendTabMenuItem = { [weak self] tab in self?.sendTabMenuItem(forTab: tab) }
+        chrome.workspaceMenu = { [weak self] in self?.workspaceMenu() ?? NSMenu() }
+        chrome.onGridChange = { [weak self] in self?.session.setGrid($0) }
+        chrome.splitRestriction = { [weak self] index, axis in
+            guard let self else { return .layout }
+            return self.session.splitRestriction(at: index, axis: axis, currentLayout: self.workspace.stage.paneLayout)
+        }
+        chrome.onSplitPane = { [weak self] index, axis in
+            self?.splitPane(at: index, axis: axis)
+        }
+        chrome.onEqualizePane = { [weak self] index in
+            guard let self else { return }
+            if self.session.customLayout != nil {
+                self.session.equalizePaneSplit(at: index)
+            } else if self.workspace.stage.equalizeGrid() {
+                self.session.realign(raiseWindows: false)
+            }
+        }
+        chrome.onClosePane = { [weak self] index in
+            guard let self else { return }
+            self.session.closePane(at: index, currentLayout: self.workspace.stage.paneLayout)
+        }
+        chrome.isPanePinned = { [weak self] in self?.session.isPanePinned($0) ?? false }
+        chrome.onTogglePanePin = { [weak self] index in
+            guard let self else { return }
+            self.session.setPanePinned(!self.session.isPanePinned(index), at: index)
+        }
+        chrome.paneForTab = { [weak self] tab in
+            guard let self, self.tabEntries.indices.contains(tab) else { return nil }
+            return self.session.cellIndex(for: self.tabEntries[tab])
+        }
+        chrome.onReleaseTabs = { [weak self] request in
+            guard let self else { return }
+            for id in request.ids { self.session.remove(id, closeWindow: request.closeWindows) }
+        }
+        chrome.onSetTabPinned = { [weak self] id, pinned in
+            guard let self else { return }
+            self.session.setTabPinned(pinned, for: id)
+        }
+        chrome.canPlaceTabInPane = { [weak self] id in
+            self.map { !$0.session.windowsOnOtherSpaces.contains(id) } ?? true
+        }
+        chrome.onMoveTab = { [weak self] tab, cell in
+            guard let self, self.tabEntries.indices.contains(tab) else { return }
+            self.session.moveWindow(self.tabEntries[tab], toCell: cell)
+        }
+        chrome.onReorderTabs = { [weak self] order in
+            guard let self else { return }
+            let entries = self.tabEntries
+            guard order.count == entries.count, Set(order) == Set(entries.indices) else { return }
+            self.session.reorderTabEntries(order.map { entries[$0] })
+        }
+        chrome.canCombinePanes = { [weak self] in self?.canCombinePanes ?? false }
+        chrome.onCombinePanes = { [weak self] in self?.combinePanes() }
+        chrome.onUngroupShownTab = { [weak self] in
+            guard let self, let group = self.session.activeGroupID else { return }
+            self.session.ungroup(group, activate: true)
+        }
+        chrome.onUngroupTab = { [weak self] tab in
+            guard let self, self.tabEntries.indices.contains(tab) else { return }
+            self.session.ungroup(self.tabEntries[tab], activate: true)
+        }
+    }
+
+    private func workspaceMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.delegate = self
+        let autoHide = NSMenuItem(
+            title: L("タブバーを自動的に隠す"),
+            action: #selector(WorkspaceController.toggleAutoHideTabs),
+            keyEquivalent: ""
+        )
+        autoHide.target = self
+        autoHide.state = autoHideTabs ? .on : .off
+        menu.addItem(autoHide)
+        let position = menu.addItem(withTitle: L("タブバーの位置"), action: nil, keyEquivalent: "")
+        position.submenu = tabBarPositionMenu()
+        let pane = menu.addItem(withTitle: L("ペイン"), action: nil, keyEquivalent: "")
+        pane.submenu = activePaneMenu()
+        menu.addItem(
+            withTitle: L("新しいウィンドウを自動で追加するアプリ…"),
+            action: canChooseAutoGroupApplications ? #selector(WorkspaceController.chooseAutoGroupApplications) : nil,
+            keyEquivalent: ""
+        ).target = self
+        menu.addItem(.separator())
+        menu.addItem(
+            withTitle: L("ワークスペース名を変更…"), action: #selector(WorkspaceController.renameFromMenu), keyEquivalent: ""
+        ).target = self
+        menu.addItem(
+            withTitle: L("ワークスペースを削除…"), action: #selector(WorkspaceController.deleteFromMenu), keyEquivalent: ""
+        ).target = self
+        return menu
     }
 
     private func wireSession() {
+        session.workspaceWindowID = { [weak self] in
+            guard let self, !self.quitting, self.window.windowNumber > 0 else { return nil }
+            return CGWindowID(self.window.windowNumber)
+        }
+        session.onFocusOtherSpaceWindow = { [weak self] id in
+            guard let self, !self.quitting else { return false }
+            return self.spaceGroup.show(id, from: self)
+        }
+        session.onSpacePlacementChange = { [weak self] changed, movedElsewhere in
+            guard let self, !self.quitting else { return }
+            let activeDrag = self.managedWindowDrag.flatMap { drag in
+                movedElsewhere.contains(drag.id) ? drag : nil
+            }
+            let recentDrag = self.pendingSpaceTransferRollback.flatMap { pending in
+                ProcessInfo.processInfo.systemUptime < pending.deadline
+                    && movedElsewhere.contains(pending.drag.id)
+                    ? pending.drag : nil
+            }
+            let dragToRestore = activeDrag ?? recentDrag
+            self.pendingSpaceTransferRollback = nil
+            if let dragToRestore {
+                self.restoreFollowedWindowsAfterSpaceTransfer(dragToRestore)
+            } else {
+                self.endLiveFollowMove(waitForPendingWrites: false)
+                self.managedWindowDrag = nil
+                self.settlingManagedWindowID = nil
+                self.releasedManagedWindowMove = nil
+            }
+            self.tiledManagedWindows = self.tiledManagedWindows.filter {
+                !self.session.windowsOnOtherSpaces.contains($0.key)
+            }
+            self.workspace.updateTabs(self.tabItems())
+            self.session.updatePanesAfterSpaceChange(arrived: changed.subtracting(movedElsewhere))
+            self.refreshSpaceWorkspaces(force: true)
+            // A window back on the workspace's desktop has no aligned frame until it is fitted into its pane; until
+            // then its zoom, move or resize would be taken for a displacement and put back.
+            if !changed.isSubset(of: movedElsewhere), !self.suspended, !self.window.isMiniaturized,
+               self.picker == nil {
+                self.windowsChangedOutsideWorkspace()
+            }
+        }
         session.isClaimedElsewhere = { [weak self] candidate in self?.isRegisteredElsewhere?(candidate) ?? false }
         session.onAddedWindow = { [weak self] candidate in self?.autoGrouping?.remember(candidate) }
-        workspace.autoGroupMenuItems = { [weak self] tab in self?.autoGroupMenuItems(forTab: tab) ?? [] }
-        workspace.sendTabMenuItem = { [weak self] tab in self?.sendTabMenuItem(forTab: tab) }
+        wireChrome(workspace)
         autoGroupPage.register = { [weak self] urls in
             guard let self, self.restorePrompt == nil else { return false }
             return self.autoGrouping?.register(applicationsAt: urls, in: self) ?? false
@@ -276,69 +442,9 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             self.window.contentView?.layoutSubtreeIfNeeded()
             return fits
         }
-        workspace.workspaceMenu = { [weak self] in
-            let menu = NSMenu()
-            menu.delegate = self
-            let autoHide = NSMenuItem(
-                title: L("タブバーを自動的に隠す"),
-                action: #selector(WorkspaceController.toggleAutoHideTabs),
-                keyEquivalent: ""
-            )
-            autoHide.target = self
-            autoHide.state = self?.autoHideTabs == true ? .on : .off
-            menu.addItem(autoHide)
-            let position = menu.addItem(withTitle: L("タブバーの位置"), action: nil, keyEquivalent: "")
-            position.submenu = self?.tabBarPositionMenu()
-            let pane = menu.addItem(withTitle: L("ペイン"), action: nil, keyEquivalent: "")
-            pane.submenu = self?.activePaneMenu()
-            menu.addItem(
-                withTitle: L("新しいウィンドウを自動で追加するアプリ…"),
-                action: self?.canChooseAutoGroupApplications == true
-                    ? #selector(WorkspaceController.chooseAutoGroupApplications) : nil,
-                keyEquivalent: ""
-            ).target = self
-            menu.addItem(.separator())
-            menu.addItem(
-                withTitle: L("ワークスペース名を変更…"), action: #selector(WorkspaceController.renameFromMenu), keyEquivalent: ""
-            ).target = self
-            menu.addItem(
-                withTitle: L("ワークスペースを削除…"), action: #selector(WorkspaceController.deleteFromMenu), keyEquivalent: ""
-            ).target = self
-            return menu
-        }
-        workspace.onGridChange = { [weak self] in self?.session.setGrid($0) }
         workspace.onTabScroll = { [weak self] in self?.cycleTabs($0) }
         workspace.onTabHover = { [weak self] id, isHovering in
             self?.updateTabPreview(for: id, isHovering: isHovering)
-        }
-        workspace.splitRestriction = { [weak self] index, axis in
-            guard let self else { return .layout }
-            return self.session.splitRestriction(at: index, axis: axis, currentLayout: self.workspace.stage.paneLayout)
-        }
-        workspace.onSplitPane = { [weak self] index, axis in
-            guard let self else { return }
-            self.session.splitPane(at: index, axis: axis, currentLayout: self.workspace.stage.paneLayout)
-        }
-        workspace.onEqualizePane = { [weak self] index in
-            guard let self else { return }
-            if self.session.customLayout != nil {
-                self.session.equalizePaneSplit(at: index)
-            } else if self.workspace.stage.equalizeGrid() {
-                self.session.realign(raiseWindows: false)
-            }
-        }
-        workspace.onClosePane = { [weak self] index in
-            guard let self else { return }
-            self.session.closePane(at: index, currentLayout: self.workspace.stage.paneLayout)
-        }
-        workspace.isPanePinned = { [weak self] in self?.session.isPanePinned($0) ?? false }
-        workspace.onTogglePanePin = { [weak self] index in
-            guard let self else { return }
-            self.session.setPanePinned(!self.session.isPanePinned(index), at: index)
-        }
-        workspace.paneForTab = { [weak self] tab in
-            guard let self, self.tabEntries.indices.contains(tab) else { return nil }
-            return self.session.cellIndex(for: self.tabEntries[tab])
         }
         workspace.stage.onGridWeightsChange = { [weak self] weights in self?.session.updateGridWeights(weights) }
         workspace.stage.onCustomLayoutChange = { [weak self] layout in
@@ -353,24 +459,6 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             if self.session.cells.indices.contains(index), let id = self.session.cells[index] {
                 self.session.select(id, activate: true)
             }
-        }
-        workspace.onReleaseTabs = { [weak self] request in
-            guard let self else { return }
-            for id in request.ids { self.session.remove(id, closeWindow: request.closeWindows) }
-        }
-        workspace.onSetTabPinned = { [weak self] id, pinned in
-            guard let self else { return }
-            self.session.setTabPinned(pinned, for: id)
-        }
-        workspace.onMoveTab = { [weak self] tab, cell in
-            guard let self, self.tabEntries.indices.contains(tab) else { return }
-            self.session.moveWindow(self.tabEntries[tab], toCell: cell)
-        }
-        workspace.onReorderTabs = { [weak self] order in
-            guard let self else { return }
-            let entries = self.tabEntries
-            guard order.count == entries.count, Set(order) == Set(entries.indices) else { return }
-            self.session.reorderTabEntries(order.map { entries[$0] })
         }
         workspace.onTabDragBegin = { [weak self] index, token, button in
             guard let self, self.restorePrompt == nil, self.tabEntries.indices.contains(index),
@@ -392,16 +480,6 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspace.onPaneLayoutChange = { [weak self] in
             DispatchQueue.main.async { self?.syncIfVisible() }
         }
-        workspace.canCombinePanes = { [weak self] in self?.canCombinePanes ?? false }
-        workspace.onCombinePanes = { [weak self] in self?.combinePanes() }
-        workspace.onUngroupShownTab = { [weak self] in
-            guard let self, let group = self.session.activeGroupID else { return }
-            self.session.ungroup(group, activate: true)
-        }
-        workspace.onUngroupTab = { [weak self] tab in
-            guard let self, self.tabEntries.indices.contains(tab) else { return }
-            self.session.ungroup(self.tabEntries[tab], activate: true)
-        }
         workspace.onToolbarMenuTracking = { [weak self] isOpen in
             guard let self else { return }
             self.isToolbarMenuOpen = isOpen
@@ -417,6 +495,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 self.finishRestore(prompt.id, choosing: [])
             }
             self.renderTabs()
+            self.spaceGroup.tabsDidChange(in: self)
             self.onSessionChange?(self)
             self.scheduleEmptyWorkspaceDeletion()
         }
@@ -444,7 +523,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             var covered: [Int: CGRect] = [:]
             var pending = false
             for (index, id) in session.cells.enumerated() {
-                guard let id, let frame = frames[id],
+                guard let id, !session.windowsOnOtherSpaces.contains(id), let frame = frames[id],
                       let managed = session.windows.first(where: { $0.id == id })
                 else { continue }
                 let candidates = rendered.filter {
@@ -458,7 +537,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 }
             }
             workspace.presentFrames(covered)
-            if attempt == 0 { window.orderFront(nil) }
+            if attempt == 0, window.isOnActiveSpace { window.orderFront(nil) }
             if pending, attempt < 6 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                     self?.presentConfirmedFrames(frames, generation: generation, attempt: attempt + 1)
@@ -487,6 +566,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private func renderTabs() {
         cancelTabPreview()
         refreshWindowObservers()
+        updateSpacePlacementTimer()
         workspace.closesWindowsOnRelease = session.closesWindowsOnRelease
         if let layout = session.customLayout {
             workspace.setCustomLayout(layout, activeCell: session.activeCell)
@@ -511,6 +591,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let selectedEntry = session.selectedTabEntry
         if let selected = tabs.first(where: { $0.id == selectedEntry }) { workspace.revealTab(selected.view) }
         window.invalidateShadow()
+        refreshSpaceWorkspaces()
     }
 
     private func updateTabPreview(for id: UUID, isHovering: Bool) {
@@ -520,6 +601,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             return
         }
         tabPreviewTask?.cancel()
+        tabPreviewMonitorTask?.cancel()
+        tabPreviewMonitorTask = nil
         tabHoverSwitchTask?.cancel()
         workspace.hideTabPreview()
         tabHoverSwitchPolicy.mouseEntered(id)
@@ -549,15 +632,40 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 return
             }
             guard let self, !Task.isCancelled, self.tabHoverSwitchPolicy.hoveredTabID == id else { return }
+            guard self.workspace.isPointerOverTab(id) else {
+                self.updateTabPreview(for: id, isHovering: false)
+                return
+            }
             let image = await self.tabThumbnails.image(for: windowID)
-            guard !Task.isCancelled, self.tabHoverSwitchPolicy.hoveredTabID == id, let image else { return }
+            guard !Task.isCancelled, self.tabHoverSwitchPolicy.hoveredTabID == id else { return }
+            guard self.workspace.isPointerOverTab(id) else {
+                self.updateTabPreview(for: id, isHovering: false)
+                return
+            }
+            guard let image else { return }
             self.workspace.showTabPreview(image)
+            self.tabPreviewMonitorTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(nanoseconds: 100_000_000)
+                    } catch {
+                        return
+                    }
+                    guard let self, self.tabHoverSwitchPolicy.hoveredTabID == id else { return }
+                    guard self.workspace.isPointerOverTab(id) else {
+                        self.updateTabPreview(for: id, isHovering: false)
+                        return
+                    }
+                }
+            }
         }
     }
 
     private func cancelTabPreview() {
         tabPreviewTask?.cancel()
         tabPreviewTask = nil
+        tabPreviewMonitorTask?.cancel()
+        tabPreviewMonitorTask = nil
         tabHoverSwitchTask?.cancel()
         tabHoverSwitchTask = nil
         workspace.hideTabPreview()
@@ -587,11 +695,84 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         }
     }
 
-    func setNumberedTabHintsVisible(_ visible: Bool) {
+    /// `choosingOverviewSelection` switches to the thumbnail picked with the arrow keys as the hints go away, for when
+    /// Control+Shift is released.
+    func setNumberedTabHintsVisible(_ visible: Bool, choosingOverviewSelection: Bool = false) {
         guard showsNumberedTabHints != visible, !quitting else { return }
+        let chosen = !visible && choosingOverviewSelection && tabOverview.isVisible ? tabOverview.selectedIndex : nil
         showsNumberedTabHints = visible
         workspace.updateTabs(tabItems())
         if visible, autoHideTabs { updateAutoHiddenTabBar(at: NSEvent.mouseLocation) }
+        if visible {
+            scheduleTabOverview()
+        } else {
+            tabOverviewDismissed = false
+            hideTabOverview()
+            if let chosen { selectTab(at: chosen) }
+        }
+    }
+
+    /// Holding Control+Shift alone for a moment spreads thumbnails of the numbered tabs over the panes.
+    private func scheduleTabOverview() {
+        tabOverviewTimer?.invalidate()
+        tabOverviewTimer = nil
+        guard showsTabOverview else { return }
+        let timer = Timer(timeInterval: max(0, tabOverviewDelay), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tabOverviewTimer = nil
+                self?.showTabOverview()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tabOverviewTimer = timer
+    }
+
+    func showTabOverview() {
+        // Showing it now supersedes a scheduled show, which would clear a thumbnail picked with the arrow keys.
+        tabOverviewTimer?.invalidate()
+        tabOverviewTimer = nil
+        guard showsTabOverview, showsNumberedTabHints, !tabOverviewDismissed, !quitting, window.isVisible,
+              !window.isMiniaturized,
+              window.attachedSheet == nil
+        else { return }
+        let targets = session.numberedTabTargets
+        window.contentView?.layoutSubtreeIfNeeded()
+        let area = workspace.gridAreas.map { window.convertToScreen($0.convert($0.bounds, to: nil)) }
+            .reduce(NSRect.null) { $0.union($1) }
+        guard !targets.isEmpty, !area.isNull, area.width > 0, area.height > 0 else { return }
+        let items = targets.enumerated().map { index, id in
+            let tab = session.isPaneGroup(id) ? paneGroupTabItem(id) : tabItem(id)
+            let windowID = session.managedWindowID(forTabEntry: id)
+                .flatMap { session.managedByID[$0] }
+                .flatMap { session.access.windowID($0.candidate.element) }
+            return TabOverviewItem(
+                number: index < 9 ? index + 1 : nil, title: tab.title, icon: tab.icon, windowID: windowID,
+                onOtherSpace: tab.onOtherSpace
+            )
+        }
+        let start = session.selectedTabEntry.flatMap { session.tabEntries.firstIndex(of: $0) } ?? 0
+        tabOverview.show(
+            items, over: area, start: start, thumbnails: WindowThumbnails(maxSize: CGSize(width: 1280, height: 800)),
+            onSelect: { [weak self] index in
+                guard let self else { return }
+                self.dismissTabOverview()
+                self.selectTab(at: index)
+            },
+            onCancel: { [weak self] in self?.dismissTabOverview() }
+        )
+    }
+
+    /// Closes the overview, or keeps it from opening, until Control+Shift is released.
+    func dismissTabOverview() {
+        guard showsNumberedTabHints else { return }
+        tabOverviewDismissed = true
+        hideTabOverview()
+    }
+
+    private func hideTabOverview() {
+        tabOverviewTimer?.invalidate()
+        tabOverviewTimer = nil
+        if tabOverview.isVisible { tabOverview.hide() }
     }
 
     private func tabTitle(_ id: UUID) -> String {
@@ -603,7 +784,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let members = session.groupMembers(group)
         let names = members.map(tabTitle)
         let title = CombinedTabTitle.joined(names)
-        let labels = members.map { session.managedByID[$0]?.candidate.label ?? L("新しいタブ") }
+        let labels = members.map {
+            (session.managedByID[$0]?.candidate.label ?? L("新しいタブ"))
+                + (session.windowsOnOtherSpaces.contains($0) ? " · " + L("別のデスクトップにあります") : "")
+        }
         let playingAudio = members.contains { id in
             session.managedByID[id].map { audio.isPlaying($0.candidate) } ?? false
         }
@@ -619,6 +803,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             displayed: active,
             tabPinned: session.isTabPinned(group),
             playingAudio: playingAudio,
+            onOtherSpace: members.contains(where: session.windowsOnOtherSpaces.contains),
             paneGroup: true,
             combinedWindows: members.indices
                 .map { (names[$0], session.managedByID[members[$0]]?.candidate.application.icon) }
@@ -641,19 +826,22 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let pinned = cell.map { session.isPanePinned($0) } ?? false
         let tabPinned = session.isTabPinned(id)
         let playingAudio = candidate.map { audio.isPlaying($0) } ?? false
+        let onOtherSpace = session.windowsOnOtherSpaces.contains(id)
         return WorkspaceTabItem(
             id: id,
             title: side + title,
             toolTip: side + (candidate?.label ?? title) + (pinned ? " · " + L("固定中") : "")
                 + (tabPinned ? " · " + L("タブ固定中") : "")
-                + (playingAudio ? " · " + L("音声を再生中") : ""),
+                + (playingAudio ? " · " + L("音声を再生中") : "")
+                + (onOtherSpace ? " · " + L("別のデスクトップにあります") : ""),
             icon: candidate?.application.icon,
             selected: selected,
             displayed: displayed,
             pinned: pinned,
             tabPinned: tabPinned,
             tabSwitchTarget: session.activeGroupID == nil && cell != nil && cell == session.tabSwitchCell,
-            playingAudio: playingAudio
+            playingAudio: playingAudio,
+            onOtherSpace: onOtherSpace
         )
     }
 
@@ -662,6 +850,79 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         guard !quitting else { return }
         workspace.updateTabs(tabItems())
     }
+
+    private var spacePlacementTimer: Timer?
+
+    private func updateSpacePlacementTimer() {
+        guard !quitting, !session.windows.isEmpty else {
+            spacePlacementTimer?.invalidate()
+            spacePlacementTimer = nil
+            return
+        }
+        guard spacePlacementTimer == nil else { return }
+        // Moving a window in Mission Control need not change the active Space or send an AX frame notification.
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, !self.quitting else { return timer.invalidate() }
+                self.refreshWindowSpaces()
+            }
+        }
+        spacePlacementTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc func refreshWindowSpaces() {
+        guard !quitting else { return }
+        session.refreshSpacePlacement(force: true)
+        refreshSpaceWorkspaces(force: true)
+    }
+
+    /// Checks which desktops the windows are on for the workspaces sharing these tabs on other desktops.
+    private func refreshSpaceWorkspaces(force: Bool = false) {
+        guard !quitting else { return }
+        if isSpaceMember { return spaceGroup.primary?.refreshSpaceWorkspaces(force: force) ?? () }
+        guard !session.windows.isEmpty else {
+            spaceGroup.closeMembers()
+            // Without windows on any desktop, the workspace comes back when asked for, like a new one.
+            window.holdsOrderedOut = false
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard force || now - spaceGroupLastRefresh >= 0.1 else { return }
+        spaceGroupLastRefresh = now
+        spaceGroup.refresh()
+    }
+
+    /// Keeps the workspace off screen while none of its windows are on its desktop, or shows it over them again.
+    func holdOffDesktop(_ hold: Bool) {
+        guard hold != window.holdsOrderedOut else { return }
+        if hold {
+            guard window.isVisible else { return }
+            workspace.hideAutoHiddenToolbar()
+            window.holdsOrderedOut = true
+        } else {
+            window.holdsOrderedOut = false
+            window.orderFrontRegardless()
+        }
+    }
+
+    /// Makes this workspace stand in for `group`'s primary workspace on another desktop.
+    func join(_ group: SpaceWorkspaceGroup) {
+        spaceGroup = group
+    }
+
+    @objc private func activeSpaceDidChange() {
+        refreshWindowSpaces()
+        spaceChangeRefreshes.forEach { $0.cancel() }
+        spaceChangeRefreshes = [0.15, 0.35].map { delay in
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.refreshWindowSpaces() }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return work
+        }
+    }
+
 
     private func updateStartPages() {
         let visible = Set(session.cells.compactMap { $0 }.filter(session.isStartPage))
@@ -687,15 +948,14 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 },
                 launch: { [weak self] url in
                     guard let self, !self.quitting else { throw CancellationError() }
-                    let windows = try await self.session.launchWindows(at: url, from: id)
-                    if let appID = windows.first?.application.bundleIdentifier { RecentApplications().record(appID) }
-                    return windows
+                    return try await self.launchWindows(at: url, from: id)
                 },
                 choose: { [weak self] candidates in
                     guard let self, !self.quitting, self.session.cellIndex(for: id) != nil else { return false }
                     if prompt != nil { return self.finishRestore(id, choosing: candidates) }
                     return self.session.fillStartPage(id, with: candidates)
                 },
+                searchItems: { [weak self] in self?.tabSearchItems() ?? [] },
                 chooseDockMenuItem: { [weak self] path, items, url in
                     guard let self, !self.quitting else { throw CancellationError() }
                     let windows = try await self.session.chooseDockMenuItem(path, in: items, of: url, from: id)
@@ -771,6 +1031,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     /// The user moves, resizes or maximizes the workspace, and its windows follow it rather than the other way round.
     private func beginWorkspaceFrameInteraction() {
+        pendingSpaceTransferRollback = nil
         workspaceFrameInteractionActive = true
         // A window left out of syncing, e.g. one whose late frame was taken for a resize, follows the workspace again.
         guard let id = managedWindowDrag?.id ?? settlingManagedWindowID else { return }
@@ -784,6 +1045,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     func windowsChangedOutsideWorkspace(
         _ element: AXUIElement? = nil, mouseButtonDown: Bool = NSEvent.pressedMouseButtons & 1 != 0
     ) {
+        session.refreshSpacePlacement()
+        if let element, session.windows.contains(where: {
+            CFEqual($0.candidate.element, element) && session.windowsOnOtherSpaces.contains($0.id)
+        }) { return }
         if let element, followMinimizing(of: element) { return }
         guard returnsDisplacedWindows, !suspended, !quitting else { return }
         if managedWindowMoveAction == .follow, let element {
@@ -809,6 +1074,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     private func returnDisplacedWindows() {
         displacedWindowTimer = nil
+        session.refreshSpacePlacement(force: true)
         guard returnsDisplacedWindows, !suspended, !quitting, !window.isMiniaturized, picker == nil,
               window.attachedSheet == nil,
               fullScreenExitTimer?.isValid != true
@@ -834,6 +1100,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     /// In follow mode, restoring any window of a minimized workspace restores the workspace with all its windows.
     func windowRestoredOutsideWorkspace(_ element: AXUIElement) {
+        session.refreshSpacePlacement(force: true)
+        if session.windows.contains(where: {
+            CFEqual($0.candidate.element, element) && session.windowsOnOtherSpaces.contains($0.id)
+        }) { return }
         if managedWindowMoveAction == .follow, !quitting, window.isMiniaturized,
            session.windows.contains(where: { CFEqual($0.candidate.element, element) }) {
             window.deminiaturize(nil)
@@ -848,6 +1118,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         guard managedWindowMoveAction == .follow, !quitting, !suspended, !window.isMiniaturized, window.isVisible,
               picker == nil, window.attachedSheet == nil,
               let managed = session.windows.first(where: { CFEqual($0.candidate.element, element) }),
+              !session.windowsOnOtherSpaces.contains(managed.id),
               session.cells.contains(managed.id),
               (try? session.access.isMinimized(element)) == true
         else { return false }
@@ -882,7 +1153,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             }
         }
         for id in session.cells.compactMap({ $0 }) {
-            guard let managed = session.managedByID[id],
+            guard !session.windowsOnOtherSpaces.contains(id), let managed = session.managedByID[id],
                   !session.access.isFullScreen(managed.candidate.element),
                   let minimized = try? session.access.isMinimized(managed.candidate.element)
             else { continue }
@@ -909,7 +1180,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// screen edge: the workspace takes the tile, or gets back its size from before an earlier tile once the window gets
     /// back its own. Returns false when the window was neither tiled nor given back its size.
     private func followTile(of id: UUID, untiled: UntiledShape) -> Bool {
-        guard session.cells.contains(id), let managed = session.managedByID[id],
+        guard !session.windowsOnOtherSpaces.contains(id), session.cells.contains(id),
+              let managed = session.managedByID[id],
               let aligned = session.alignedFrame(for: id),
               let frame = try? session.access.frame(managed.candidate.element),
               !WindowGeometry.fits(frame, requested: aligned, tolerance: 1),
@@ -976,10 +1248,13 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// `pressLocation` is where the press reached the window, in Accessibility coordinates.
     @discardableResult
     func beginManagedWindowDrag(windowServerWindow: WindowServerWindow, pressLocation: CGPoint? = nil) -> Bool {
+        session.refreshSpacePlacement(force: true)
+        pendingSpaceTransferRollback = nil
         guard managedWindowMoveAction == .follow, managedWindowDrag == nil,
               let window = session.windows.first(where: {
                   session.access.windowID($0.candidate.element) == windowServerWindow.id
               }),
+              !session.windowsOnOtherSpaces.contains(window.id),
               let aligned = session.alignedFrame(for: window.id),
               let geometry = paneGeometry(for: window.id)
         else { return false }
@@ -995,10 +1270,12 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             if let untiled = tiledManagedWindows[window.id], Self.hasSize(frame.size, untiled.windowSize) {
                 tiledManagedWindows[window.id] = nil
             }
+            let followerFrames = captureFollowerFrames(excluding: window.id)
             startManagedWindowDrag(ManagedWindowDrag(
                 id: window.id, element: window.candidate.element, windowID: windowServerWindow.id,
                 processID: windowServerWindow.processID, startFrame: frame,
                 startWindowServerFrame: windowServerWindow.frame, workspaceFrame: self.window.frame,
+                followerFrames: followerFrames,
                 pane: geometry.pane, workspaceContent: geometry.workspaceContent,
                 pressedInside: pressLocation.map {
                     windowServerWindow.frame.insetBy(dx: Self.windowResizeMargin, dy: Self.windowResizeMargin)
@@ -1012,6 +1289,22 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             showNotice(.attention(error.localizedDescription))
             return false
         }
+    }
+
+    private func captureFollowerFrames(excluding leaderID: UUID) -> [UUID: CGRect] {
+        var frames: [UUID: CGRect] = [:]
+        for follower in session.windows
+            where follower.id != leaderID && !session.windowsOnOtherSpaces.contains(follower.id)
+            && !session.access.isFullScreen(follower.candidate.element) {
+            do {
+                frames[follower.id] = try session.access.frame(follower.candidate.element)
+            } catch {
+                WindowAccess.logger.error(
+                    "Could not save a follower's frame before a managed-window drag: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+        return frames
     }
 
     private func startManagedWindowDrag(_ drag: ManagedWindowDrag) {
@@ -1035,6 +1328,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// resize area sticks out over the window behind it.
     private func beginManagedWindowResize(of element: AXUIElement) {
         guard let managed = session.windows.first(where: { CFEqual($0.candidate.element, element) }),
+              !session.windowsOnOtherSpaces.contains(managed.id),
               session.cells.contains(managed.id),
               !session.access.isFullScreen(element),
               let windowID = session.access.windowID(element),
@@ -1062,6 +1356,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             id: managed.id, element: element, windowID: windowID,
             processID: managed.candidate.application.processIdentifier, startFrame: aligned,
             startWindowServerFrame: aligned, workspaceFrame: window.frame,
+            followerFrames: captureFollowerFrames(excluding: managed.id),
             pane: geometry.pane, workspaceContent: geometry.workspaceContent
         ))
         updateManagedWindowDrag(with: frame, mouseButtonDown: true)
@@ -1126,6 +1421,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     private func applyManagedWindowDragFrame(_ frame: CGRect, drag: ManagedWindowDrag) {
+        session.refreshSpacePlacement()
+        guard managedWindowDrag?.id == drag.id, !session.windowsOnOtherSpaces.contains(drag.id) else { return }
         if let last = lastManagedWindowFollowFrame,
            abs(frame.minX - last.minX) + abs(frame.minY - last.minY)
            + abs(frame.maxX - last.maxX) + abs(frame.maxY - last.maxY) < 1
@@ -1172,12 +1469,14 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             concealDraggedWindowPane(stackedWindows: (try? WindowAccess.windowServerWindows()) ?? [])
         }
         session.beginLiveFollowMove(excluding: drag.id)
+        guard managedWindowDrag?.id == drag.id, !session.windowsOnOtherSpaces.contains(drag.id) else { return }
         window.moveWorkspace(to: NSPoint(
             x: drag.workspaceFrame.minX + offset.dx,
             y: drag.workspaceFrame.minY - offset.dy
         ))
         managedWindowDrag?.liveInteraction = nil
         let move = session.followMove(by: offset, excluding: drag.id)
+        guard managedWindowDrag?.id == drag.id else { return }
         liveFollowFrames = move.frames
         liveFollowLeaderFrame = leaderFrame
         let generation = liveFollowGeneration ?? liveWindowMover.beginGeneration()
@@ -1222,6 +1521,52 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             }
         }
         refreshLiveFollowCoverage()
+        liveWindowMover.startPendingWrites()
+    }
+
+    private func restoreFollowedWindowsAfterSpaceTransfer(_ drag: ManagedWindowDrag) {
+        endLiveFollowMove(waitForPendingWrites: false)
+        managedWindowDrag = nil
+        settlingManagedWindowID = nil
+        releasedManagedWindowMove = nil
+        tiledManagedWindows[drag.id] = nil
+        workspaceFrameInteractionActive = false
+        // Raising the windows left behind would switch back to their desktop, taking the carried window along.
+        deferringWorkspaceSync = true
+        window.setWorkspaceFrame(drag.workspaceFrame)
+        deferringWorkspaceSync = false
+        settledSyncGeneration += 1
+        // The carried window can still be between desktops, not yet known to be on another one.
+        session.realign(raiseWindows: false, excluding: drag.id)
+
+        let generation = liveWindowMover.beginGeneration()
+        for (id, frame) in drag.followerFrames where !session.windowsOnOtherSpaces.contains(id) {
+            guard let managed = session.managedByID[id],
+                  let windowID = session.access.windowID(managed.candidate.element)
+            else { continue }
+            liveWindowMover.submit(
+                processID: managed.candidate.application.processIdentifier,
+                windowID: windowID,
+                element: managed.candidate.element,
+                position: frame.origin,
+                generation: generation
+            ) { [weak self] error in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.liveWindowMover.complete(
+                        processID: managed.candidate.application.processIdentifier,
+                        windowID: windowID,
+                        position: frame.origin,
+                        generation: generation
+                    )
+                    guard let error else { return }
+                    WindowAccess.logger.error(
+                        "Could not restore a followed window after a Space transfer: \(error.localizedDescription, privacy: .public)"
+                    )
+                    self.showNotice(.attention(error.localizedDescription))
+                }
+            }
+        }
         liveWindowMover.startPendingWrites()
     }
 
@@ -1319,7 +1664,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 width: maxX - minX,
                 height: maxY - minY
             ),
-            workspaceFrame: window.frame, pane: geometry.pane, workspaceContent: geometry.workspaceContent,
+            workspaceFrame: window.frame, followerFrames: drag.followerFrames,
+            pane: geometry.pane, workspaceContent: geometry.workspaceContent,
             inFrontOfWorkspace: drag.inFrontOfWorkspace, pressedInside: drag.pressedInside
         )
     }
@@ -1511,6 +1857,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     func finishManagedWindowDrag() {
+        session.refreshSpacePlacement(force: true)
         guard let drag = managedWindowDrag else { return }
         endLiveFollowMove(waitForPendingWrites: true)
         reportedManagedWindowDragSamplingFailure = false
@@ -1520,8 +1867,17 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             managedWindowDrag = nil
             return
         }
+        // The window is being carried to the desktop shown instead of the workspace's, and its app can be too busy to
+        // report its frame meanwhile; the workspace and its other windows stay where they were.
+        if !session.isWorkspaceOnShownSpace {
+            session.assumeOnOtherSpace(drag.id)
+            restoreFollowedWindowsAfterSpaceTransfer(drag)
+            workspace.updateTabs(tabItems())
+            return
+        }
         var settles = drag.liveInteraction != nil || window.frame != drag.workspaceFrame
         let moved = drag.liveInteraction == nil && window.frame != drag.workspaceFrame
+        var movedWorkspaceWithLeader = false
         let untiled = tiledManagedWindows[drag.id] ?? untiledShape(of: drag)
         let tileDeadline = ProcessInfo.processInfo.systemUptime + Self.releasedManagedWindowTileInterval
         do {
@@ -1538,6 +1894,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 )
                 switch interaction {
                 case .move(let offset):
+                    movedWorkspaceWithLeader = true
                     applyLiveManagedWindowInteraction(nil, offset: offset)
                     // macOS tiles a window dropped on a screen edge after the release, and setting the dropped window's
                     // frame now would fight that; it is compared with its pane once the frames settle.
@@ -1569,6 +1926,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             if settles { applyLiveManagedWindowInteraction(nil) }
         }
         managedWindowDrag = nil
+        if movedWorkspaceWithLeader, !session.windowsOnOtherSpaces.contains(drag.id) {
+            pendingSpaceTransferRollback = (
+                drag, ProcessInfo.processInfo.systemUptime + Self.spaceTransferRollbackInterval
+            )
+        }
         if settles {
             settlingManagedWindowID = drag.id
             // Its last synced frame is stale; a press before it settles compares it with its new pane.
@@ -1662,6 +2024,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     func toggleStackedSplit() {
         let size = workspace.stage.displayedGridSize ?? session.gridSize
         session.setGrid(WorkspaceGridSize(columns: size.columns, rows: size.rows == 2 ? 1 : 2))
+    }
+
+    private func splitPane(at index: Int, axis: PaneLayout.Axis) {
+        session.splitPane(at: index, axis: axis, currentLayout: workspace.stage.paneLayout)
     }
 
     func activePaneMenu() -> NSMenu { workspace.paneMenu(for: session.activeCell) }
@@ -1826,7 +2192,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         guard autoHideTabs != enabled else { return }
         autoHideTabs = enabled
         tabBarHoverStart = nil
-        tabBarForcedVisibleUntil = 0
+        tabBarLastTemporaryReveal = -.infinity
         workspace.setAutoHideTabBar(enabled)
         if !enabled { tabBarLastActive = 0 }
         syncIfVisible()
@@ -1873,14 +2239,16 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             return
         }
         guard workspace.autoHiddenToolbarVisible else { return }
-        guard now >= tabBarForcedVisibleUntil, now - tabBarLastActive >= 0.8 else { return }
+        guard now - tabBarLastActive >= (tabBarHideDelay ?? TabBarHideDelaySettings.defaultPointerDelay),
+              now - tabBarLastTemporaryReveal >=
+              (tabBarHideDelay ?? TabBarHideDelaySettings.defaultTemporaryRevealDelay)
+        else { return }
         workspace.hideAutoHiddenToolbar()
     }
 
-    func revealAutoHiddenTabBarTemporarily() {
+    func revealAutoHiddenTabBarTemporarily(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard canRevealAutoHiddenTabBar else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        tabBarForcedVisibleUntil = now + 1.5
+        tabBarLastTemporaryReveal = now
         tabBarLastActive = now
         tabBarHoverStart = nil
         workspace.setAutoHiddenToolbarVisible(true)
@@ -1889,6 +2257,64 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     func cycleTabs(_ offset: Int) {
         revealAutoHiddenTabBarTemporarily()
         session.cycle(offset)
+    }
+
+    /// The pane that a right-button gesture starting at `point` (AppKit screen coordinates) acts on, when
+    /// `windowNumber`, the window the press reaches, is this workspace, its tab bar, or a window shown in a pane.
+    func mouseGestureTarget(at point: NSPoint, over windowNumber: CGWindowID) -> MouseGestureTarget? {
+        guard !suspended, !quitting, picker == nil, window.isVisible, !window.isMiniaturized else { return nil }
+        let panes = workspace.gridAreas.map { window.convertToScreen($0.convert($0.bounds, to: nil)) }
+        func target(_ cell: Int?) -> MouseGestureTarget {
+            let pane = cell.flatMap { panes.indices.contains($0) ? panes[$0] : nil }
+            return MouseGestureTarget(
+                workspace: ObjectIdentifier(self),
+                cell: cell,
+                feedbackFrame: pane ?? window.frame
+            )
+        }
+        if windowNumber == CGWindowID(window.windowNumber) {
+            return target(panes.firstIndex { $0.contains(point) })
+        }
+        if let toolbar = toolbarPanelNumber, windowNumber == CGWindowID(toolbar) { return target(nil) }
+        let cell = session.cells.firstIndex { id in
+            id.flatMap { session.managedByID[$0] }
+                .map { session.access.windowID($0.candidate.element) == windowNumber } ?? false
+        }
+        return cell.map(target)
+    }
+
+    /// Performs a gesture's action on the pane it was made over, or the active pane over the tab bar. Layout actions
+    /// also target pinned panes; tab actions leave pins unchanged. Application-wide actions are left to the caller.
+    func performMouseGesture(_ action: MouseGestureAction, cell: Int?) {
+        guard !suspended, !quitting, picker == nil else { return }
+        switch action {
+        case .maximizeWorkspace: return maximizeWorkspace()
+        case .minimizeWorkspace: return minimizeWorkspace()
+        case .previousWorkspace, .nextWorkspace, .findWindow: return
+        default: break
+        }
+        let actsOnPinnedPane = action == .splitPaneHorizontally || action == .splitPaneVertically
+            || action == .unsplitPanes
+        if let cell, session.cells.indices.contains(cell), actsOnPinnedPane || !session.isPanePinned(cell) {
+            session.activateCell(cell)
+        }
+        switch action {
+        case .previousTab: cycleTabs(-1)
+        case .nextTab: cycleTabs(1)
+        case .previousUsedTab: selectPreviousUsedTab()
+        case .newTab: newTab()
+        case .previousPane: _ = activateAdjacentPane(-1)
+        case .nextPane: _ = activateAdjacentPane(1)
+        case .splitPaneHorizontally: splitPane(at: session.activeCell, axis: .horizontal)
+        case .splitPaneVertically: splitPane(at: session.activeCell, axis: .vertical)
+        case .unsplitPanes: session.setGrid(.single)
+        case .releaseTab: removeSelected()
+        case .addWindows:
+            // The gesture kept its press from WindowDock, so the sheet would otherwise open in an inactive app.
+            bringToFront()
+            showPicker()
+        case .previousWorkspace, .nextWorkspace, .findWindow, .maximizeWorkspace, .minimizeWorkspace: break
+        }
     }
 
     func activateAdjacentPane(_ direction: Int) -> Bool {
@@ -1998,8 +2424,9 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private func scheduleEmptyWorkspaceDeletion() {
         // A restore prompt isn't a user-created tab. Skipping it must not delete the saved workspace.
         if tabIDs.contains(where: { $0 != restorePrompt?.id }) { hasContainedWindows = true }
-        guard deletesWhenEmpty, hasContainedWindows, tabIDs.isEmpty, autoGroupBundleIDs.isEmpty, !quitting,
-              picker == nil, !emptyDeletionScheduled
+        // A workspace on another desktop closes with its desktop's windows, or with the one it stands in for.
+        guard deletesWhenEmpty, !isSpaceMember, hasContainedWindows, tabIDs.isEmpty, autoGroupBundleIDs.isEmpty,
+              !quitting, picker == nil, !emptyDeletionScheduled
         else { return }
         emptyDeletionScheduled = true
         // A tab transfer still presents the destination and saves both workspaces after its source becomes empty.
@@ -2032,14 +2459,63 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         session.newTab()
     }
 
+    private func launchWindows(at url: URL, from page: UUID) async throws -> [WindowCandidate] {
+        let windows = try await session.launchWindows(at: url, from: page)
+        if let appID = windows.first?.application.bundleIdentifier { RecentApplications().record(appID) }
+        return windows
+    }
+
+    var expandedWindowSearch: TabSearchPanel.ExpandedSearch {
+        .init(access: session.access, isAvailable: { [weak self] candidate in
+            guard let self, !quitting, !isRestoring else { return false }
+            return !session.contains(candidate) && !session.isClaimedElsewhere(candidate)
+        }, choose: { [weak self] candidate in
+            guard let self, let page = destinationForSearchResult() else { return }
+            _ = session.fillStartPage(page, with: [candidate])
+        }, launch: { [weak self] url in
+            guard let self, let page = destinationForSearchResult() else { return }
+            Task { await self.openSearchResult(at: url, in: page) }
+        })
+    }
+
+    private func openSearchResult(at url: URL, in page: UUID) async {
+        do {
+            let windows = try await launchWindows(at: url, from: page)
+            guard !quitting else { return }
+            if windows.isEmpty {
+                showNotice(.attention(L("%@は起動しましたが、追加できるウィンドウが見つかりませんでした。", url.lastPathComponent)))
+            } else {
+                _ = session.fillStartPage(page, with: windows)
+            }
+        } catch is CancellationError {
+            // Closing or leaving the destination tab cancels its launch.
+        } catch {
+            if !quitting {
+                showNotice(.attention(L("%@を起動できませんでした: %@", url.lastPathComponent, error.localizedDescription)))
+            }
+        }
+    }
+
+    private func destinationForSearchResult() -> UUID? {
+        guard !quitting, !isRestoring, window.attachedSheet == nil, ensureWindowAccess() else { return nil }
+        if let id = session.selectedID, session.isStartPage(id), session.cellIndex(for: id) != nil { return id }
+        let id = UUID()
+        session.newTab(id: id)
+        return id
+    }
+
     // MARK: Automatic grouping
 
-    /// Adds a window opened by a collected app without selecting it. If the user is already working in the new
-    /// window, the usual focus tracking shows its tab.
+    /// Adds a window opened by a collected app. Unless `selecting`, it isn't selected: if the user is already working
+    /// in the new window, the usual focus tracking shows its tab.
     @discardableResult
-    func addAutomatically(_ candidate: WindowCandidate) throws -> Bool {
-        guard acceptsAutomaticWindows, try session.addInBackground(candidate) != nil else { return false }
-        focusedWindowChanged(for: candidate.application.processIdentifier)
+    func addAutomatically(_ candidate: WindowCandidate, selecting: Bool = false) throws -> Bool {
+        guard acceptsAutomaticWindows, let id = try session.addInBackground(candidate) else { return false }
+        if selecting {
+            revealTabBarOnSelectionChange { session.select(id, activate: true) }
+        } else {
+            focusedWindowChanged(for: candidate.application.processIdentifier)
+        }
         return true
     }
 
@@ -2268,7 +2744,15 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             && window.isOnActiveSpace && !window.isMiniaturized && !NSApp.isHidden
     }
 
-    var windowDropPanelNumber: Int? { workspace.windowDropPanel?.windowNumber }
+    /// Whether `number` is one of the windows that take drops for this workspace.
+    func isWindowDropTarget(_ number: CGWindowID) -> Bool {
+        [window.windowNumber, toolbarPanelNumber ?? 0].contains { $0 > 0 && CGWindowID($0) == number }
+    }
+
+    /// The panel showing where a dragged window will be added, if shown.
+    var windowDropPanelNumbers: [Int] {
+        workspace.windowDropPanel.map(\.windowNumber).flatMap { $0 > 0 ? [$0] : nil } ?? []
+    }
     var toolbarPanelNumber: Int? { workspace.toolbarPanelWindowNumber }
     var autoHideHoverFrame: NSRect { workspace.toolbarHoverFrame }
     var isAutoHiddenToolbarVisible: Bool { workspace.autoHiddenToolbarVisible }
@@ -2336,12 +2820,14 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     func windowDidMove(_ notification: Notification) {
         workspace.updateToolbarPanelFrame()
+        hideTabOverview()
         if !window.isApplyingWorkspaceFrame { syncIfVisible() }
         scheduleSettledSync()
     }
 
     func windowDidResize(_ notification: Notification) {
         workspace.updateToolbarPanelFrame()
+        hideTabOverview()
         if !window.isApplyingWorkspaceFrame { syncIfVisible() }
         scheduleSettledSync()
     }
@@ -2405,6 +2891,12 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     /// Brings the workspace forward and then its windows above it, handing focus to the selected window.
     func present() {
+        if window.holdsOrderedOut {
+            // None of the workspace's windows are on its own desktop; go to the selected tab's window instead.
+            let selected = session.selectedTabEntry.flatMap { session.windowsOnOtherSpaces.contains($0) ? $0 : nil }
+            if let id = selected ?? session.windows.first?.id { session.select(id, activate: true) }
+            return
+        }
         bringToFront()
         scheduleSelectedWindowRaise(activate: true)
     }
@@ -2512,6 +3004,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         suspended = false
         if !window.isMiniaturized {
             session.resume()
+            refreshSpaceWorkspaces(force: true)
             scheduleSelectedWindowRaise()
         }
     }
