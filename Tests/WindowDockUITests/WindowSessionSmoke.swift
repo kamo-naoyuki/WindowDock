@@ -1286,6 +1286,21 @@ enum WindowSessionSmoke {
         func dividerMenu(at divider: PaneLayout.Divider) -> NSMenu? {
             menuAtStagePoint(NSPoint(x: divider.frame.midX, y: divider.frame.midY))
         }
+        func doubleClickStagePoint(_ point: NSPoint) {
+            let location = chrome.stage.convert(point, to: nil)
+            let down = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: location, modifierFlags: [], timestamp: 0,
+                windowNumber: controller.window.windowNumber, context: nil,
+                eventNumber: 3, clickCount: 2, pressure: 1
+            )!
+            let up = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: location, modifierFlags: [], timestamp: 0,
+                windowNumber: controller.window.windowNumber, context: nil,
+                eventNumber: 3, clickCount: 2, pressure: 1
+            )!
+            NSApp.postEvent(up, atStart: false)
+            chrome.stage.mouseDown(with: down)
+        }
         for title in ["左右に分割", "左右に分割", "上下に分割", "上下に分割"] {
             let count = controller.session.cells.count
             for index in (0 ..< count).reversed() {
@@ -1408,6 +1423,16 @@ enum WindowSessionSmoke {
         if controller.session.customLayout != expectedUnevenRoot {
             failures.append("right-clicking the root divider did not equalize its own split")
         }
+        controller.session.setCustomLayout(uneven)
+        chrome.layoutSubtreeIfNeeded()
+        if let innerDivider = uneven.geometry(in: chrome.stage.bounds)?.dividers.first(where: { $0.path == [0] }) {
+            doubleClickStagePoint(NSPoint(x: innerDivider.frame.midX, y: innerDivider.frame.midY))
+            if controller.session.customLayout != expectedInner {
+                failures.append("double-clicking a nested divider did not equalize its own split")
+            }
+        } else {
+            failures.append("could not find a nested divider for the double-click equalization check")
+        }
         controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
         chrome.layoutSubtreeIfNeeded()
         guard chrome.stage.resizePaneBoundary(at: 0, edge: .right, by: 80) else {
@@ -1418,7 +1443,19 @@ enum WindowSessionSmoke {
             x: (chrome.gridAreas[0].frame.maxX + chrome.gridAreas[1].frame.minX) / 2,
             y: chrome.stage.bounds.midY
         )
-        guard let gridDividerMenu = menuAtStagePoint(gridDividerPoint),
+        doubleClickStagePoint(gridDividerPoint)
+        if abs(chrome.gridAreas[0].frame.width - chrome.gridAreas[1].frame.width) > 0.5 {
+            failures.append("double-clicking a regular grid divider did not equalize its columns")
+        }
+        guard chrome.stage.resizePaneBoundary(at: 0, edge: .right, by: 80) else {
+            return failures + ["regular grid fixture could not restore an uneven column divider"]
+        }
+        chrome.layoutSubtreeIfNeeded()
+        let contextMenuDividerPoint = NSPoint(
+            x: (chrome.gridAreas[0].frame.maxX + chrome.gridAreas[1].frame.minX) / 2,
+            y: chrome.stage.bounds.midY
+        )
+        guard let gridDividerMenu = menuAtStagePoint(contextMenuDividerPoint),
               let gridDividerItem = gridDividerMenu.item(withTitle: L("列を均等にする")),
               gridDividerItem.isEnabled,
               let action = gridDividerItem.action,

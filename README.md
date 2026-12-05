@@ -67,7 +67,7 @@ open dist/WindowDock.app
 - **Tabs for windows from any app**, mixed freely in one tab bar
 - **Move, resize, maximize, or snap the workspace** and its windows together
 - Move a tabbed window directly to move the whole workspace with it or put the window back in its pane
-- **Split panes up to 4×4**, including nested splits, with draggable dividers and one-click equalizing
+- **Split panes up to 4×4**, including nested splits; drag dividers to resize and double-click to equalize
 - **Combine shown panes into one tab** and return to the same split later
 - **Pin a pane** to keep it in view while switching tabs; pin tabs to the front of the tab bar
 - **Multiple workspaces:** rename, merge, move tabs between them, or drag a tab out to start a new one

@@ -355,6 +355,10 @@ final class WorkspaceGridView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if let customLayout {
             guard let divider = nestedDividers.first(where: { $0.frame.contains(point) }) else { return }
+            if event.clickCount == 2 {
+                equalize(.custom(path: divider.path))
+                return
+            }
             while let next = NSApp.nextEvent(
                 matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking,
                 dequeue: true
@@ -378,6 +382,11 @@ final class WorkspaceGridView: NSView {
             abs(point.y - (areas[$0 * gridSize.columns].frame.minY - dividerThickness / 2)) <= dividerThickness / 2
         }
         guard column != nil || row != nil else { return }
+        if event.clickCount == 2 {
+            if column != nil { equalize(.grid(axis: .horizontal)) }
+            if row != nil { equalize(.grid(axis: .vertical)) }
+            return
+        }
         let initialWidths = (0 ..< gridSize.columns).map { areas[$0].frame.width }
         let initialHeights = (0 ..< gridSize.rows).map { areas[$0 * gridSize.columns].frame.height }
         while let next = NSApp.nextEvent(
@@ -510,7 +519,11 @@ final class WorkspaceGridView: NSView {
 
     @objc private func equalizeDivider(_ sender: NSMenuItem) {
         guard let request = sender.representedObject as? DividerEqualizationRequest else { return }
-        switch request.target {
+        equalize(request.target)
+    }
+
+    private func equalize(_ target: DividerEqualizationRequest.Target) {
+        switch target {
         case .custom(let path):
             guard let customLayout,
                   let equalized = customLayout.equalizingSplit(atPath: path),
