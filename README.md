@@ -2,7 +2,7 @@
 
 Bring windows from different Mac apps together as tabs, just like in a browser.
 
-![WindowDock screenshot](docs/screenshot.png
+![WindowDock screenshot](docs/screenshot.png)
 
 ## Install
 
