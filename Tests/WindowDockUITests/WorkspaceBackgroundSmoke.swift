@@ -86,6 +86,18 @@ enum WorkspaceBackgroundSmoke {
             application.run()
             return
         }
+        if CommandLine.arguments.contains("--tab-preview-capture-only") {
+            Task { @MainActor in
+                let failures = await WindowSessionSmoke.runTabPreviewCaptureChecks()
+                for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
+                if failures.isEmpty {
+                    print("PASS: tab previews show resized windows and windows opened after earlier previews")
+                }
+                exit(failures.isEmpty ? 0 : 1)
+            }
+            application.run()
+            return
+        }
         if CommandLine.arguments.contains("--dock-menu-only") {
             Task { @MainActor in
                 let failures = await WindowSessionSmoke.runDockMenuCheck()
@@ -143,10 +155,16 @@ enum WorkspaceBackgroundSmoke {
             let tabWheelOnly = CommandLine.arguments.contains("--tab-wheel-only")
             let tabPreviewOnly = CommandLine.arguments.contains("--tab-preview-only")
             let tabPreviewHoverOnly = CommandLine.arguments.contains("--tab-preview-hover-only")
+            let defaultTabPositionOnly = CommandLine.arguments.contains("--default-tab-position-only")
             let mouseGestureOnly = CommandLine.arguments.contains("--mouse-gesture-only")
+            let languageSettingsOnly = CommandLine.arguments.contains("--language-settings-only")
             let failures: [String]
-            if mouseGestureOnly {
+            if languageSettingsOnly {
+                failures = WindowSessionSmoke.runApplicationLanguageSettingsChecks()
+            } else if mouseGestureOnly {
                 failures = WindowSessionSmoke.runMouseGestureChecks()
+            } else if defaultTabPositionOnly {
+                failures = WindowSessionSmoke.runNewWorkspaceTabBarPositionSettingsChecks()
             } else if tabPreviewHoverOnly {
                 failures = WindowSessionSmoke.runTabPreviewHoverChecks()
             } else if spaceCycleOnly {
@@ -242,7 +260,9 @@ enum WorkspaceBackgroundSmoke {
             }
             if failures.isEmpty {
                 print(
-                    mouseGestureOnly
+                    languageSettingsOnly
+                        ? "PASS: application language preference, persistence, and system fallback"
+                        : mouseGestureOnly
                         ? "PASS: mouse gestures and their actions, replayed right clicks and pass-through presses"
                         : spaceCycleOnly
                         ? "PASS: next and previous tab switched desktops and focused the helper windows"

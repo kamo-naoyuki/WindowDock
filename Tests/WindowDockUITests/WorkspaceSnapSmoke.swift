@@ -27,7 +27,13 @@ enum WorkspaceSnapSmoke {
             return ["screen is too small for the workspace minimum size"]
         }
 
-        func drag(to point: NSPoint, expected: NSRect, label: String) -> String? {
+        func drag(
+            to point: NSPoint,
+            expected: NSRect,
+            label: String,
+            snapsToScreenEdges: Bool = true,
+            frameTolerance: CGFloat = 0
+        ) -> String? {
             let host = WorkspaceWindow(
                 contentRect: NSRect(x: visible.midX - 420, y: visible.midY - 280, width: 840, height: 560),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -38,6 +44,7 @@ enum WorkspaceSnapSmoke {
             host.isMovable = false
             host.minSize = minimum
             let workspace = WorkspaceBackgroundView(frame: NSRect(origin: .zero, size: host.contentLayoutRect.size))
+            workspace.snapsToScreenEdges = snapsToScreenEdges
             host.contentView = workspace
             host.orderFrontRegardless()
             defer { host.close() }
@@ -63,7 +70,10 @@ enum WorkspaceSnapSmoke {
             NSApp.postEvent(dragged, atStart: false)
             NSApp.postEvent(up, atStart: false)
             workspace.trackFrameChange(with: down)
-            guard host.frame == expected else {
+            let matchesExpected = frameTolerance == 0
+                ? host.frame == expected
+                : host.frame.insetBy(dx: -frameTolerance, dy: -frameTolerance).contains(expected)
+            guard matchesExpected else {
                 return "\(label): workspace ended at \(NSStringFromRect(host.frame)), expected \(NSStringFromRect(expected))"
             }
             return nil
@@ -84,6 +94,20 @@ enum WorkspaceSnapSmoke {
             }
         }
         if let failure = drag(to: NSPoint(x: visible.midX, y: visible.maxY), expected: visible, label: "top edge") {
+            failures.append(failure)
+        }
+        let start = NSPoint(x: visible.midX, y: visible.midY)
+        let leftEdge = NSPoint(x: visible.minX, y: visible.midY)
+        let unsnappedFrame = NSRect(
+            x: visible.midX - 420, y: visible.midY - 280, width: 840, height: 560
+        ).offsetBy(dx: leftEdge.x - start.x, dy: leftEdge.y - start.y)
+        if let failure = drag(
+            to: leftEdge,
+            expected: unsnappedFrame,
+            label: "disabled edge snap",
+            snapsToScreenEdges: false,
+            frameTolerance: 1
+        ) {
             failures.append(failure)
         }
         return failures

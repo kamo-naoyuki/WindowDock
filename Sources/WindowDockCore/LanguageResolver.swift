@@ -3,8 +3,9 @@ import Foundation
 public enum UILanguage: Equatable {
     case ja, en, zh, ko, es
 
-    /// Picks the first supported language from the preferred list; unsupported ones fall back to English.
-    public static func resolve(preferred: [String]) -> UILanguage {
+    /// An explicit app language takes precedence; otherwise, use the first supported preferred language.
+    public static func resolve(preferred: [String], languageOverride: UILanguage? = nil) -> UILanguage {
+        if let languageOverride { return languageOverride }
         for id in preferred {
             let code = id.lowercased()
             if code.hasPrefix("ja") { return .ja }

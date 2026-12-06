@@ -3,6 +3,50 @@ import WindowDockCore
 
 @MainActor
 enum WindowSessionSmoke {
+    static func runApplicationLanguageSettingsChecks() -> [String] {
+        let suite = "WindowDock.ApplicationLanguageSmoke.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return ["application language fixture could not create isolated defaults"]
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = ApplicationLanguageSettings(defaults: defaults)
+        guard settings.choice == .system else { return ["application language did not default to system"] }
+        settings.setChoice(.spanish)
+        guard settings.choice == .spanish else { return ["application language did not load the saved choice"] }
+        settings.setChoice(.system)
+        guard settings.choice == .system, defaults.object(forKey: "applicationLanguage") == nil else {
+            return ["system language choice was not persisted as the default"]
+        }
+        defaults.set("invalid", forKey: "applicationLanguage")
+        guard settings.choice == .system else { return ["invalid application language did not fall back to system"] }
+        guard Localization.resolve(choice: .english, preferredLanguages: ["ja-JP"]) == .en,
+              Localization.resolve(choice: .japanese, preferredLanguages: ["en-US"]) == nil,
+              Localization.resolve(choice: .system, preferredLanguages: ["zh-Hans-CN"]) == .zh
+        else { return ["application language choice did not resolve over the system language"] }
+        return []
+    }
+
+    static func runNewWorkspaceTabBarPositionSettingsChecks() -> [String] {
+        let suite = "WindowDock.NewWorkspaceTabBarPositionSmoke.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return ["new workspace tab bar position fixture could not create isolated defaults"]
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = NewWorkspaceTabBarPositionSettings(defaults: defaults)
+        guard settings.position == .top else {
+            return ["new workspace tab bar position did not default to the top"]
+        }
+        settings.setPosition(.left)
+        guard settings.position == .left else {
+            return ["new workspace tab bar position did not load the saved position"]
+        }
+        defaults.set("invalid", forKey: "newWorkspaceTabBarPosition")
+        guard settings.position == .top else {
+            return ["new workspace tab bar position did not reject an invalid value"]
+        }
+        return []
+    }
+
     private enum Operation: Equatable {
         case resize(Int)
         case move(Int)
@@ -6773,6 +6817,58 @@ enum WindowSessionSmoke {
 
     static func runNewTabChecks() -> [String] {
         var failures: [String] = []
+        let suite = "WindowDock.NewTabInsertionSmoke.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return ["new tab insertion fixture could not create isolated defaults"]
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = NewTabInsertionSettings(defaults: defaults)
+        guard settings.position == .end else { return ["new tab insertion position did not default to the end"] }
+        settings.setPosition(.afterSelected)
+        guard settings.position == .afterSelected else {
+            return ["new tab insertion position did not load the saved position"]
+        }
+        defaults.set("invalid", forKey: "newTabInsertionPosition")
+        guard settings.position == .end else {
+            return ["new tab insertion position did not reject an invalid value"]
+        }
+
+        let (positionedSession, positionedModel) = fixture(registering: [0, 1])
+        positionedSession.newTabInsertionPosition = .afterSelected
+        let selectedBeforeAdd = positionedSession.selectedID
+        positionedSession.newTab()
+        guard let blank = positionedSession.selectedID,
+              let selectedIndex = selectedBeforeAdd.flatMap(positionedSession.tabIDs.firstIndex(of:)),
+              positionedSession.tabIDs.index(after: selectedIndex) < positionedSession.tabIDs.endIndex,
+              positionedSession.tabIDs[positionedSession.tabIDs.index(after: selectedIndex)] == blank
+        else { return ["new blank tab was not placed after the selected tab"] }
+        let addedCandidates = [
+            WindowCandidate(element: positionedModel.windows[2].element, application: .current, title: "Added 1"),
+            WindowCandidate(element: positionedModel.windows[3].element, application: .current, title: "Added 2"),
+        ]
+        positionedSession.add(addedCandidates)
+        let insertedWindowIDs = addedCandidates.compactMap { candidate in
+            positionedSession.windows.first(where: { $0.candidate.isSameWindow(as: candidate) })?.id
+        }
+        guard insertedWindowIDs.count == addedCandidates.count,
+              let blankIndex = positionedSession.tabIDs.firstIndex(of: blank),
+              positionedSession.tabIDs.suffix(from: positionedSession.tabIDs.index(after: blankIndex))
+                  .prefix(addedCandidates.count).elementsEqual(insertedWindowIDs)
+        else { return ["manually added windows were not placed after the selected tab in selection order"] }
+
+        let (groupedSession, _) = fixture(registering: [0, 1, 2])
+        groupedSession.setSplit(true)
+        let groupedIDs = groupedSession.cells.compactMap { $0 }
+        guard groupedSession.combineVisiblePanes() != nil else { return ["could not create tab group for insertion"] }
+        groupedSession.newTabInsertionPosition = .afterSelected
+        groupedSession.newTab()
+        guard let groupedBlank = groupedSession.selectedID,
+              let groupEnd = groupedIDs.compactMap(groupedSession.tabIDs.firstIndex(of:)).max().map({
+                  groupedSession.tabIDs.index(after: $0)
+              }),
+              groupedSession.tabIDs.firstIndex(of: groupedBlank) == groupEnd
+        else { return ["new tab was not placed after the active combined tab"] }
+
         let (session, model) = fixture(registering: [0, 1])
         let original = session.tabIDs
         session.setSplit(true)
@@ -6996,6 +7092,9 @@ enum WindowSessionSmoke {
             host.titleVisibility = .hidden
             let chrome = WorkspaceChromeView(frame: .zero)
             host.contentView = chrome
+            if !chrome.switchesTabsOnScroll {
+                failures.append("tab switching on scroll was not enabled by default")
+            }
             host.orderBack(nil)
             defer {
                 chrome.setAutoHideTabBar(false)
@@ -7011,20 +7110,30 @@ enum WindowSessionSmoke {
             chrome.layoutSubtreeIfNeeded()
             tabs[2].view.window?.contentView?.layoutSubtreeIfNeeded()
             let label = autoHide ? "auto-hidden tab bar" : "tab bar"
-            guard let cgEvent = CGEvent(
-                scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0
-            )
-            else { return ["tab wheel routing fixture could not create a scroll event"] }
             // Dispatch through the tab's window, as the window server does, so hit testing picks the view. An event
             // without a window reports its screen location as its window location, so place it at the window point.
             guard let tabWindow = tabs[2].view.window else { return ["the \(label) tab has no window"] }
             if autoHide { tabWindow.orderFrontRegardless() }
             let point = tabs[2].view.convert(NSPoint(x: tabs[2].view.bounds.midX, y: tabs[2].view.bounds.midY), to: nil)
-            cgEvent.location = CGPoint(x: point.x, y: NSScreen.screens[0].frame.maxY - point.y)
-            guard let routed = NSEvent(cgEvent: cgEvent) else { return ["could not route the scroll event"] }
-            tabWindow.sendEvent(routed)
+            func sendWheel() -> Bool {
+                guard let cgEvent = CGEvent(
+                    scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0
+                )
+                else { return false }
+                cgEvent.location = CGPoint(x: point.x, y: NSScreen.screens[0].frame.maxY - point.y)
+                guard let routed = NSEvent(cgEvent: cgEvent) else { return false }
+                tabWindow.sendEvent(routed)
+                return true
+            }
+            chrome.setSwitchesTabsOnScroll(false)
+            guard sendWheel() else { return ["could not route a scroll event over the \(label)"] }
+            if !cycles.isEmpty {
+                failures.append("scrolling over the \(label) switched tabs while disabled: \(cycles)")
+            }
+            chrome.setSwitchesTabsOnScroll(true)
+            guard sendWheel() else { return ["could not route a scroll event over the \(label)"] }
             if cycles != [1] {
-                failures.append("a wheel turn over a tab in the \(label) did not switch tabs: \(cycles)")
+                failures.append("a wheel turn over a tab in the \(label) did not switch tabs when enabled: \(cycles)")
             }
         }
         return failures
@@ -7056,6 +7165,24 @@ enum WindowSessionSmoke {
     }
 
     static func runTabPreviewHoverChecks() -> [String] {
+        let suite = "WindowDock.TabPreviewSettingsSmoke.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return ["tab preview settings fixture could not create isolated defaults"]
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let previewSettings = TabPreviewSettings(defaults: defaults)
+        guard previewSettings.seconds == TabPreviewSettings.defaultDelay else {
+            return ["tab preview settings did not use the default delay"]
+        }
+        defaults.set(1.25, forKey: "tabPreviewDelay")
+        guard previewSettings.seconds == 1.25 else {
+            return ["tab preview settings did not load the saved delay"]
+        }
+        defaults.set(3.01, forKey: "tabPreviewDelay")
+        guard previewSettings.seconds == TabPreviewSettings.defaultDelay else {
+            return ["tab preview settings did not reject a delay above the supported range"]
+        }
+
         let host = WorkspaceWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
             styleMask: [.borderless], backing: .buffered, defer: false
@@ -7105,6 +7232,110 @@ enum WindowSessionSmoke {
             ]
         }
         return []
+    }
+
+    /// Hovering a tab previews its window as it is now, also after earlier previews: a resized window and a window
+    /// opened later. Captures real windows, so it needs Screen Recording permission, and keeps the pointer still while
+    /// moving tabs beneath it.
+    static func runTabPreviewCaptureChecks() async -> [String] {
+        guard CGPreflightScreenCaptureAccess() else { return ["the tab preview capture check needs Screen Recording"] }
+        let model = Model(windowCount: 2)
+        var numbers: [Int: CGWindowID] = [:]
+        var client = access(for: model)
+        client.windowID = { element in (try? model.index(of: element)).flatMap { numbers[$0] } }
+        let controller = WorkspaceController(name: "Tab preview capture \(UUID())", access: client)
+        let window = controller.window
+        var fixtures: [NSWindow] = []
+        defer {
+            controller.quitting = true
+            window.orderOut(nil)
+            for fixture in fixtures { fixture.close() }
+        }
+        guard let chrome = window.contentView as? WorkspaceChromeView else { return ["preview fixture has no chrome"] }
+        func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+        func open(_ index: Int, size: NSSize, color: NSColor) {
+            let fixture = NSWindow(
+                contentRect: NSRect(origin: NSPoint(x: 60 + index * 30, y: 80), size: size),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            fixture.isReleasedWhenClosed = false
+            fixture.backgroundColor = color
+            fixture.orderFrontRegardless()
+            fixtures.append(fixture)
+            numbers[index] = CGWindowID(fixture.windowNumber)
+            controller.session.add(
+                WindowCandidate(element: model.windows[index].element, application: .current, title: "Preview \(index)")
+            )
+        }
+        var unplacedTabs: [Int] = []
+        /// The size of the preview shown while the pointer is over the window's tab, or nil without one. Hovers up to
+        /// three times, since the pointer or the tabs' tracking areas can end a hover before its preview appears.
+        func previewSize(_ index: Int) async -> NSSize? {
+            guard let id = controller.session.windows.first(where: {
+                CFEqual($0.candidate.element, model.windows[index].element)
+            })?.id else {
+                unplacedTabs.append(index)
+                return nil
+            }
+            var placed = false
+            for _ in 0 ..< 3 {
+                chrome.layoutSubtreeIfNeeded()
+                let mouse = NSEvent.mouseLocation
+                for view in chrome.tabs.arrangedSubviews {
+                    let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
+                    guard chrome.isPointerOverTab(id, at: NSPoint(x: frame.midX, y: frame.midY)) else { continue }
+                    window.setFrameOrigin(NSPoint(
+                        x: window.frame.minX + mouse.x - frame.midX, y: window.frame.minY + mouse.y - frame.midY
+                    ))
+                    break
+                }
+                guard chrome.isPointerOverTab(id) else { continue }
+                placed = true
+                // Let the tracking areas report the move first, so their hover changes don't cancel this preview.
+                await pause(0.3)
+                chrome.onTabHover?(id, true)
+                for _ in 0 ..< 60 where !chrome.isTabPreviewVisible { await pause(0.05) }
+                let size = chrome.isTabPreviewVisible ? chrome.tabPreviewFrame?.size : nil
+                chrome.onTabHover?(id, false)
+                if size != nil { return size }
+            }
+            if !placed { unplacedTabs.append(index) }
+            return nil
+        }
+        func matches(_ size: NSSize?, _ expected: NSSize) -> Bool {
+            guard let size else { return false }
+            return abs(size.width - expected.width) <= 1 && abs(size.height - expected.height) <= 1
+        }
+
+        controller.setTabHoverPreviewDelay(0)
+        window.setFrame(NSRect(x: 200, y: 160, width: 900, height: 600), display: true)
+        window.orderFrontRegardless()
+        open(0, size: NSSize(width: 240, height: 160), color: .systemRed)
+        await pause(0.4)
+
+        var failures: [String] = []
+        let first = await previewSize(0)
+        guard matches(first, NSSize(width: 240, height: 160)) else {
+            return unplacedTabs.isEmpty
+                ? ["hovering a tab did not preview its window: \(String(describing: first))"]
+                : ["the preview fixture could not move its tab under the pointer"]
+        }
+        fixtures[0].setContentSize(NSSize(width: 260, height: 150))
+        await pause(0.4)
+        let resized = await previewSize(0)
+        if !matches(resized, NSSize(width: 260, height: 150)) {
+            failures.append("a resized window kept its earlier preview: \(String(describing: resized))")
+        }
+        open(1, size: NSSize(width: 200, height: 180), color: .systemBlue)
+        await pause(0.4)
+        let opened = await previewSize(1)
+        if !matches(opened, NSSize(width: 200, height: 180)) {
+            failures.append("a window opened after an earlier preview had no preview: \(String(describing: opened))")
+        }
+        if !unplacedTabs.isEmpty {
+            failures.append("the preview fixture could not move tabs \(unplacedTabs) under the pointer")
+        }
+        return failures
     }
 
     /// Holding Control+Shift spreads numbered thumbnails of the other tabs over the panes; a click or a key closes it.
@@ -7727,6 +7958,24 @@ enum WindowSessionSmoke {
 
     static func runTabHoverSwitchPolicyChecks() -> [String] {
         var failures: [String] = []
+        let suite = "WindowDock.TabHoverSwitchDelaySmoke.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return ["tab hover switch delay fixture could not create isolated defaults"]
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let delaySettings = TabHoverSwitchDelaySettings(defaults: defaults)
+        if delaySettings.seconds != TabHoverSwitchDelaySettings.defaultDelay {
+            failures.append("tab hover switch delay did not use the 600 ms default")
+        }
+        defaults.set(1.25, forKey: "tabHoverSwitchDelay")
+        if delaySettings.seconds != 1.25 {
+            failures.append("tab hover switch delay did not load the saved delay")
+        }
+        defaults.set(3.01, forKey: "tabHoverSwitchDelay")
+        if delaySettings.seconds != TabHoverSwitchDelaySettings.defaultDelay {
+            failures.append("tab hover switch delay did not reject a delay above the supported range")
+        }
+
         var policy = TabHoverSwitchPolicy()
         let first = UUID()
         let second = UUID()

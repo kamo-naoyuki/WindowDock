@@ -88,12 +88,14 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private var deferringWorkspaceSync = false
     private var reportedManagedWindowDragSamplingFailure = false
     private var startPages: [UUID: NSHostingView<NewTabPage>] = [:]
-    private let tabThumbnails = WindowThumbnails()
     private var tabPreviewTask: Task<Void, Never>?
     private var tabPreviewMonitorTask: Task<Void, Never>?
     private var tabHoverSwitchTask: Task<Void, Never>?
     private var tabHoverSwitchPolicy = TabHoverSwitchPolicy()
     private var switchesTabsOnHover = false
+    private var showsTabHoverPreview = true
+    private var tabHoverPreviewDelay = TabPreviewSettings.defaultDelay
+    private var tabHoverSwitchDelay = TabHoverSwitchDelaySettings.defaultDelay
     private var showsNumberedTabHints = false
     let tabOverview = TabOverviewPanel()
     private var tabOverviewTimer: Timer?
@@ -114,6 +116,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private var windowRaisePending = false
     private var windowRaiseScheduled = false
     private var tabBarHoverStart: TimeInterval?
+    private var autoHiddenTabBarRevealDelay = TabBarRevealDelaySettings.defaultDelay
     private var tabBarLastActive: TimeInterval = 0
     private var tabBarLastTemporaryReveal: TimeInterval = -.infinity
     var tabBarHideDelay: TimeInterval?
@@ -600,34 +603,46 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             cancelTabPreview()
             return
         }
-        tabPreviewTask?.cancel()
-        tabPreviewMonitorTask?.cancel()
-        tabPreviewMonitorTask = nil
+        cancelTabImagePreview()
         tabHoverSwitchTask?.cancel()
+        tabHoverSwitchTask = nil
         workspace.hideTabPreview()
         tabHoverSwitchPolicy.mouseEntered(id)
         if switchesTabsOnHover {
-            tabHoverSwitchTask = Task { @MainActor [weak self] in
-                do {
-                    try await Task.sleep(nanoseconds: TabHoverSwitchPolicy.delayNanoseconds)
-                } catch {
-                    return
-                }
-                guard let self,
-                      self.tabHoverSwitchPolicy.shouldSwitch(
-                          id: id, enabled: self.switchesTabsOnHover, selectedID: self.session.selectedID,
-                          availableTabIDs: self.session.tabEntries
-                      )
-                else { return }
-                self.selectTab(at: self.session.tabEntries.firstIndex(of: id) ?? -1)
-            }
+            scheduleTabHoverSwitch(for: id)
         }
+        guard showsTabHoverPreview else { return }
+        scheduleTabPreview(for: id)
+    }
+
+    private func scheduleTabHoverSwitch(for id: UUID) {
+        let delay = UInt64(tabHoverSwitchDelay * 1_000_000_000)
+        tabHoverSwitchTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delay)
+            } catch {
+                return
+            }
+            guard let self,
+                  self.tabHoverSwitchPolicy.shouldSwitch(
+                      id: id, enabled: self.switchesTabsOnHover, selectedID: self.session.selectedID,
+                      availableTabIDs: self.session.tabEntries
+                  )
+            else { return }
+            self.selectTab(at: self.session.tabEntries.firstIndex(of: id) ?? -1)
+        }
+    }
+
+    private func scheduleTabPreview(for id: UUID) {
         let candidate = session.managedByID[id]?.candidate
             ?? session.groupMembers(id).compactMap { session.managedByID[$0]?.candidate }.first
-        guard let candidate, let windowID = WindowAccess.windowID(of: candidate.element) else { return }
+        guard let candidate, let windowID = session.access.windowID(candidate.element) else { return }
+        let delay = UInt64(tabHoverPreviewDelay * 1_000_000_000)
+        // WindowThumbnails keeps the window list and images it saw first; each hover needs the window as it is now.
+        let thumbnails = WindowThumbnails()
         tabPreviewTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(nanoseconds: 350_000_000)
+                try await Task.sleep(nanoseconds: delay)
             } catch {
                 return
             }
@@ -636,7 +651,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 self.updateTabPreview(for: id, isHovering: false)
                 return
             }
-            let image = await self.tabThumbnails.image(for: windowID)
+            let image = await thumbnails.image(for: windowID)
             guard !Task.isCancelled, self.tabHoverSwitchPolicy.hoveredTabID == id else { return }
             guard self.workspace.isPointerOverTab(id) else {
                 self.updateTabPreview(for: id, isHovering: false)
@@ -661,14 +676,18 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         }
     }
 
-    private func cancelTabPreview() {
+    private func cancelTabImagePreview() {
         tabPreviewTask?.cancel()
         tabPreviewTask = nil
         tabPreviewMonitorTask?.cancel()
         tabPreviewMonitorTask = nil
+        workspace.hideTabPreview()
+    }
+
+    private func cancelTabPreview() {
+        cancelTabImagePreview()
         tabHoverSwitchTask?.cancel()
         tabHoverSwitchTask = nil
-        workspace.hideTabPreview()
     }
 
     func setSwitchesTabsOnHover(_ enabled: Bool) {
@@ -677,6 +696,48 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         if !enabled {
             tabHoverSwitchTask?.cancel()
             tabHoverSwitchTask = nil
+        }
+    }
+
+    func setSwitchesTabsOnScroll(_ enabled: Bool) {
+        workspace.setSwitchesTabsOnScroll(enabled)
+    }
+
+    func setNewTabInsertionPosition(_ position: NewTabInsertionPosition) {
+        session.newTabInsertionPosition = position
+    }
+
+    func setTabHoverSwitchDelay(_ delay: TimeInterval) {
+        guard delay.isFinite, TabHoverSwitchDelaySettings.delayRange.contains(delay) else {
+            WindowAccess.logger.error("Invalid tab hover switch delay: \(delay, privacy: .public)")
+            return
+        }
+        tabHoverSwitchDelay = delay
+        if switchesTabsOnHover, let hoveredTabID = tabHoverSwitchPolicy.hoveredTabID {
+            tabHoverSwitchTask?.cancel()
+            scheduleTabHoverSwitch(for: hoveredTabID)
+        }
+    }
+
+    func setShowsTabHoverPreview(_ enabled: Bool) {
+        guard showsTabHoverPreview != enabled else { return }
+        showsTabHoverPreview = enabled
+        if enabled, let hoveredTabID = tabHoverSwitchPolicy.hoveredTabID {
+            scheduleTabPreview(for: hoveredTabID)
+        } else {
+            cancelTabImagePreview()
+        }
+    }
+
+    func setTabHoverPreviewDelay(_ delay: TimeInterval) {
+        guard delay.isFinite, TabPreviewSettings.delayRange.contains(delay) else {
+            WindowAccess.logger.error("Invalid tab preview delay: \(delay, privacy: .public)")
+            return
+        }
+        tabHoverPreviewDelay = delay
+        if showsTabHoverPreview, let hoveredTabID = tabHoverSwitchPolicy.hoveredTabID {
+            cancelTabImagePreview()
+            scheduleTabPreview(for: hoveredTabID)
         }
     }
 
@@ -1153,6 +1214,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             }
         }
         for id in session.cells.compactMap({ $0 }) {
+            if tiledManagedWindows[id] != nil, !workspace.snapsToScreenEdges { continue }
             guard !session.windowsOnOtherSpaces.contains(id), let managed = session.managedByID[id],
                   !session.access.isFullScreen(managed.candidate.element),
                   let minimized = try? session.access.isMinimized(managed.candidate.element)
@@ -1200,6 +1262,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 forWindowTile: tile, visibleFrame: visibleFrame, minimumSize: window.minSize
             ) else { continue }
             tiledManagedWindows[id] = untiled
+            // Keep the pre-tile shape so moving the window away later still restores the workspace.
+            guard workspace.snapsToScreenEdges else { return true }
             if WindowGeometry.fits(target, requested: visibleFrame, tolerance: 1) {
                 // Filling the screen maximizes the workspace, as zooming the window does.
                 return applyManagedWindowInteraction(
@@ -2156,12 +2220,32 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspace.tabBarOpacity = opacity
     }
 
+    var verticalTabBarWidth: CGFloat { workspace.verticalTabBarWidth }
+
+    func setVerticalTabBarWidth(_ width: CGFloat) {
+        guard width.isFinite,
+              width >= CGFloat(VerticalTabBarWidthSettings.pointRange.lowerBound),
+              width <= CGFloat(VerticalTabBarWidthSettings.pointRange.upperBound)
+        else {
+            WindowAccess.logger.error("Invalid vertical tab bar width: \(width, privacy: .public)")
+            return
+        }
+        guard workspace.verticalTabBarWidth != width else { return }
+        workspace.setVerticalTabBarWidth(width)
+        workspace.layoutSubtreeIfNeeded()
+        syncIfVisible()
+    }
+
     func setTabBarPosition(_ position: TabBarPosition) {
         guard position != tabBarPosition else { return }
         workspace.setTabBarPosition(position)
         tabBarHoverStart = nil
         syncIfVisible()
         onSessionChange?(self)
+    }
+
+    func setSnapsToScreenEdges(_ enabled: Bool) {
+        workspace.snapsToScreenEdges = enabled
     }
 
     func tabBarPositionMenu() -> NSMenu {
@@ -2199,8 +2283,13 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         onSessionChange?(self)
     }
 
-    /// Long enough to ignore a pointer that only passes over the edge handle on its way elsewhere.
-    static let autoHiddenTabBarRevealDelay: TimeInterval = 0.08
+    func setAutoHiddenTabBarRevealDelay(_ delay: TimeInterval) {
+        guard delay.isFinite, TabBarRevealDelaySettings.delayRange.contains(delay) else {
+            WindowAccess.logger.error("Invalid tab bar reveal delay: \(delay, privacy: .public)")
+            return
+        }
+        autoHiddenTabBarRevealDelay = delay
+    }
 
     private var canRevealAutoHiddenTabBar: Bool {
         autoHideTabs && !suspended && !quitting && picker == nil
@@ -2225,7 +2314,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         if hoveringMenuBar || workspace.toolbarHoverFrame.contains(point) {
             if tabBarHoverStart == nil { tabBarHoverStart = now }
             tabBarLastActive = now
-            if now - (tabBarHoverStart ?? now) >= Self.autoHiddenTabBarRevealDelay {
+            if now - (tabBarHoverStart ?? now) >= autoHiddenTabBarRevealDelay {
                 workspace.setAutoHiddenToolbarVisible(true)
             }
             return
@@ -2570,9 +2659,29 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     func collectRestoration(
         _ saved: SavedWorkspace,
         excluding: [WindowCandidate],
+        automaticallyRestore: Bool = false,
         completion: @escaping ([WindowCandidate]) -> Void
     ) {
-        guard !quitting, restorePrompt == nil, picker == nil, ensureWindowAccess() else { return completion([]) }
+        guard !quitting, restorePrompt == nil, picker == nil else { return completion([]) }
+        guard ensureWindowAccess() else {
+            guard automaticallyRestore else { return completion([]) }
+            let prompt = RestorePrompt(workspace: saved, excluding: excluding, completion: completion)
+            restorePrompt = prompt
+            session.newTab(id: prompt.id)
+            return
+        }
+        if automaticallyRestore {
+            let scan = session.access.scan()
+            if !scan.failureNote.isEmpty { showNotice(.attention(scan.failureNote)) }
+            let available = scan.windows.filter { candidate in
+                !session.contains(candidate) && !session.isClaimedElsewhere(candidate)
+                    && !excluding.contains { $0.isSameWindow(as: candidate) }
+            }
+            let matches = SavedLayout.suggest(saved.windows, among: available, frameOf: session.access.frame)
+                .map { available[$0] }
+            DispatchQueue.main.async { completion(matches) }
+            return
+        }
         let prompt = RestorePrompt(workspace: saved, excluding: excluding, completion: completion)
         restorePrompt = prompt
         session.newTab(id: prompt.id)

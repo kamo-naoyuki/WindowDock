@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds and runs the AppKit smoke harnesses against real windows (not SwiftPM targets).
-# Usage: Tests/WindowDockUITests/run-smoke.sh [--restore-only | --finder-scan-only | --new-window-only | --dock-menu-only | --new-tab-only | --tab-layout-only | --hover-help-only | --tab-move-only | --window-drop-only | --activation-only | --shortcut-only | --nested-split-only | --focus-sync-only | --window-refit-only | --window-follow-only | --constraint-notice-only | --enhanced-ui-only | --empty-workspace-only | --auto-group-only | --audio-indicator-only | --pane-group-only | --previous-used-tab-only | --tab-search-only | --tab-wheel-only | --tab-preview-only | --tab-preview-hover-only | --snap-only | --stage-manager-only | --space-transfer-only | --spring-load-only | --mouse-gesture-only]
+# Usage: Tests/WindowDockUITests/run-smoke.sh [--restore-only | --finder-scan-only | --new-window-only | --dock-menu-only | --new-tab-only | --tab-layout-only | --hover-help-only | --tab-move-only | --window-drop-only | --activation-only | --shortcut-only | --nested-split-only | --focus-sync-only | --window-refit-only | --window-follow-only | --constraint-notice-only | --empty-workspace-only | --auto-group-only | --pane-group-only | --previous-used-tab-only | --tab-search-only | --tab-wheel-only | --tab-preview-only | --tab-preview-hover-only | --tab-preview-capture-only | --default-tab-position-only | --snap-only | --language-settings-only | --tab-bar-reveal-delay-only | --vertical-tab-width-only | --stage-manager-only | --space-transfer-only | --spring-load-only | --mouse-gesture-only]
 # --stage-manager-only turns Stage Manager on while it runs, which rearranges the desktop, so a full run skips it.
 # --dock-menu-only briefly shows Finder's real Dock menu and opens and closes a Finder window, so a full run skips it.
 # --spaces-only checks Space membership, cross-Space follow/refit suppression, tab indicators and the workspaces that share
@@ -10,6 +10,8 @@
 # --space-transfer-only carries a window to the next desktop with Control-Arrow keys and the real pointer, so a full run skips it.
 # --spring-load-only drags a temporary file over a tab with the real pointer, so a full run skips that drag.
 # --mouse-gesture-only right-clicks and right-drags with the real pointer over windows it opens, so a full run skips it.
+# --tab-preview-capture-only captures real windows for tab hover previews after a resize and after opening a window, so
+# it needs Screen Recording permission; keep the pointer still while it moves tabs beneath it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -72,7 +74,9 @@ if [[ "${1:-}" == --stage-manager-only ]]; then
   exit
 fi
 
-if [[ "${1:-}" == --tab-layout-only || "${1:-}" == --hover-help-only || "${1:-}" == --spring-load-only ]]; then
+if [[ "${1:-}" == --tab-layout-only || "${1:-}" == --tab-bar-reveal-delay-only \
+  || "${1:-}" == --vertical-tab-width-only \
+  || "${1:-}" == --hover-help-only || "${1:-}" == --spring-load-only ]]; then
   "$OUT/tab-layout-smoke" "$@"
 else
   "$OUT/workspace-smoke" "$@"

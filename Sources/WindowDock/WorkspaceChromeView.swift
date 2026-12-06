@@ -609,7 +609,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     private(set) var autoHiddenToolbarVisible = false
     private(set) var tabBarPosition: TabBarPosition = .top
     private static let minimumWorkspaceNameWidth: CGFloat = 48
-    private static let verticalTabWidth: CGFloat = 180
+    private(set) var verticalTabBarWidth: CGFloat = CGFloat(VerticalTabBarWidthSettings.defaultWidth)
+    private var verticalTabScrollWidth: NSLayoutConstraint!
     private var hasManagedWindows = false
     private var settingGrid = false
     private weak var dragSource: NSButton?
@@ -667,6 +668,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     private var closeSizing: (constraints: [NSLayoutConstraint], windowSize: NSSize)?
     private var tabWheelGesture = TabWheelGesture()
     private var tabReorderGesture = TabWheelGesture()
+    private(set) var switchesTabsOnScroll = true
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -791,7 +793,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             if let direction = handled.direction { _ = reorderTab(id, by: direction) }
             return handled.consumed
         }
-        guard flags.isEmpty,
+        guard switchesTabsOnScroll, flags.isEmpty,
               onTabScroll != nil, !tabBarPosition.isVertical, !tabScroll.isHidden,
               tabScroll.contentView.bounds.width >= tabs.bounds.width - 1
         else { return false }
@@ -802,6 +804,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         )
         if let direction = handled.direction { onTabScroll?(direction) }
         return handled.consumed
+    }
+
+    func setSwitchesTabsOnScroll(_ enabled: Bool) {
+        guard switchesTabsOnScroll != enabled else { return }
+        switchesTabsOnScroll = enabled
+        tabWheelGesture = TabWheelGesture()
     }
 
     @discardableResult
@@ -882,6 +890,15 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         needsLayout = true
         layoutSubtreeIfNeeded()
         updateToolbarPanelFrame()
+    }
+
+    func setVerticalTabBarWidth(_ width: CGFloat) {
+        guard verticalTabBarWidth != width else { return }
+        verticalTabBarWidth = width
+        verticalTabScrollWidth.constant = width - 10
+        if tabBarPosition.isVertical { configurePlacement() }
+        updateTabWidths()
+        layoutSubtreeIfNeeded()
     }
 
     func setWorkspaceName(_ name: String) {
@@ -1181,7 +1198,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
 
         if tabBarPosition.isVertical {
             setSecondRow(nil)
-            let verticalContentWidth = Self.verticalTabWidth - metrics.chromeWidth
+            let verticalContentWidth = verticalTabBarWidth - 10 - metrics.chromeWidth
             for tab in tabSizing where tab.constraint.constant != verticalContentWidth {
                 tab.constraint.constant = verticalContentWidth
             }
@@ -1323,11 +1340,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         ]
         preferredVerticalTabHeight = tabScroll.heightAnchor.constraint(equalToConstant: 0)
         preferredVerticalTabHeight.priority = NSLayoutConstraint.Priority(749)
+        verticalTabScrollWidth = tabScroll.widthAnchor.constraint(equalToConstant: verticalTabBarWidth)
         verticalTabConstraints = [
             tabs.leadingAnchor.constraint(equalTo: tabScroll.contentView.leadingAnchor),
             tabs.topAnchor.constraint(equalTo: tabScroll.contentView.topAnchor),
             tabs.widthAnchor.constraint(equalTo: tabScroll.contentView.widthAnchor),
-            tabScroll.widthAnchor.constraint(equalToConstant: Self.verticalTabWidth),
+            verticalTabScrollWidth,
             tabScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
             preferredVerticalTabHeight,
         ]
@@ -1490,7 +1508,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                     : toolbarHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
                 toolbarHost.topAnchor.constraint(equalTo: topAnchor, constant: 34),
                 toolbarHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-                toolbarHost.widthAnchor.constraint(equalToConstant: 190),
+                toolbarHost.widthAnchor.constraint(equalToConstant: verticalTabBarWidth),
             ]
         }
         let handleInset = Self.autoHideHandleThickness + 1

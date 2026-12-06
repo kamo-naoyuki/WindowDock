@@ -15,7 +15,9 @@ enum StartupRestoreSmoke {
             var status: Int32 = 0
             do {
                 try await run(bundleID)
-                print("PASS: inline restore, matching/order, deferred registration, split/pins, dismissal, permission and empty startup")
+                print(
+                    "PASS: inline restore, matching/order, automatic restore, deferred registration, split/pins, dismissal, permission and empty startup"
+                )
             } catch {
                 fputs("FAIL: \(error)\n", stderr)
                 status = 1
@@ -178,6 +180,22 @@ enum StartupRestoreSmoke {
         for controller in controllers { controller.finishClosing() }
         controllers.removeAll()
 
+        registered.removeAll()
+        WorkspaceRestore.start([first, last], automaticallyRestore: true, makeWorkspace: makeWorkspace)
+        try await wait({
+            controllers.count == 2 && controllers[0].session.windows.count == 2
+                && controllers[1].session.windows.count == 1
+        }, "automatic restoration did not finish")
+        try check(
+            controllers[0].session.windows.map(\.candidate.title) == ["C", "A"]
+                && controllers[1].session.windows.map(\.candidate.title) == ["D"]
+                && registered == ["Last", "First", "First"]
+                && controllers.allSatisfy { !$0.isRestoring && $0.window.attachedSheet == nil },
+            "automatic restoration prompted, reordered matches, or registered unmatched windows"
+        )
+        for controller in controllers { controller.finishClosing() }
+        controllers.removeAll()
+
         // Explicit Skip, removing the temporary tab, and closing the workspace each advance once.
         WorkspaceRestore.start([first, last, first, last], makeWorkspace: makeWorkspace)
         try page(in: controllers[0]).restoration?.skip()
@@ -190,6 +208,22 @@ enum StartupRestoreSmoke {
         try check(deleted.isEmpty && controllers.allSatisfy { $0.session.tabIDs.isEmpty }
             && SavedLayout.load().map { $0.windows.map(\.title) } == [["C", "A"], ["D"]],
             "a transient blank triggered automatic deletion or erased saved windows")
+        for controller in controllers { controller.finishClosing() }
+        controllers.removeAll()
+
+        permissionRequests = 0
+        WorkspaceRestore.start([first], automaticallyRestore: true, makeWorkspace: makeWorkspace)
+        try await wait({
+            permissionRequests == 1 && controllers.count == 1 && controllers[0].isRestoring
+        }, "automatic restoration did not fall back to a recoverable prompt without Accessibility")
+        try check(
+            try page(in: controllers[0]).restoration?.workspace.name == first.name
+                && SavedLayout.load().map { $0.windows.map(\.title) } == [["C", "A"], ["D"]],
+            "automatic restoration without Accessibility did not preserve the saved workspace"
+        )
+        controllers[0].finishClosing()
+        try await wait({ !controllers[0].isRestoring }, "closing the permission fallback stalled restoration")
+        controllers.removeAll()
         allowed = true
         WorkspaceRestore.start([], makeWorkspace: makeWorkspace)
         let fresh = controllers.last!

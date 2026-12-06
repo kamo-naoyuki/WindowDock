@@ -74,6 +74,7 @@ final class WindowSession {
     private var lastUnpinnedCell = 0
     private var previousSelectedID: UUID?
     private var pinnedTabIDs: Set<UUID> = []
+    var newTabInsertionPosition = NewTabInsertionPosition.end
     /// Combined tabs. Each keeps the pane state it shows; the live panes are the state of `activeGroupID`.
     /// A window belongs to at most one combined tab: the one whose panes show it.
     private var paneGroups: [UUID: PaneState] = [:]
@@ -741,6 +742,17 @@ final class WindowSession {
         return tabIDs.firstIndex(where: members.contains) ?? tabIDs.count
     }
 
+    private var newTabInsertionIndex: Int {
+        guard newTabInsertionPosition == .afterSelected,
+              let selected = selectedTabEntry,
+              let selectedEntry = tabEntries.firstIndex(of: selected)
+        else { return tabIDs.count }
+        let afterSelected = tabIndex(forEntryAt: selectedEntry + 1)
+        guard isTabPinned(selected) else { return afterSelected }
+        let firstUnpinned = tabIDs.firstIndex { !pinnedTabIDs.contains($0) } ?? tabIDs.count
+        return max(afterSelected, firstUnpinned)
+    }
+
     private var groupedIDs: Set<UUID> {
         var ids: Set<UUID> = []
         for (group, state) in paneGroups {
@@ -1031,8 +1043,9 @@ final class WindowSession {
     }
 
     func newTab(id: UUID = UUID()) {
+        let insertionIndex = newTabInsertionIndex
         switchPaneState(to: nil)
-        tabIDs.append(id)
+        tabIDs.insert(id, at: insertionIndex)
         let cell = tabSwitchCell ?? activeCell
         let displaced = cells[cell]
         cells[cell] = id
@@ -1151,6 +1164,7 @@ final class WindowSession {
     }
 
     private func add(_ candidates: [WindowCandidate], originalFrame: CGRect?, at insertionIndex: Int? = nil) {
+        let targetIndex = insertionIndex ?? newTabInsertionIndex
         let leavesGroup = activeGroupID != nil && candidates.contains { !contains($0) }
         if leavesGroup { switchPaneState(to: nil) }
         var added: [ManagedWindow] = []
@@ -1158,7 +1172,7 @@ final class WindowSession {
         for candidate in candidates where !contains(candidate) {
             do {
                 let window = try register(candidate, id: UUID(), originalFrame: originalFrame)
-                tabIDs.insert(window.id, at: insertionIndex ?? tabIDs.count)
+                tabIDs.insert(window.id, at: min(targetIndex + added.count, tabIDs.count))
                 added.append(window)
                 assignments[window.id] = activeCell
             } catch {

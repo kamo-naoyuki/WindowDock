@@ -17,4 +17,9 @@ final class UILanguageTests: XCTestCase {
         XCTAssertEqual(UILanguage.resolve(preferred: ["fr-FR", "de-DE"]), .en)
         XCTAssertEqual(UILanguage.resolve(preferred: []), .en)
     }
+
+    func testExplicitAppLanguageOverridesSystemPreferences() {
+        XCTAssertEqual(UILanguage.resolve(preferred: ["ja-JP"], languageOverride: .es), .es)
+        XCTAssertEqual(UILanguage.resolve(preferred: ["fr-FR"], languageOverride: .zh), .zh)
+    }
 }

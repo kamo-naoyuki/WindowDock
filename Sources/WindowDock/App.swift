@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import Sparkle
 import WindowDockCore
 
@@ -16,6 +17,20 @@ enum WindowDockApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private enum StartupRestoreBehavior: String, CaseIterable {
+        case ask
+        case automatic
+        case never
+
+        var title: String {
+            switch self {
+            case .ask: "毎回確認する"
+            case .automatic: "前回のウィンドウに一致するものを自動で復元する"
+            case .never: "復元しない"
+            }
+        }
+    }
+
     private var sessionInactive = false
     private static var isScreenUnavailable: Bool {
         guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
@@ -26,6 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let updater = SPUStandardUpdaterController(
         startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
     )
+    private weak var automaticallyDownloadsUpdatesMenuItem: NSMenuItem?
+    private weak var launchAtLoginMenuItem: NSMenuItem?
+    private var startupRestoreBehavior: StartupRestoreBehavior {
+        guard let rawValue = UserDefaults.standard.string(forKey: "startupRestoreBehavior"),
+              let behavior = StartupRestoreBehavior(rawValue: rawValue)
+        else { return .ask }
+        return behavior
+    }
     /// The workspaces the user opened, which are listed, saved and restored.
     private var controllers: [WorkspaceController] = []
     /// The opened workspaces with the ones standing in for them on other desktops.
@@ -49,6 +72,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var mouseGestureSettingsWindow: MouseGestureSettingsWindow?
     private let tabOutsideDropSettings = TabOutsideDropSettings()
     private let tabBarHideDelaySettings = TabBarHideDelaySettings()
+    private let tabBarRevealDelaySettings = TabBarRevealDelaySettings()
+    private let verticalTabBarWidthSettings = VerticalTabBarWidthSettings()
+    private let tabPreviewSettings = TabPreviewSettings()
+    private let tabHoverSwitchDelaySettings = TabHoverSwitchDelaySettings()
+    private let newWorkspaceTabBarPositionSettings = NewWorkspaceTabBarPositionSettings()
+    private let newTabInsertionSettings = NewTabInsertionSettings()
+    private let applicationLanguageSettings = ApplicationLanguageSettings()
+    private var newWorkspaceTabBarPositionMenu: NSMenu?
+    private var newTabInsertionPositionMenu: NSMenu?
+    private var applicationLanguageMenu: NSMenu?
     private lazy var tabBarOpacitySettings: TabBarOpacitySettings = {
         let settings = TabBarOpacitySettings()
         settings.onChange = { [weak self] opacity in
@@ -139,10 +172,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Setting.showTabIconsOnly.rawValue: false,
             Setting.compactTabBar.rawValue: false,
             Setting.switchTabsOnHover.rawValue: false,
+            Setting.switchTabsOnScroll.rawValue: true,
+            Setting.tabHoverPreview.rawValue: true,
             Setting.expandedWindowSearch.rawValue: false,
+            Setting.snapWorkspaceToEdges.rawValue: true,
             Setting.returnFullScreenWindows.rawValue: false,
             Setting.deleteEmptyWorkspaces.rawValue: false,
             Setting.selectAutomaticallyAddedTabs.rawValue: true,
+            "startupRestoreBehavior": StartupRestoreBehavior.ask.rawValue,
         ])
         loadShortcutConfiguration()
         loadMouseGestureConfiguration()
@@ -238,8 +275,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         let layouts = SavedLayout.load().filter { !$0.windows.isEmpty || !($0.autoGroupBundleIDs ?? []).isEmpty }
-        let saved = chooseWorkspacesToRestore(layouts)
-        WorkspaceRestore.start(saved) { self.addWorkspace(name: $0) }
+        let restoreBehavior = startupRestoreBehavior
+        let saved: [SavedWorkspace]
+        switch restoreBehavior {
+        case .ask: saved = chooseWorkspacesToRestore(layouts)
+        case .automatic: saved = layouts
+        case .never: saved = []
+        }
+        WorkspaceRestore.start(saved, automaticallyRestore: restoreBehavior == .automatic) {
+            self.addWorkspace(name: $0)
+        }
         autoGrouping.start()
     }
 
@@ -302,7 +347,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case showTabIconsOnly
         case compactTabBar
         case switchTabsOnHover
+        case switchTabsOnScroll
+        case tabHoverPreview
         case expandedWindowSearch
+        case snapWorkspaceToEdges
         case returnFullScreenWindows = "returnFullScreenWindowsToPanes"
         case deleteEmptyWorkspaces = "deleteEmptyWorkspaces"
         case selectAutomaticallyAddedTabs
@@ -311,7 +359,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch self {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
                  .wrapCrowdedTabs, .showTabIconsOnly, .compactTabBar, .switchTabsOnHover, .expandedWindowSearch: false
-            case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs: true
+            case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs,
+                 .switchTabsOnScroll, .tabHoverPreview, .snapWorkspaceToEdges: true
             }
         }
     }
@@ -437,6 +486,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for controller in allControllers { controller.setCompactTabBar(enabled) }
         case .switchTabsOnHover:
             for controller in allControllers { controller.setSwitchesTabsOnHover(enabled) }
+        case .switchTabsOnScroll:
+            for controller in allControllers { controller.setSwitchesTabsOnScroll(enabled) }
+        case .tabHoverPreview:
+            for controller in allControllers { controller.setShowsTabHoverPreview(enabled) }
+        case .snapWorkspaceToEdges:
+            for controller in allControllers { controller.setSnapsToScreenEdges(enabled) }
         case .selectAutomaticallyAddedTabs:
             autoGrouping.selectsAddedWindows = enabled
         case .expandedWindowSearch:
@@ -673,6 +728,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (.showTabIconsOnly, "タブにアイコンだけを表示する（ウィンドウ名を隠す）"),
             (.compactTabBar, "タブバーをコンパクトにする"),
             (.switchTabsOnHover, "タブにカーソルを合わせると切り替える"),
+            (.switchTabsOnScroll, "スクロールでタブを切り替える"),
+            (.tabHoverPreview, "タブにカーソルを合わせるとプレビューを表示する"),
+            (.snapWorkspaceToEdges, "ワークスペースを画面端にスナップする"),
             (.expandedWindowSearch, "ウィンドウ検索に未登録のウィンドウとアプリを含める"),
         ]
         for (setting, title) in settings {
@@ -681,10 +739,114 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = setting.rawValue
             item.state = isSettingEnabled(setting) ? .on : .off
         }
+        menu.addItem(.separator())
+        let launchAtLogin = menu.addItem(
+            withTitle: L("ログイン時にWindowDockを開く"),
+            action: #selector(toggleLaunchAtLogin(_:)),
+            keyEquivalent: ""
+        )
+        launchAtLogin.target = self
+        launchAtLoginMenuItem = launchAtLogin
+        updateLaunchAtLoginMenuItem()
+        let automaticChecks = menu.addItem(
+            withTitle: L("アップデートを自動的に確認する"),
+            action: #selector(toggleAutomaticUpdateChecks(_:)),
+            keyEquivalent: ""
+        )
+        automaticChecks.target = self
+        automaticChecks.state = updater.updater.automaticallyChecksForUpdates ? .on : .off
+        let automaticDownloads = menu.addItem(
+            withTitle: L("アップデートを自動でダウンロードしてインストールする"),
+            action: #selector(toggleAutomaticallyDownloadsUpdates(_:)),
+            keyEquivalent: ""
+        )
+        automaticDownloads.target = self
+        automaticDownloads.state = updater.updater.automaticallyDownloadsUpdates ? .on : .off
+        automaticDownloads.isEnabled = updater.updater.allowsAutomaticUpdates
+        automaticallyDownloadsUpdatesMenuItem = automaticDownloads
+        let restoreItem = menu.addItem(withTitle: L("起動時の復元"), action: nil, keyEquivalent: "")
+        let restoreMenu = NSMenu()
+        for behavior in StartupRestoreBehavior.allCases {
+            let item = restoreMenu.addItem(
+                withTitle: L(behavior.title),
+                action: #selector(selectStartupRestoreBehavior(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = behavior.rawValue
+            item.state = behavior == startupRestoreBehavior ? .on : .off
+        }
+        restoreItem.submenu = restoreMenu
         menu.addItem(withTitle: L("タブバーを隠すまでの秒数") + "…", action: #selector(editTabBarHideDelay), keyEquivalent: "")
             .target = self
+        menu.addItem(
+            withTitle: L("自動で隠したタブバーを表示するまでの秒数") + "…",
+            action: #selector(editTabBarRevealDelay),
+            keyEquivalent: ""
+        ).target = self
+        menu.addItem(
+            withTitle: L("縦タブバーの幅（ポイント）") + "…",
+            action: #selector(editVerticalTabBarWidth),
+            keyEquivalent: ""
+        ).target = self
+        menu.addItem(
+            withTitle: L("タブのプレビューを表示するまでの秒数") + "…",
+            action: #selector(editTabPreviewDelay),
+            keyEquivalent: ""
+        ).target = self
+        menu.addItem(
+            withTitle: L("ホバー時にタブが切り替わるまでの秒数") + "…",
+            action: #selector(editTabHoverSwitchDelay),
+            keyEquivalent: ""
+        ).target = self
         menu.addItem(withTitle: L("タブバーの不透明度"), action: nil, keyEquivalent: "").submenu =
             tabBarOpacitySettings.menu()
+        let newWorkspacePosition = menu.addItem(
+            withTitle: L("新しいワークスペースのタブバー位置"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let positionMenu = NSMenu()
+        for position in TabBarPosition.allCases {
+            let item = positionMenu.addItem(
+                withTitle: position.title,
+                action: #selector(selectNewWorkspaceTabBarPosition(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = position.rawValue
+            item.state = position == newWorkspaceTabBarPositionSettings.position ? .on : .off
+        }
+        newWorkspacePosition.submenu = positionMenu
+        newWorkspaceTabBarPositionMenu = positionMenu
+        let newTabPosition = menu.addItem(withTitle: L("新しいタブの追加位置"), action: nil, keyEquivalent: "")
+        let newTabPositionMenu = NSMenu()
+        for position in NewTabInsertionPosition.allCases {
+            let item = newTabPositionMenu.addItem(
+                withTitle: L(position.title),
+                action: #selector(selectNewTabInsertionPosition(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = position.rawValue
+            item.state = position == newTabInsertionSettings.position ? .on : .off
+        }
+        newTabPosition.submenu = newTabPositionMenu
+        self.newTabInsertionPositionMenu = newTabPositionMenu
+        let applicationLanguage = menu.addItem(withTitle: L("アプリの言語"), action: nil, keyEquivalent: "")
+        let applicationLanguageMenu = NSMenu()
+        for choice in ApplicationLanguageChoice.allCases {
+            let item = applicationLanguageMenu.addItem(
+                withTitle: choice.title,
+                action: #selector(selectApplicationLanguage(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = choice.rawValue
+            item.state = choice == applicationLanguageSettings.choice ? .on : .off
+        }
+        applicationLanguage.submenu = applicationLanguageMenu
+        self.applicationLanguageMenu = applicationLanguageMenu
         menu.addItem(.separator())
         let shortcuts = menu.addItem(
             withTitle: L("キーボードショートカット…"),
@@ -717,10 +879,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         outsideDrop.submenu = tabOutsideDropSettings.menu()
     }
 
+    @objc private func toggleAutomaticUpdateChecks(_ sender: NSMenuItem) {
+        updater.updater.automaticallyChecksForUpdates.toggle()
+        sender.state = updater.updater.automaticallyChecksForUpdates ? .on : .off
+        automaticallyDownloadsUpdatesMenuItem?.isEnabled = updater.updater.allowsAutomaticUpdates
+        automaticallyDownloadsUpdatesMenuItem?.state = updater.updater.automaticallyDownloadsUpdates ? .on : .off
+    }
+
+    @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
+        let service = SMAppService.mainApp
+        var registrationChanged = false
+        do {
+            if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
+            } else {
+                try service.register()
+            }
+            registrationChanged = true
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = L("ログイン項目を変更できませんでした")
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: L("閉じる"))
+            alert.runModal()
+        }
+        updateLaunchAtLoginMenuItem()
+        if registrationChanged, service.status == .requiresApproval {
+            let alert = NSAlert()
+            alert.messageText = L("ログイン項目の許可が必要です")
+            alert.informativeText = L("システム設定の「一般」→「ログイン項目」でWindowDockを有効にしてください。")
+            alert.addButton(withTitle: L("閉じる"))
+            alert.runModal()
+        }
+    }
+
+    private func updateLaunchAtLoginMenuItem() {
+        let status = SMAppService.mainApp.status
+        launchAtLoginMenuItem?.state = status == .enabled || status == .requiresApproval ? .on : .off
+    }
+
+    @objc private func selectStartupRestoreBehavior(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let behavior = StartupRestoreBehavior(rawValue: rawValue)
+        else { return }
+        UserDefaults.standard.set(behavior.rawValue, forKey: "startupRestoreBehavior")
+        for item in sender.menu?.items ?? [] {
+            item.state = (item.representedObject as? String) == behavior.rawValue ? .on : .off
+        }
+    }
+
+    @objc private func toggleAutomaticallyDownloadsUpdates(_ sender: NSMenuItem) {
+        guard updater.updater.allowsAutomaticUpdates else { return }
+        updater.updater.automaticallyDownloadsUpdates.toggle()
+        sender.state = updater.updater.automaticallyDownloadsUpdates ? .on : .off
+    }
+
     @objc private func editTabBarHideDelay() {
         guard tabBarHideDelaySettings.edit() else { return }
         let delay = tabBarHideDelaySettings.seconds
         for controller in allControllers { controller.tabBarHideDelay = delay }
+    }
+
+    @objc private func editTabBarRevealDelay() {
+        guard tabBarRevealDelaySettings.edit() else { return }
+        let delay = tabBarRevealDelaySettings.seconds
+        for controller in allControllers { controller.setAutoHiddenTabBarRevealDelay(delay) }
+    }
+
+    @objc private func editVerticalTabBarWidth() {
+        guard verticalTabBarWidthSettings.edit() else { return }
+        let width = verticalTabBarWidthSettings.points
+        for controller in allControllers { controller.setVerticalTabBarWidth(width) }
+    }
+
+    @objc private func editTabPreviewDelay() {
+        guard tabPreviewSettings.edit() else { return }
+        let delay = tabPreviewSettings.seconds
+        for controller in allControllers { controller.setTabHoverPreviewDelay(delay) }
+    }
+
+    @objc private func editTabHoverSwitchDelay() {
+        guard tabHoverSwitchDelaySettings.edit() else { return }
+        let delay = tabHoverSwitchDelaySettings.seconds
+        for controller in allControllers { controller.setTabHoverSwitchDelay(delay) }
+    }
+
+    @objc private func selectNewWorkspaceTabBarPosition(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let position = TabBarPosition(rawValue: rawValue)
+        else { return }
+        newWorkspaceTabBarPositionSettings.setPosition(position)
+        newWorkspaceTabBarPositionMenu?.items.forEach {
+            $0.state = ($0.representedObject as? String) == position.rawValue ? .on : .off
+        }
+    }
+
+    @objc private func selectNewTabInsertionPosition(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let position = NewTabInsertionPosition(rawValue: rawValue)
+        else { return }
+        newTabInsertionSettings.setPosition(position)
+        newTabInsertionPositionMenu?.items.forEach {
+            $0.state = ($0.representedObject as? String) == position.rawValue ? .on : .off
+        }
+        for controller in allControllers { controller.setNewTabInsertionPosition(position) }
+    }
+
+    @objc private func selectApplicationLanguage(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let choice = ApplicationLanguageChoice(rawValue: rawValue),
+              choice != applicationLanguageSettings.choice
+        else { return }
+        applicationLanguageSettings.setChoice(choice)
+        applicationLanguageMenu?.items.forEach {
+            $0.state = ($0.representedObject as? String) == choice.rawValue ? .on : .off
+        }
+        let alert = NSAlert()
+        alert.messageText = L("言語設定を保存しました")
+        alert.informativeText = L("WindowDockを終了して再度開くと反映されます。")
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     /// Saved workspaces that are not open right now; each can be reopened or deleted.
@@ -853,11 +1132,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.deletesWhenEmpty = isSettingEnabled(.deleteEmptyWorkspaces)
         controller.setAutoHideTabs(isSettingEnabled(.autoHideNewWorkspaces))
         controller.tabBarHideDelay = tabBarHideDelaySettings.seconds
+        controller.setAutoHiddenTabBarRevealDelay(tabBarRevealDelaySettings.seconds)
+        controller.setVerticalTabBarWidth(verticalTabBarWidthSettings.points)
         controller.setWrapsCrowdedTabs(isSettingEnabled(.wrapCrowdedTabs))
         controller.setShowsTabIconsOnly(isSettingEnabled(.showTabIconsOnly))
         controller.setCompactTabBar(isSettingEnabled(.compactTabBar))
         controller.setTabBarOpacity(tabBarOpacitySettings.opacity)
+        controller.setTabBarPosition(newWorkspaceTabBarPositionSettings.position)
+        controller.setNewTabInsertionPosition(newTabInsertionSettings.position)
         controller.setSwitchesTabsOnHover(isSettingEnabled(.switchTabsOnHover))
+        controller.setSwitchesTabsOnScroll(isSettingEnabled(.switchTabsOnScroll))
+        controller.setSnapsToScreenEdges(isSettingEnabled(.snapWorkspaceToEdges))
+        controller.setTabHoverSwitchDelay(tabHoverSwitchDelaySettings.seconds)
+        controller.setShowsTabHoverPreview(isSettingEnabled(.tabHoverPreview))
+        controller.setTabHoverPreviewDelay(tabPreviewSettings.seconds)
         controller.onClose = { [weak self] in self?.close($0) }
         controller.onSessionChange = { [weak self] controller in self?.persist(controller) }
         controller.onRename = { [weak self] in self?.rename($0) }

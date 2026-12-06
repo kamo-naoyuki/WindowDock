@@ -6,15 +6,19 @@ import WindowDockCore
 enum Localization {
     enum Language: Int { case en = 0, zh, ko, es }
 
-    static let current: Language? = {
-        switch UILanguage.resolve(preferred: Locale.preferredLanguages) {
+    static let current = resolve(
+        choice: ApplicationLanguageSettings().choice, preferredLanguages: Locale.preferredLanguages
+    )
+
+    static func resolve(choice: ApplicationLanguageChoice, preferredLanguages: [String]) -> Language? {
+        switch UILanguage.resolve(preferred: preferredLanguages, languageOverride: choice.languageOverride) {
         case .ja: return nil
         case .en: return .en
         case .zh: return .zh
         case .ko: return .ko
         case .es: return .es
         }
-    }()
+    }
 }
 
 /// Returns the localized string for a Japanese key, formatting with `args` (%@ / %d) when given.
@@ -87,6 +91,108 @@ private let translations: [String: [String]] = [
     "ウィンドウ一覧の変換": ["converting the window list", "转换窗口列表", "창 목록 변환", "convertir la lista de ventanas"],
 
     "アップデートを確認…": ["Check for Updates…", "检查更新…", "업데이트 확인…", "Buscar actualizaciones…"],
+    "アップデートを自動的に確認する": [
+        "Check for updates automatically", "自动检查更新", "업데이트 자동 확인", "Buscar actualizaciones automáticamente",
+    ],
+    "アップデートを自動でダウンロードしてインストールする": [
+        "Automatically download and install updates", "自动下载并安装更新", "업데이트 자동 다운로드 및 설치",
+        "Descargar e instalar actualizaciones automáticamente",
+    ],
+    "ログイン時にWindowDockを開く": [
+        "Open WindowDock at login", "登录时打开 WindowDock", "로그인 시 WindowDock 열기", "Abrir WindowDock al iniciar sesión",
+    ],
+    "ログイン項目を変更できませんでした": [
+        "Could not change the login item", "无法更改登录项", "로그인 항목을 변경할 수 없습니다",
+        "No se pudo cambiar el elemento de inicio de sesión",
+    ],
+    "ログイン項目の許可が必要です": [
+        "Login item approval required", "需要批准登录项", "로그인 항목 승인 필요",
+        "Se requiere aprobar el elemento de inicio de sesión",
+    ],
+    "システム設定の「一般」→「ログイン項目」でWindowDockを有効にしてください。": [
+        "Enable WindowDock in System Settings → General → Login Items.",
+        "请在“系统设置”→“通用”→“登录项”中启用 WindowDock。",
+        "시스템 설정 → 일반 → 로그인 항목에서 WindowDock을 활성화하세요.",
+        "Activa WindowDock en Ajustes del Sistema → General → Ítems de inicio.",
+    ],
+    "起動時の復元": ["Restore on Launch", "启动时恢复", "시작 시 복원", "Restaurar al iniciar"],
+    "毎回確認する": ["Ask every time", "每次询问", "매번 확인", "Preguntar cada vez"],
+    "前回のウィンドウに一致するものを自動で復元する": [
+        "Automatically restore matching windows", "自动恢复匹配的窗口", "일치하는 창 자동 복원",
+        "Restaurar automáticamente las ventanas coincidentes",
+    ],
+    "タブにカーソルを合わせるとプレビューを表示する": [
+        "Show a preview when hovering over a tab", "悬停在标签页上时显示预览", "탭에 마우스를 올리면 미리보기 표시",
+        "Mostrar una vista previa al pasar el cursor sobre una pestaña",
+    ],
+    "タブのプレビューを表示するまでの秒数": [
+        "Tab Preview Delay (Seconds)", "标签页预览延迟（秒）", "탭 미리보기 지연(초)", "Demora de vista previa (segundos)",
+    ],
+    "ホバー時にタブが切り替わるまでの秒数": [
+        "Tab Hover Switch Delay (Seconds)", "悬停切换标签页的延迟（秒）", "탭 호버 전환 지연(초)",
+        "Demora para cambiar de pestaña al pasar el cursor (segundos)",
+    ],
+    "スクロールでタブを切り替える": [
+        "Switch Tabs on Scroll", "滚动切换标签页", "스크롤로 탭 전환", "Cambiar de pestaña al desplazarse",
+    ],
+    "新しいワークスペースのタブバー位置": [
+        "Default Tab Bar Position for New Workspaces", "新工作区的标签栏位置", "새 워크스페이스의 탭 표시줄 위치",
+        "Posición de la barra de pestañas para espacios de trabajo nuevos",
+    ],
+    "新しいタブの追加位置": [
+        "New Tab Position", "新标签页位置", "새 탭 위치", "Posición de las nuevas pestañas",
+    ],
+    "タブバーの末尾": [
+        "At the End", "末尾", "맨 끝", "Al final",
+    ],
+    "自動で隠したタブバーを表示するまでの秒数": [
+        "Auto-Hidden Tab Bar Reveal Delay (Seconds)", "自动隐藏标签栏的显示延迟（秒）",
+        "자동 숨김 탭 표시줄 표시 지연(초)", "Demora para mostrar la barra de pestañas oculta automáticamente (segundos)",
+    ],
+    "縦タブバーの幅（ポイント）": [
+        "Vertical Tab Bar Width (Points)", "竖向标签栏宽度（点）", "세로 탭 표시줄 너비(포인트)",
+        "Ancho de la barra vertical de pestañas (puntos)",
+    ],
+    "120〜360ポイントで設定できます。空欄で保存すると既定値 %@ ポイントに戻ります。": [
+        "Choose 120–360 points. Leave blank to restore the default of %@ points.",
+        "可设置为 120–360 点。留空保存可恢复默认值 %@ 点。",
+        "120~360포인트로 설정할 수 있습니다. 비워 두고 저장하면 기본값 %@포인트로 돌아갑니다.",
+        "Elige entre 120 y 360 puntos. Déjalo vacío para volver al valor predeterminado de %@ puntos.",
+    ],
+    "120〜360の整数で入力してください。": [
+        "Enter a whole number from 120 to 360.", "请输入 120 到 360 之间的整数。",
+        "120~360 사이의 정수를 입력하세요.", "Introduce un número entero entre 120 y 360.",
+    ],
+    "選択中のタブの右": [
+        "After the Selected Tab", "当前标签页之后", "선택한 탭 다음", "Después de la pestaña seleccionada",
+    ],
+    "アプリの言語": ["App Language", "应用语言", "앱 언어", "Idioma de la aplicación"],
+    "システムの言語に従う": [
+        "Follow System Language", "跟随系统语言", "시스템 언어 따르기", "Seguir el idioma del sistema",
+    ],
+    "言語設定を保存しました": [
+        "Language preference saved", "语言偏好已保存", "언어 설정 저장됨", "Preferencia de idioma guardada",
+    ],
+    "WindowDockを終了して再度開くと反映されます。": [
+        "Quit and reopen WindowDock to apply this change.",
+        "退出并重新打开 WindowDock 以应用此更改。",
+        "WindowDock을 종료한 후 다시 열면 적용됩니다.",
+        "Cierra y vuelve a abrir WindowDock para aplicar este cambio.",
+    ],
+    "ワークスペースを画面端にスナップする": [
+        "Snap Workspace to Screen Edges", "将工作区吸附到屏幕边缘", "워크스페이스를 화면 가장자리에 맞추기",
+        "Ajustar el espacio de trabajo a los bordes de la pantalla",
+    ],
+    "0〜3秒で設定できます。空欄で保存すると既定値 %@ 秒に戻ります。": [
+        "Enter 0–3 seconds. Leave blank to restore the default of %@ seconds.",
+        "请输入 0–3 秒。留空保存可恢复默认值 %@ 秒。",
+        "0~3초로 설정할 수 있습니다. 비워 두고 저장하면 기본값 %@초로 돌아갑니다.",
+        "Indica entre 0 y 3 segundos. Déjalo vacío para volver al valor predeterminado de %@ segundos.",
+    ],
+    "0〜3秒の範囲で入力してください。": [
+        "Enter a value between 0 and 3 seconds.", "请输入 0 到 3 秒之间的值。",
+        "0~3초 사이의 값을 입력하세요.", "Introduce un valor entre 0 y 3 segundos.",
+    ],
     "設定": ["Settings", "设置", "설정", "Ajustes"],
     "キーボードショートカット…": [
         "Keyboard Shortcuts…", "键盘快捷键…", "키보드 단축키…", "Atajos de teclado…",

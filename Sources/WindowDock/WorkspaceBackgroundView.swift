@@ -263,6 +263,7 @@ private final class WorkspaceSnapPreview: NSPanel {
 }
 
 class WorkspaceBackgroundView: NSView {
+    var snapsToScreenEdges = true
     /// Called when the user starts moving, resizing or maximizing the workspace with the mouse.
     var onFrameInteractionBegin: (() -> Void)?
     /// Called on release; false for a click on the auto-hidden tab bar that left the workspace where it was.
@@ -413,6 +414,7 @@ class WorkspaceBackgroundView: NSView {
     }
 
     private func workspaceSnapFrame(at point: NSPoint, window: WorkspaceWindow) -> NSRect? {
+        guard snapsToScreenEdges else { return nil }
         guard let screen = NSScreen.screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(point) })
             ?? window.screen
         else { return nil }

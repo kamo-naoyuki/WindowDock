@@ -3,7 +3,11 @@ import AppKit
 @MainActor
 enum WorkspaceRestore {
     /// Collect every choice before adding any windows: raising a restored window would cover the next page.
-    static func start(_ workspaces: [SavedWorkspace], makeWorkspace: @escaping (String?) -> WorkspaceController) {
+    static func start(
+        _ workspaces: [SavedWorkspace],
+        automaticallyRestore: Bool = false,
+        makeWorkspace: @escaping (String?) -> WorkspaceController
+    ) {
         guard !workspaces.isEmpty else {
             // A fresh launch (or declining the workspace chooser) still starts with an empty workspace.
             _ = makeWorkspace(nil)
@@ -38,7 +42,9 @@ enum WorkspaceRestore {
                 return next(remaining.dropFirst())
             }
             let reserved = chosen.filter { !$0.controller.quitting }.flatMap(\.windows)
-            controller.collectRestoration(saved, excluding: reserved) { [weak controller] windows in
+            controller.collectRestoration(
+                saved, excluding: reserved, automaticallyRestore: automaticallyRestore
+            ) { [weak controller] windows in
                 if let controller, !controller.quitting { chosen.append((controller, saved, windows)) }
                 next(remaining.dropFirst())
             }

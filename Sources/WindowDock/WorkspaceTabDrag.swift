@@ -51,7 +51,6 @@ struct TabWheelGesture {
 }
 
 struct TabHoverSwitchPolicy {
-    static let delayNanoseconds: UInt64 = 600_000_000
     private(set) var hoveredTabID: UUID?
 
     mutating func mouseEntered(_ id: UUID) {

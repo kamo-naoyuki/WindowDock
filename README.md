@@ -34,7 +34,8 @@ open dist/WindowDock.app
   Switching to another tab’s window from the Dock or by clicking the window also selects its tab and briefly shows
   the tab bar if it’s set to auto-hide. To change how long it stays visible, go to **Settings → Tab Bar Auto-Hide
   Delay (Seconds)…**. Leave the field blank for the defaults: 0.8 seconds after the pointer leaves and 1.5 seconds
-  after switching tabs.
+  after switching tabs. The reveal delay when hovering at the tab-bar edge (or menu bar, if enabled) is also
+  adjustable in **Settings**.
   While dragging a file or text, hold it over a tab to switch to that window and drop it there, like Finder’s
   spring-loaded folders.
 - **See all tabs at once:** Hold **Control+Shift** for a moment to spread thumbnails of the workspace's other tabs
@@ -51,10 +52,10 @@ open dist/WindowDock.app
   You can also assign gestures to split the current pane left/right or top/bottom, or remove all splits and return
   to one pane; these three actions have no gesture by default. A right-click without dragging still opens the context
   menu when you release it. Hold ⌘, ⌥, ⌃ or ⇧ to right-drag inside an app as usual.
-- **Snap a workspace:** Drag its title bar to the left or right screen edge to fill half the screen, or to the top edge
-  to fill the available screen area. A translucent preview appears before you release. With **When moving a window
-  directly → Move the workspace with it**, dragging one of its windows to a screen edge snaps the workspace too;
-  drag that window away again to get back the workspace's earlier size.
+- **Snap a workspace:** Enable **Snap Workspace to Screen Edges** in **Settings**, then drag its title bar to the left
+  or right screen edge to fill half the screen, or to the top edge to fill the available screen area. A translucent
+  preview appears before you release. With **When moving a window directly → Move the workspace with it**, dragging
+  one of its windows to a screen edge snaps the workspace too; drag that window away again to get back its earlier size.
 - **See two windows side by side:** Right-click the active tab and choose **Pane → Split Left and Right**.
 - **Windows on other desktops:** When you go to another desktop that holds some of a workspace's windows, the
   workspace appears there too with the same tabs, and its panes show the windows on that desktop. An
@@ -71,7 +72,8 @@ open dist/WindowDock.app
 - **Combine shown panes into one tab** and return to the same split later
 - **Pin a pane** to keep it in view while switching tabs; pin tabs to the front of the tab bar
 - **Multiple workspaces:** rename, merge, move tabs between them, or drag a tab out to start a new one
-- **Restore workspaces and tabs** the next time you open WindowDock; reopen closed workspaces
+- **Restore workspaces and tabs** the next time you open WindowDock; choose whether to confirm, automatically restore
+  matching open windows, or start with a fresh workspace in **Settings**
 - Automatically add new windows from apps you choose to a workspace and switch to their tabs; to keep them in the
   background, turn off **Settings → Switch to tabs of automatically added windows**
 - **+** opens a new window of any installed app, launching it if needed, and adds it as a tab
@@ -79,11 +81,15 @@ open dist/WindowDock.app
 - Customizable keyboard shortcuts for tabs, panes, and workspaces, including next tab, tab by number, and previously used tab
 - Hold **Control+Shift** to see thumbnails of the other tabs and pick one with the arrow keys
 - Optional right-button mouse gestures you can assign to actions
-- Hover a tab to preview its window or, optionally, to switch to it; scroll over the tab bar to switch tabs and
-  Shift-scroll to reorder them
+- Hover a tab to preview its window or, optionally, to switch to it; turn previews off or adjust either hover delay
+  in **Settings**. Scroll over the tab bar to switch tabs (optional) and Shift-scroll to reorder them.
 - Hold a dragged file or text over a tab to switch to that window and drop it there
 - **Audio indicators on tabs**, including window-level detection in Chrome and other Chromium browsers
   (macOS 14.4 or later)
+- Choose the default tab bar position for new workspaces in **Settings**; saved workspaces keep their own positions
+- Adjust the width of vertical tab bars in **Settings**
+- Choose whether tabs created with **+** or manually added from the window picker go at the end or after the
+  selected tab in **Settings**; automatically added windows stay at the end
 - Clicking a window or its app in the Dock selects its tab
 - **Works across Mac desktops** and with Stage Manager
 - Tab bar on any edge of the workspace, with auto-hide, icon-only or compact tabs, two rows when crowded, and
@@ -91,8 +97,9 @@ open dist/WindowDock.app
 - Browser-style tab commands: sort by app or window name, and release or close tabs to the left, to the right, or
   all others
 - **Windows stay the apps' own windows** and return to their original positions when released or when you quit
-- English, Japanese, Chinese, Korean, and Spanish
-- Automatic updates
+- English, Japanese, Chinese, Korean, and Spanish; choose the app language in **Settings** and restart WindowDock
+- Open WindowDock automatically when you log in, from **Settings**
+- Automatic updates; choose whether to check for, and download and install, updates automatically in **Settings**
 - Free and open source; macOS 13 or later
 
 [MIT License](LICENSE)

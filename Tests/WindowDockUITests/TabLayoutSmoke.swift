@@ -1356,10 +1356,12 @@ enum TabLayoutSmoke {
         let suite = "WindowDockTabBarHideDelaySmoke-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return ["could not create isolated settings"] }
         let settings = TabBarHideDelaySettings(defaults: defaults)
+        let revealSettings = TabBarRevealDelaySettings(defaults: defaults)
         controller.setAutoHideTabs(true)
         defer {
             controller.setAutoHideTabs(false)
             controller.tabBarHideDelay = nil
+            controller.setAutoHiddenTabBarRevealDelay(TabBarRevealDelaySettings.defaultDelay)
             defaults.removePersistentDomain(forName: suite)
         }
 
@@ -1380,13 +1382,37 @@ enum TabLayoutSmoke {
         }
 
         var failures: [String] = []
+        if revealSettings.seconds != TabBarRevealDelaySettings.defaultDelay {
+            failures.append("auto-hidden tab bar reveal delay did not use the 80 ms default")
+        }
+        defaults.set(0.5, forKey: "autoHiddenTabBarRevealDelay")
+        controller.setAutoHiddenTabBarRevealDelay(revealSettings.seconds)
+        var revealStart = ProcessInfo.processInfo.systemUptime + 10
+        controller.updateAutoHiddenTabBar(at: outside, now: revealStart - 1)
+        controller.updateAutoHiddenTabBar(at: edge, now: revealStart)
+        controller.updateAutoHiddenTabBar(at: edge, now: revealStart + 0.49)
+        if controller.isAutoHiddenToolbarVisible {
+            failures.append("auto-hidden tab bar appeared before its configured reveal delay")
+        }
+        controller.updateAutoHiddenTabBar(at: edge, now: revealStart + 0.5)
+        if !controller.isAutoHiddenToolbarVisible {
+            failures.append("auto-hidden tab bar did not appear at its configured reveal delay")
+        }
+        defaults.set(3.01, forKey: "autoHiddenTabBarRevealDelay")
+        if revealSettings.seconds != TabBarRevealDelaySettings.defaultDelay {
+            failures.append("auto-hidden tab bar reveal delay did not reject values above three seconds")
+        }
+        controller.setAutoHiddenTabBarRevealDelay(TabBarRevealDelaySettings.defaultDelay)
+        revealStart += 10
+        controller.updateAutoHiddenTabBar(at: outside, now: revealStart)
+
         func checkTimeout(from start: TimeInterval, delay: TimeInterval, reason: String) {
             if delay > 0 { controller.updateAutoHiddenTabBar(at: outside, now: start + delay - 0.01) }
             if !controller.isAutoHiddenToolbarVisible { failures.append("\(reason): hid before \(delay) s") }
             controller.updateAutoHiddenTabBar(at: outside, now: start + delay + 0.01)
             if controller.isAutoHiddenToolbarVisible { failures.append("\(reason): still visible after \(delay) s") }
         }
-        var start = ProcessInfo.processInfo.systemUptime
+        var start = revealStart + 10
         func checkDelays(pointer: TimeInterval, temporary: TimeInterval) {
             controller.tabBarHideDelay = TabBarHideDelaySettings(defaults: defaults).seconds
             controller.updateAutoHiddenTabBar(at: edge, now: start)
@@ -2084,6 +2110,55 @@ enum TabLayoutSmoke {
             return
         }
         app.setActivationPolicy(hoverOnly ? .prohibited : .accessory)
+        if CommandLine.arguments.contains("--tab-bar-reveal-delay-only") {
+            app.finishLaunching()
+            let controller = WorkspaceController(name: "Tab bar reveal delay smoke")
+            defer {
+                controller.quitting = true
+                controller.window.orderOut(nil)
+            }
+            controller.window.orderFrontRegardless()
+            controller.setAutoHideTabs(true)
+            let edge = NSPoint(x: controller.autoHideHoverFrame.midX, y: controller.autoHideHoverFrame.midY)
+            let outside = NSPoint(x: controller.window.frame.maxX + 80, y: controller.window.frame.maxY - 2)
+            let failures = checkTabBarHideDelay(controller, edge: edge, outside: outside)
+            for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
+            if failures.isEmpty { print("PASS: auto-hidden tab bar reveal and hide delay settings") }
+            exit(failures.isEmpty ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--vertical-tab-width-only") {
+            app.finishLaunching()
+            let suiteName = "WindowDockVerticalTabWidthSmoke.\(UUID().uuidString)"
+            guard let defaults = UserDefaults(suiteName: suiteName) else {
+                fputs("FAIL: could not create isolated defaults for vertical tab width\n", stderr)
+                exit(1)
+            }
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let settings = VerticalTabBarWidthSettings(defaults: defaults)
+            var failures: [String] = []
+            if settings.points != CGFloat(VerticalTabBarWidthSettings.defaultWidth) {
+                failures.append("vertical tab width did not use its default")
+            }
+            if !settings.setPoints(240) || settings.points != 240 {
+                failures.append("vertical tab width setting did not persist")
+            }
+            if settings.setPoints(119) || settings.setPoints(361) || settings.points != 240 {
+                failures.append("vertical tab width accepted a value outside its range")
+            }
+            let controller = WorkspaceController(name: "Vertical tab width smoke")
+            defer {
+                controller.quitting = true
+                controller.window.orderOut(nil)
+            }
+            controller.setTabBarPosition(.left)
+            controller.setVerticalTabBarWidth(settings.points)
+            if controller.verticalTabBarWidth != 240 {
+                failures.append("vertical tab bar did not apply the configured width")
+            }
+            for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
+            if failures.isEmpty { print("PASS: vertical tab bar width setting and range validation") }
+            exit(failures.isEmpty ? 0 : 1)
+        }
         if CommandLine.arguments.contains("--spring-load-only") {
             app.finishLaunching()
             let previous = NSWorkspace.shared.frontmostApplication

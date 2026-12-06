@@ -10,6 +10,14 @@
     <string>AppIcon</string>
     <key>CFBundleName</key>
     <string>WindowDock</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>ja</string>
+        <string>en</string>
+        <string>zh-Hans</string>
+        <string>ko</string>
+        <string>es</string>
+    </array>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -26,6 +34,8 @@
     <string>AaIjRSDW1THbUeGsx4GUoEKoEzmnEFlBCkJFsals1bg=</string>
     <key>SUEnableAutomaticChecks</key>
     <true/>
+    <key>SUAutomaticallyUpdate</key>
+    <false/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>
