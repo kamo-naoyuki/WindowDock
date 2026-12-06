@@ -4653,6 +4653,39 @@ enum WindowSessionSmoke {
             failures.append("the workspaces did not mark each other's windows as on another desktop")
         }
 
+        // Both workspaces hold the pressed window; the original one, listed first, can't follow it on this desktop.
+        primary.managedWindowMoveAction = .follow
+        member.managedWindowMoveAction = .follow
+        let processID = ProcessInfo.processInfo.processIdentifier
+        func memberWindowSample() -> WindowServerWindow {
+            WindowServerWindow(id: 1003, processID: processID, frame: model.windows[2].frame)
+        }
+        var press = ManagedWindowPress()
+        press.windowReceivingClick = { _, _ in 1003 }
+        press.windows = { [memberWindowSample()] }
+        let memberStart = member.window.frame
+        let primaryStart = primary.window.frame
+        press.begin(
+            at: NSPoint(x: memberStart.midX, y: memberStart.midY), reachedWindowDock: false,
+            controllers: group.workspaces
+        )
+        if !member.isTrackingManagedWindowDrag || primary.isTrackingManagedWindowDrag {
+            failures.append("pressing a window on another desktop did not follow it with that desktop's workspace")
+        } else {
+            model.windows[2].frame.origin.x += 40
+            model.windows[2].frame.origin.y += 20
+            member.updateManagedWindowDrag(using: [memberWindowSample()], mouseButtonDown: true)
+            let delta = CGPoint(
+                x: member.window.frame.minX - memberStart.minX, y: member.window.frame.minY - memberStart.minY
+            )
+            if abs(delta.x - 40) > 1 || abs(delta.y + 20) > 1 || primary.window.frame != primaryStart {
+                failures.append("the workspace on another desktop did not follow its dragged window live: \(delta)")
+            }
+        }
+        member.finishManagedWindowDrag()
+        primary.finishManagedWindowDrag()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
         let primaryCells = primary.session.cells
         let memberCells = member.session.cells
         model.focusedWindows.removeAll()

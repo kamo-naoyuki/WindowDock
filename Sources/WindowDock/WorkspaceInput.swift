@@ -157,22 +157,26 @@ struct ManagedWindowPress {
                 .filter { $0 > 0 }.map { CGWindowID($0) }
         })
         guard let windowID = windowReceivingClick(point, excluded) else { return }
-        guard let controller = controllers.first(where: { controller in
+        // Workspaces sharing tabs across desktops all hold the window; only the one on its desktop can follow it.
+        let holding = controllers.filter { controller in
             controller.session.windows.contains {
                 controller.session.access.windowID($0.candidate.element) == windowID
             }
-        })
-        else { return }
+        }
+        guard let first = holding.first else { return }
         do {
             guard let window = try windows().first(where: { $0.id == windowID }) else { return }
             let primaryScreenTop = NSScreen.screens.first?.frame.maxY ?? 0
-            _ = controller.beginManagedWindowDrag(
-                windowServerWindow: window, pressLocation: CGPoint(x: point.x, y: primaryScreenTop - point.y)
-            )
+            let pressLocation = CGPoint(x: point.x, y: primaryScreenTop - point.y)
+            for controller in holding {
+                let began = controller.beginManagedWindowDrag(windowServerWindow: window, pressLocation: pressLocation)
+                if began { return }
+            }
         } catch {
             WindowAccess.logger
                 .error("Could not begin managed-window sampling: \(error.localizedDescription, privacy: .public)")
-            controller.showNotice(.attention(error.localizedDescription))
+            (holding.first { $0.window.isVisible && $0.window.isOnActiveSpace } ?? first)
+                .showNotice(.attention(error.localizedDescription))
         }
     }
 }
