@@ -49,8 +49,8 @@ open dist/WindowDock.app
   ↑ returns to the previously used tab, ↓ opens a new tab, and ↑← / ↑→ switch to the previous and next workspace.
   In the same settings you can turn each action on or off and give it any one- or two-stroke gesture, including
   pane switching, window search, adding or releasing windows, and minimizing or maximizing the workspace.
-  You can also assign gestures to split the current pane left/right or top/bottom, or remove all splits and return
-  to one pane; these three actions have no gesture by default. A right-click without dragging still opens the context
+  You can also assign gestures to pin/unpin a tab or pane, split a pane left/right or top/bottom, or remove all splits
+  and return to one pane; these actions have no gesture by default. A right-click without dragging still opens the context
   menu when you release it. Hold ⌘, ⌥, ⌃ or ⇧ to right-drag inside an app as usual.
 - **Snap a workspace:** Enable **Snap Workspace to Screen Edges** in **Settings**, then drag its title bar to the left
   or right screen edge to fill half the screen, or to the top edge to fill the available screen area. A translucent

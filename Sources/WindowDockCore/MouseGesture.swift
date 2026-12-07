@@ -60,6 +60,8 @@ public enum MouseGestureAction: String, CaseIterable, Codable, Sendable {
     case newTab
     case previousPane
     case nextPane
+    case togglePanePin
+    case toggleTabPin
     case splitPaneHorizontally
     case splitPaneVertically
     case unsplitPanes

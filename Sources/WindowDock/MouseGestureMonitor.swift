@@ -95,6 +95,8 @@ final class MouseGestureMonitor {
         case .newTab: L("新しいタブ")
         case .previousPane: L("前のペイン")
         case .nextPane: L("次のペイン")
+        case .togglePanePin: L("ペインの固定 / 解除")
+        case .toggleTabPin: L("タブの固定 / 解除")
         case .splitPaneHorizontally: L("現在のペインを左右に分割")
         case .splitPaneVertically: L("現在のペインを上下に分割")
         case .unsplitPanes: L("分割を解除")

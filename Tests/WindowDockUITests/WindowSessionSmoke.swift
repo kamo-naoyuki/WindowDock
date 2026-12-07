@@ -7981,6 +7981,55 @@ enum WindowSessionSmoke {
             failures.append("a right-drag with gestures off was held back or acted: \(delivered), \(session.cells)")
         }
 
+        configuration.set(MouseGesture([.right, .up])!, for: .togglePanePin)
+        monitor.configuration = configuration
+        session.setPanePinned(true, at: 0)
+        for pinned in [true, false] {
+            session.activateCell(0)
+            gesture(from: center(rightWindow), by: then(rightward, upward))
+            if session.isPanePinned(1) != pinned || !session.isPanePinned(0) || session.activeCell != 1
+                || session.cells != shown || !delivered.isEmpty
+                || feedback != [hud([.right, .up], .togglePanePin), nil]
+            {
+                failures.append("the pin toggle gesture did not set only its starting pane's pin to \(pinned)")
+            }
+        }
+        session.setPanePinned(false, at: 0)
+        session.activateCell(0)
+        for pinned in [true, false] {
+            controller.performMouseGesture(.togglePanePin, cell: nil)
+            if session.isPanePinned(0) != pinned || session.isPanePinned(1) || session.cells != shown {
+                failures.append("the pin toggle over the tab bar did not set the active pane's pin to \(pinned)")
+            }
+        }
+
+        configuration.set(MouseGesture([.left, .down])!, for: .toggleTabPin)
+        monitor.configuration = configuration
+        session.setPanePinned(true, at: 0)
+        for pinned in [true, false] {
+            session.activateCell(0)
+            gesture(from: center(rightWindow), by: then(leftward, downward))
+            if session.isTabPinned(right) != pinned || session.isTabPinned(left) || !session.isPanePinned(0)
+                || session.activeCell != 1 || session.cells != shown || !delivered.isEmpty
+                || feedback != [hud([.left, .down], .toggleTabPin), nil]
+            {
+                failures.append("the tab pin gesture did not set only its starting tab's pin to \(pinned)")
+            }
+        }
+        session.setPanePinned(false, at: 0)
+        session.activateCell(0)
+        guard let activeTab = session.cells[0] else { return failures + ["the active pane had no tab to pin"] }
+        for pinned in [true, false] {
+            controller.performMouseGesture(.toggleTabPin, cell: nil)
+            if session.isTabPinned(activeTab) != pinned || session.isTabPinned(right) || session.cells != shown {
+                failures.append(
+                    "the tab pin toggle over the tab bar did not affect the active pane's tab: "
+                        + "expected \(pinned), active \(session.activeCell), cells \(session.cells), "
+                        + "active tab \(session.isTabPinned(activeTab)), right \(session.isTabPinned(right))"
+                )
+            }
+        }
+
         configuration.set(MouseGesture([.down, .right])!, for: .splitPaneHorizontally)
         configuration.set(MouseGesture([.down, .left])!, for: .splitPaneVertically)
         configuration.set(MouseGesture([.left, .up])!, for: .unsplitPanes)
@@ -8039,6 +8088,12 @@ enum WindowSessionSmoke {
         controller.performMouseGesture(.unsplitPanes, cell: nil)
         if session.cells != [splitWindow] || session.windows.map(\.id) != tabsBeforeSplitting {
             failures.append("removing splits again from the tab bar changed an already-single pane")
+        }
+        for cell in [0, nil] {
+            controller.performMouseGesture(.togglePanePin, cell: cell)
+            if !session.pinnedCells.isEmpty || session.cells != [splitWindow] {
+                failures.append("the pin toggle pinned or changed an unsplit pane")
+            }
         }
         controller.performMouseGesture(.splitPaneHorizontally, cell: nil)
         if session.cells.count != 2 || chrome.stage.displayedGridSize != WorkspaceGridSize(columns: 2, rows: 1) {
@@ -8893,7 +8948,9 @@ enum WindowSessionSmoke {
         func checkbox(_ action: MouseGestureAction) -> NSButton? {
             checkboxes.first { $0.identifier?.rawValue == action.rawValue }
         }
-        let paneActions: [MouseGestureAction] = [.splitPaneHorizontally, .splitPaneVertically, .unsplitPanes]
+        let paneActions: [MouseGestureAction] = [
+            .splitPaneHorizontally, .splitPaneVertically, .unsplitPanes, .togglePanePin, .toggleTabPin,
+        ]
         func choose(_ gesture: MouseGesture, for action: MouseGestureAction) {
             guard let popup = popup(action), let index = MouseGesture.all.firstIndex(of: gesture) else { return }
             popup.selectItem(withTag: index)
@@ -8943,9 +9000,12 @@ enum WindowSessionSmoke {
               popup(.releaseTab)?.isEnabled == true, popup(.releaseTab)?.titleOfSelectedItem == release.symbol
         else { return ["turning on Release Tab did not give it a free gesture: \(String(describing: saved))"] }
 
-        for (action, direction) in zip(paneActions, [MouseGestureDirection.up, .down, .right]) {
+        let paneStrokes: [[MouseGestureDirection]] = [
+            [.left, .up], [.left, .down], [.left, .right], [.right, .up], [.right, .down],
+        ]
+        for (action, strokes) in zip(paneActions, paneStrokes) {
             checkbox(action)?.performClick(nil)
-            let gesture = MouseGesture([.left, direction])!
+            let gesture = MouseGesture(strokes)!
             choose(gesture, for: action)
             guard saved?.action(for: gesture.strokes) == action, checkbox(action)?.state == .on,
                   popup(action)?.isEnabled == true, popup(action)?.titleOfSelectedItem == gesture.symbol,

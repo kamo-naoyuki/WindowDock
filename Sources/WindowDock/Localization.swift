@@ -432,6 +432,12 @@ private let translations: [String: [String]] = [
     "カスタム": ["Custom", "自定义", "사용자 지정", "Personalizado"],
     "ペイン": ["Pane", "窗格", "패널", "Panel"],
     "ペインを固定": ["Pin Pane", "固定窗格", "패널 고정", "Fijar panel"],
+    "ペインの固定 / 解除": [
+        "Pin / Unpin Pane", "固定 / 取消固定窗格", "패널 고정 / 해제", "Fijar / Desfijar panel",
+    ],
+    "タブの固定 / 解除": [
+        "Pin / Unpin Tab", "固定 / 取消固定标签页", "탭 고정 / 해제", "Fijar / Desfijar pestaña",
+    ],
     "固定中": ["Pinned", "已固定", "고정됨", "Fijado"],
     "音声を再生中": ["Playing audio", "正在播放音频", "오디오 재생 중", "Reproduciendo audio"],
     "別のデスクトップにあります": [

@@ -2406,8 +2406,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         return cell.map(target)
     }
 
-    /// Performs a gesture's action on the pane it was made over, or the active pane over the tab bar. Layout actions
-    /// also target pinned panes; tab actions leave pins unchanged. Application-wide actions are left to the caller.
+    /// Performs a gesture's action on the pane it was made over, or the active pane over the tab bar. Layout and pin
+    /// actions and pin toggles also target pinned panes. Application-wide actions go to the caller.
     func performMouseGesture(_ action: MouseGestureAction, cell: Int?) {
         guard !suspended, !quitting, picker == nil else { return }
         switch action {
@@ -2417,7 +2417,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         default: break
         }
         let actsOnPinnedPane = action == .splitPaneHorizontally || action == .splitPaneVertically
-            || action == .unsplitPanes
+            || action == .unsplitPanes || action == .togglePanePin || action == .toggleTabPin
         if let cell, session.cells.indices.contains(cell), actsOnPinnedPane || !session.isPanePinned(cell) {
             session.activateCell(cell)
         }
@@ -2428,6 +2428,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         case .newTab: newTab()
         case .previousPane: _ = activateAdjacentPane(-1)
         case .nextPane: _ = activateAdjacentPane(1)
+        case .togglePanePin: session.setPanePinned(!session.isPanePinned(session.activeCell), at: session.activeCell)
+        case .toggleTabPin:
+            let tabID = session.activeGroupID ?? session.cells[session.activeCell]
+            if let tabID { session.setTabPinned(!session.isTabPinned(tabID), for: tabID) }
         case .splitPaneHorizontally: splitPane(at: session.activeCell, axis: .horizontal)
         case .splitPaneVertically: splitPane(at: session.activeCell, axis: .vertical)
         case .unsplitPanes: session.setGrid(.single)

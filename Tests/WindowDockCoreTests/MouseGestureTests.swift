@@ -68,6 +68,8 @@ final class MouseGestureTests: XCTestCase {
             ("splitPaneHorizontally", [.down, .right]),
             ("splitPaneVertically", [.down, .left]),
             ("unsplitPanes", [.left, .up]),
+            ("togglePanePin", [.right, .up]),
+            ("toggleTabPin", [.right, .down]),
         ]
         let older = Data(#"{"isEnabled":true,"bindings":{"nextTab":["right"]}}"#.utf8)
         var configuration = try JSONDecoder().decode(MouseGestureConfiguration.self, from: older)
