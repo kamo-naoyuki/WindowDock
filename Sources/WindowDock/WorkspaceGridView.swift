@@ -56,7 +56,8 @@ final class WorkspaceGridView: NSView {
     /// Called when the user moves a preset grid's divider or equalizes its tracks.
     var onGridWeightsChange: ((GridWeights) -> Void)?
     var menuForPane: ((Int) -> NSMenu?)?
-    let dividerThickness = PaneLayout.dividerThickness
+    private(set) var dividerThickness = PaneLayout.dividerThickness
+    var equalizesOnDividerDoubleClick = true
     private var columnWeights: [CGFloat] = [1]
     private var rowWeights: [CGFloat] = [1]
     private var columnMinimums: [CGFloat] = [0]
@@ -126,6 +127,12 @@ final class WorkspaceGridView: NSView {
     func setActiveCell(_ index: Int) {
         activeCell = min(max(0, index), max(0, areas.count - 1))
         updatePaneIndicators()
+    }
+
+    func setDividerThickness(_ thickness: CGFloat) {
+        guard thickness.isFinite, thickness >= 0, thickness != dividerThickness else { return }
+        dividerThickness = thickness
+        layoutCells()
     }
 
     func setPaneIndicators(switchTargetCell: Int?, pinnedCells: Set<Int>) {
@@ -355,7 +362,7 @@ final class WorkspaceGridView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if let customLayout {
             guard let divider = nestedDividers.first(where: { $0.frame.contains(point) }) else { return }
-            if event.clickCount == 2 {
+            if event.clickCount == 2, equalizesOnDividerDoubleClick {
                 equalize(.custom(path: divider.path))
                 return
             }
@@ -382,7 +389,7 @@ final class WorkspaceGridView: NSView {
             abs(point.y - (areas[$0 * gridSize.columns].frame.minY - dividerThickness / 2)) <= dividerThickness / 2
         }
         guard column != nil || row != nil else { return }
-        if event.clickCount == 2 {
+        if event.clickCount == 2, equalizesOnDividerDoubleClick {
             if column != nil { equalize(.grid(axis: .horizontal)) }
             if row != nil { equalize(.grid(axis: .vertical)) }
             return

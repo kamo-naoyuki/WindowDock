@@ -68,7 +68,8 @@ open dist/WindowDock.app
 - **Tabs for windows from any app**, mixed freely in one tab bar
 - **Move, resize, maximize, or snap the workspace** and its windows together
 - Move a tabbed window directly to move the whole workspace with it or put the window back in its pane
-- **Split panes up to 4×4**, including nested splits; drag dividers to resize and double-click to equalize
+- **Split panes up to 4×4**, including nested splits; drag dividers to resize and double-click to equalize. Turn off
+  double-click equalizing or adjust the divider width in **Settings**
 - **Combine shown panes into one tab** and return to the same split later
 - **Pin a pane** to keep it in view while switching tabs; pin tabs to the front of the tab bar
 - **Multiple workspaces:** rename, merge, move tabs between them, or drag a tab out to start a new one
@@ -85,7 +86,7 @@ open dist/WindowDock.app
   in **Settings**. Scroll over the tab bar to switch tabs (optional) and Shift-scroll to reorder them.
 - Hold a dragged file or text over a tab to switch to that window and drop it there
 - **Audio indicators on tabs**, including window-level detection in Chrome and other Chromium browsers
-  (macOS 14.4 or later)
+  (macOS 14.4 or later); turn them off in **Settings**
 - Choose the default tab bar position for new workspaces in **Settings**; saved workspaces keep their own positions
 - Adjust the width of vertical tab bars in **Settings**
 - Choose whether tabs created with **+** or manually added from the window picker go at the end or after the

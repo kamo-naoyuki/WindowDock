@@ -75,6 +75,8 @@ final class WindowSession {
     private var previousSelectedID: UUID?
     private var pinnedTabIDs: Set<UUID> = []
     var newTabInsertionPosition = NewTabInsertionPosition.end
+    /// The gap the panes leave between them, matching the workspace's grid view.
+    var paneDividerThickness = PaneLayout.dividerThickness
     /// Combined tabs. Each keeps the pane state it shows; the live panes are the state of `activeGroupID`.
     /// A window belongs to at most one combined tab: the one whose panes show it.
     private var paneGroups: [UUID: PaneState] = [:]
@@ -453,11 +455,12 @@ final class WindowSession {
             let bounds = currentTargets().values.reduce(CGRect.null) { $0.union($1) }
             let sizes = minimums(for: result.assignments)
             guard !bounds.isNull,
-                  let minimum = split.minimumSize(sizes, dividerThickness: PaneLayout.dividerThickness)
+                  let minimum = split.minimumSize(sizes, dividerThickness: paneDividerThickness)
             else { return .failure(.layout) }
             if minimum.width > bounds.width || minimum.height > bounds.height {
                 let ids = split.minimumSizeBlockers(
-                    in: bounds, paneMinimums: sizes, windowMinimums: minimumSizes, assignments: result.assignments
+                    in: bounds, paneMinimums: sizes, windowMinimums: minimumSizes, assignments: result.assignments,
+                    dividerThickness: paneDividerThickness
                 )
                 guard let apps = constraintAppNames(for: ids) else { return .failure(.layout) }
                 return .failure(.minimumSize(apps: apps))
@@ -1802,7 +1805,8 @@ final class WindowSession {
                 let blockers = paneLayout.minimumSizeBlockers(
                     in: currentTargets().values.reduce(.null) { $0.union($1) },
                     paneMinimums: minima, windowMinimums: minimumSizes, assignments: assignments,
-                    sharedTracks: customLayout == nil ? (gridSize.columns, gridSize.rows) : nil
+                    sharedTracks: customLayout == nil ? (gridSize.columns, gridSize.rows) : nil,
+                    dividerThickness: paneDividerThickness
                 )
                 rejectedWindows = blockers.isEmpty ? retryingWindows : blockers
                 collapseAfterConstraintFailure()

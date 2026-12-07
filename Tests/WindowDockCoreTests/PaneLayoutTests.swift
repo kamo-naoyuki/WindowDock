@@ -163,6 +163,21 @@ final class PaneLayoutTests: XCTestCase {
         ).isEmpty)
     }
 
+    func testSplitBlockersLeaveRoomForTheConfiguredDivider() {
+        let layout = PaneLayout.split(axis: .horizontal, weights: [1, 1], children: [.pane, .pane])
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
+        let minimum = CGSize(width: 496, height: 0)
+        let windows = ["left": minimum, "right": minimum]
+        let assignments = ["left": 0, "right": 1]
+        XCTAssertTrue(layout.minimumSizeBlockers(
+            in: bounds, paneMinimums: [0: minimum, 1: minimum], windowMinimums: windows, assignments: assignments
+        ).isEmpty)
+        XCTAssertFalse(layout.minimumSizeBlockers(
+            in: bounds, paneMinimums: [0: minimum, 1: minimum], windowMinimums: windows, assignments: assignments,
+            dividerThickness: 24
+        ).isEmpty)
+    }
+
     func testSplitAndClosePreserveTabsAndRemapNestedSibling() throws {
         let split = try XCTUnwrap(
             PaneReflow.split(

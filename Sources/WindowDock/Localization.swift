@@ -183,6 +183,29 @@ private let translations: [String: [String]] = [
         "Snap Workspace to Screen Edges", "将工作区吸附到屏幕边缘", "워크스페이스를 화면 가장자리에 맞추기",
         "Ajustar el espacio de trabajo a los bordes de la pantalla",
     ],
+    "ペインの境界をダブルクリックして均等にする": [
+        "Double-Click Pane Dividers to Equalize Panes", "双击窗格分隔线使窗格等分",
+        "패널 경계를 두 번 클릭하여 패널 크기 균등하게 하기",
+        "Hacer doble clic en los divisores para igualar los paneles",
+    ],
+    "音声を再生中のタブにスピーカーを表示する": [
+        "Show Speaker on Tabs Playing Audio", "在正在播放音频的标签页上显示扬声器",
+        "오디오 재생 중인 탭에 스피커 표시", "Mostrar un altavoz en las pestañas que reproducen audio",
+    ],
+    "ペインの境界の幅（ポイント）": [
+        "Pane Divider Width (Points)", "窗格分隔线宽度（点）", "패널 경계 너비(포인트)",
+        "Ancho de los divisores de paneles (puntos)",
+    ],
+    "2〜32ポイントで設定できます。空欄で保存すると既定値 %@ ポイントに戻ります。": [
+        "Choose 2–32 points. Leave blank to restore the default of %@ points.",
+        "可设置为 2–32 点。留空保存可恢复默认值 %@ 点。",
+        "2~32포인트로 설정할 수 있습니다. 비워 두고 저장하면 기본값 %@포인트로 돌아갑니다.",
+        "Elige entre 2 y 32 puntos. Déjalo vacío para volver al valor predeterminado de %@ puntos.",
+    ],
+    "2〜32の整数で入力してください。": [
+        "Enter a whole number from 2 to 32.", "请输入 2 到 32 之间的整数。",
+        "2~32 사이의 정수를 입력하세요.", "Introduce un número entero entre 2 y 32.",
+    ],
     "0〜3秒で設定できます。空欄で保存すると既定値 %@ 秒に戻ります。": [
         "Enter 0–3 seconds. Leave blank to restore the default of %@ seconds.",
         "请输入 0–3 秒。留空保存可恢复默认值 %@ 秒。",

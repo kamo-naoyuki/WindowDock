@@ -158,8 +158,11 @@ enum WorkspaceBackgroundSmoke {
             let defaultTabPositionOnly = CommandLine.arguments.contains("--default-tab-position-only")
             let mouseGestureOnly = CommandLine.arguments.contains("--mouse-gesture-only")
             let languageSettingsOnly = CommandLine.arguments.contains("--language-settings-only")
+            let paneDividerWidthOnly = CommandLine.arguments.contains("--pane-divider-width-only")
             let failures: [String]
-            if languageSettingsOnly {
+            if paneDividerWidthOnly {
+                failures = WindowSessionSmoke.runPaneDividerWidthChecks()
+            } else if languageSettingsOnly {
                 failures = WindowSessionSmoke.runApplicationLanguageSettingsChecks()
             } else if mouseGestureOnly {
                 failures = WindowSessionSmoke.runMouseGestureChecks()
@@ -260,7 +263,9 @@ enum WorkspaceBackgroundSmoke {
             }
             if failures.isEmpty {
                 print(
-                    languageSettingsOnly
+                    paneDividerWidthOnly
+                        ? "PASS: pane divider width setting, range validation, applied gap and double-click target"
+                        : languageSettingsOnly
                         ? "PASS: application language preference, persistence, and system fallback"
                         : mouseGestureOnly
                         ? "PASS: mouse gestures and their actions, replayed right clicks and pass-through presses"

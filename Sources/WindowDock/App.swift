@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let tabBarHideDelaySettings = TabBarHideDelaySettings()
     private let tabBarRevealDelaySettings = TabBarRevealDelaySettings()
     private let verticalTabBarWidthSettings = VerticalTabBarWidthSettings()
+    private let paneDividerWidthSettings = PaneDividerWidthSettings()
     private let tabPreviewSettings = TabPreviewSettings()
     private let tabHoverSwitchDelaySettings = TabHoverSwitchDelaySettings()
     private let newWorkspaceTabBarPositionSettings = NewWorkspaceTabBarPositionSettings()
@@ -176,6 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Setting.tabHoverPreview.rawValue: true,
             Setting.expandedWindowSearch.rawValue: false,
             Setting.snapWorkspaceToEdges.rawValue: true,
+            Setting.equalizePanesOnDividerDoubleClick.rawValue: true,
+            Setting.showTabAudioIndicators.rawValue: true,
             Setting.returnFullScreenWindows.rawValue: false,
             Setting.deleteEmptyWorkspaces.rawValue: false,
             Setting.selectAutomaticallyAddedTabs.rawValue: true,
@@ -351,6 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case tabHoverPreview
         case expandedWindowSearch
         case snapWorkspaceToEdges
+        case equalizePanesOnDividerDoubleClick
+        case showTabAudioIndicators
         case returnFullScreenWindows = "returnFullScreenWindowsToPanes"
         case deleteEmptyWorkspaces = "deleteEmptyWorkspaces"
         case selectAutomaticallyAddedTabs
@@ -360,7 +365,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
                  .wrapCrowdedTabs, .showTabIconsOnly, .compactTabBar, .switchTabsOnHover, .expandedWindowSearch: false
             case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs,
-                 .switchTabsOnScroll, .tabHoverPreview, .snapWorkspaceToEdges: true
+                 .switchTabsOnScroll, .tabHoverPreview, .snapWorkspaceToEdges, .equalizePanesOnDividerDoubleClick,
+                 .showTabAudioIndicators: true
             }
         }
     }
@@ -492,6 +498,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for controller in allControllers { controller.setShowsTabHoverPreview(enabled) }
         case .snapWorkspaceToEdges:
             for controller in allControllers { controller.setSnapsToScreenEdges(enabled) }
+        case .equalizePanesOnDividerDoubleClick:
+            for controller in allControllers { controller.setEqualizesPanesOnDividerDoubleClick(enabled) }
+        case .showTabAudioIndicators:
+            for controller in allControllers { controller.setShowsAudioIndicators(enabled) }
         case .selectAutomaticallyAddedTabs:
             autoGrouping.selectsAddedWindows = enabled
         case .expandedWindowSearch:
@@ -731,6 +741,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (.switchTabsOnScroll, "スクロールでタブを切り替える"),
             (.tabHoverPreview, "タブにカーソルを合わせるとプレビューを表示する"),
             (.snapWorkspaceToEdges, "ワークスペースを画面端にスナップする"),
+            (.equalizePanesOnDividerDoubleClick, "ペインの境界をダブルクリックして均等にする"),
+            (.showTabAudioIndicators, "音声を再生中のタブにスピーカーを表示する"),
             (.expandedWindowSearch, "ウィンドウ検索に未登録のウィンドウとアプリを含める"),
         ]
         for (setting, title) in settings {
@@ -787,6 +799,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(
             withTitle: L("縦タブバーの幅（ポイント）") + "…",
             action: #selector(editVerticalTabBarWidth),
+            keyEquivalent: ""
+        ).target = self
+        menu.addItem(
+            withTitle: L("ペインの境界の幅（ポイント）") + "…",
+            action: #selector(editPaneDividerWidth),
             keyEquivalent: ""
         ).target = self
         menu.addItem(
@@ -951,6 +968,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard verticalTabBarWidthSettings.edit() else { return }
         let width = verticalTabBarWidthSettings.points
         for controller in allControllers { controller.setVerticalTabBarWidth(width) }
+    }
+
+    @objc private func editPaneDividerWidth() {
+        guard paneDividerWidthSettings.edit() else { return }
+        let width = paneDividerWidthSettings.points
+        for controller in allControllers { controller.setPaneDividerWidth(width) }
     }
 
     @objc private func editTabPreviewDelay() {
@@ -1143,6 +1166,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.setSwitchesTabsOnHover(isSettingEnabled(.switchTabsOnHover))
         controller.setSwitchesTabsOnScroll(isSettingEnabled(.switchTabsOnScroll))
         controller.setSnapsToScreenEdges(isSettingEnabled(.snapWorkspaceToEdges))
+        controller.setEqualizesPanesOnDividerDoubleClick(isSettingEnabled(.equalizePanesOnDividerDoubleClick))
+        controller.setShowsAudioIndicators(isSettingEnabled(.showTabAudioIndicators))
+        controller.setPaneDividerWidth(paneDividerWidthSettings.points)
         controller.setTabHoverSwitchDelay(tabHoverSwitchDelaySettings.seconds)
         controller.setShowsTabHoverPreview(isSettingEnabled(.tabHoverPreview))
         controller.setTabHoverPreviewDelay(tabPreviewSettings.seconds)

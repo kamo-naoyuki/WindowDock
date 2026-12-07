@@ -197,7 +197,7 @@ public indirect enum PaneLayout: Codable, Equatable {
     /// Windows whose own minimum would still be violated after distributing the available space.
     public func minimumSizeBlockers<ID: Hashable>(
         in bounds: CGRect, paneMinimums: [Int: CGSize], windowMinimums: [ID: CGSize], assignments: [ID: Int],
-        sharedTracks: (columns: Int, rows: Int)? = nil
+        sharedTracks: (columns: Int, rows: Int)? = nil, dividerThickness: CGFloat = PaneLayout.dividerThickness
     ) -> Set<ID> {
         var sizes = paneMinimums
         if let (columns, rows) = sharedTracks {
@@ -209,7 +209,8 @@ public indirect enum PaneLayout: Codable, Equatable {
                 sizes[cell] = CGSize(width: tracks.columns[cell % columns], height: tracks.rows[cell / columns])
             }
         }
-        guard let panes = geometry(in: bounds, minimums: sizes)?.panes else { return [] }
+        guard let panes = geometry(in: bounds, minimums: sizes, dividerThickness: dividerThickness)?.panes
+        else { return [] }
         return Set(windowMinimums.compactMap { id, size in
             let cell = assignments[id] ?? 0
             guard panes.indices.contains(cell), size.width > panes[cell].width || size.height > panes[cell].height

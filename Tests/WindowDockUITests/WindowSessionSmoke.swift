@@ -1067,6 +1067,13 @@ enum WindowSessionSmoke {
             failures.append("rendering a tab synchronously registered a browser observer")
         }
         expect([true, false, false], "while one browser window plays")
+        controller.setShowsAudioIndicators(false)
+        expect([false, false, false], "after turning tab speakers off", wait: false)
+        audio.refresh()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        expect([false, false, false], "after a playback refresh with tab speakers off", wait: false)
+        controller.setShowsAudioIndicators(true)
+        expect([true, false, false], "after turning tab speakers back on")
         let beforeRefresh = reads
         audio.refresh()
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
@@ -1344,6 +1351,8 @@ enum WindowSessionSmoke {
             )!
             NSApp.postEvent(up, atStart: false)
             chrome.stage.mouseDown(with: down)
+            // An equalizing double-click leaves the release queued; a later drag must not track it.
+            _ = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
         }
         for title in ["左右に分割", "左右に分割", "上下に分割", "上下に分割"] {
             let count = controller.session.cells.count
@@ -1469,6 +1478,16 @@ enum WindowSessionSmoke {
         }
         controller.session.setCustomLayout(uneven)
         chrome.layoutSubtreeIfNeeded()
+        controller.setEqualizesPanesOnDividerDoubleClick(false)
+        if let innerDivider = uneven.geometry(in: chrome.stage.bounds)?.dividers.first(where: { $0.path == [0] }) {
+            doubleClickStagePoint(NSPoint(x: innerDivider.frame.midX, y: innerDivider.frame.midY))
+            if controller.session.customLayout == expectedInner {
+                failures.append("double-clicking a nested divider equalized it with the setting off")
+            }
+        }
+        controller.setEqualizesPanesOnDividerDoubleClick(true)
+        controller.session.setCustomLayout(uneven)
+        chrome.layoutSubtreeIfNeeded()
         if let innerDivider = uneven.geometry(in: chrome.stage.bounds)?.dividers.first(where: { $0.path == [0] }) {
             doubleClickStagePoint(NSPoint(x: innerDivider.frame.midX, y: innerDivider.frame.midY))
             if controller.session.customLayout != expectedInner {
@@ -1487,6 +1506,12 @@ enum WindowSessionSmoke {
             x: (chrome.gridAreas[0].frame.maxX + chrome.gridAreas[1].frame.minX) / 2,
             y: chrome.stage.bounds.midY
         )
+        controller.setEqualizesPanesOnDividerDoubleClick(false)
+        doubleClickStagePoint(gridDividerPoint)
+        if abs(chrome.gridAreas[0].frame.width - chrome.gridAreas[1].frame.width) <= 0.5 {
+            failures.append("double-clicking a regular grid divider equalized its columns with the setting off")
+        }
+        controller.setEqualizesPanesOnDividerDoubleClick(true)
         doubleClickStagePoint(gridDividerPoint)
         if abs(chrome.gridAreas[0].frame.width - chrome.gridAreas[1].frame.width) > 0.5 {
             failures.append("double-clicking a regular grid divider did not equalize its columns")
@@ -1536,6 +1561,84 @@ enum WindowSessionSmoke {
                 || menu(for: pane)?.item(withTitle: equalizeTitle)?.isEnabled != false {
                 failures.append("equalizing \(size) changed the preset or assignments, or left the action enabled")
             }
+        }
+        return failures
+    }
+
+    static func runPaneDividerWidthChecks() -> [String] {
+        let suite = "WindowDock.PaneDividerWidthSmoke.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return ["pane divider width fixture could not create isolated defaults"]
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var failures: [String] = []
+        let settings = PaneDividerWidthSettings(defaults: defaults)
+        if settings.points != PaneLayout.dividerThickness {
+            failures.append("pane divider width did not default to \(PaneLayout.dividerThickness) points")
+        }
+        if !settings.setPoints(20) || settings.points != 20 {
+            failures.append("pane divider width setting did not persist")
+        }
+        if settings.setPoints(1) || settings.setPoints(33) || settings.points != 20 {
+            failures.append("pane divider width accepted a value outside its range")
+        }
+
+        let model = Model(windowCount: 2)
+        let controller = WorkspaceController(name: "Pane divider width", access: access(for: model))
+        defer {
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView else {
+            return failures + ["pane divider width fixture could not find its chrome"]
+        }
+        controller.window.setFrame(NSRect(x: 120, y: 140, width: 1000, height: 600), display: false)
+        controller.session.add(
+            model.windows.map {
+                WindowCandidate(element: $0.element, application: .current, title: "Pane divider width probe")
+            }
+        )
+        controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        chrome.layoutSubtreeIfNeeded()
+        controller.syncIfVisible()
+        func paneGap() -> CGFloat { chrome.gridAreas[1].frame.minX - chrome.gridAreas[0].frame.maxX }
+        func windowGap() -> CGFloat {
+            let frames = model.windows.map(\.frame).sorted { $0.minX < $1.minX }
+            return frames[1].minX - frames[0].maxX
+        }
+        if abs(paneGap() - PaneLayout.dividerThickness) > 0.5 {
+            failures.append("the default pane divider was \(paneGap()) points wide")
+        }
+        let defaultWindowGap = windowGap()
+        controller.setPaneDividerWidth(settings.points)
+        chrome.layoutSubtreeIfNeeded()
+        if abs(paneGap() - 20) > 0.5 || controller.paneDividerWidth != 20 {
+            failures.append("the configured pane divider was \(paneGap()) points wide instead of 20")
+        }
+        if abs(windowGap() - defaultWindowGap - (20 - PaneLayout.dividerThickness)) > 0.5 {
+            failures.append("windows did not follow the wider divider: gap \(defaultWindowGap) → \(windowGap())")
+        }
+        controller.setPaneDividerWidth(1)
+        if controller.paneDividerWidth != 20 {
+            failures.append("a workspace applied a pane divider width outside the range")
+        }
+
+        guard chrome.stage.resizePaneBoundary(at: 0, edge: .right, by: 80) else {
+            return failures + ["pane divider width fixture could not make its panes uneven"]
+        }
+        chrome.layoutSubtreeIfNeeded()
+        // Past the default divider, but still on the wider one.
+        let location = chrome.stage.convert(
+            NSPoint(x: chrome.gridAreas[0].frame.maxX + 16, y: chrome.stage.bounds.midY), to: nil
+        )
+        let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: location, modifierFlags: [], timestamp: 0,
+            windowNumber: controller.window.windowNumber, context: nil,
+            eventNumber: 4, clickCount: 2, pressure: 1
+        )!
+        chrome.stage.mouseDown(with: down)
+        if abs(chrome.gridAreas[0].frame.width - chrome.gridAreas[1].frame.width) > 0.5 {
+            failures.append("double-clicking the wider divider did not equalize the panes")
         }
         return failures
     }

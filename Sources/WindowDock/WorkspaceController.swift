@@ -217,6 +217,12 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// Whether another workspace already manages the candidate window.
     var isRegisteredElsewhere: ((WindowCandidate) -> Bool)?
     private let audio: AudioPlaybackMonitor
+    /// Off, tabs ask the monitor nothing, so it doesn't read browser tab strips for them either.
+    private(set) var showsAudioIndicators = true
+
+    private func isPlayingAudio(_ candidate: WindowCandidate) -> Bool {
+        showsAudioIndicators && audio.isPlaying(candidate)
+    }
 
     init(name: String, access: WindowAccessClient = WindowAccessClient(), audio: AudioPlaybackMonitor? = nil) {
         self.name = name
@@ -850,7 +856,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 + (session.windowsOnOtherSpaces.contains($0) ? " · " + L("別のデスクトップにあります") : "")
         }
         let playingAudio = members.contains { id in
-            session.managedByID[id].map { audio.isPlaying($0.candidate) } ?? false
+            session.managedByID[id].map { isPlayingAudio($0.candidate) } ?? false
         }
         let active = session.activeGroupID == group
         return WorkspaceTabItem(
@@ -886,7 +892,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let title = tabTitle(id)
         let pinned = cell.map { session.isPanePinned($0) } ?? false
         let tabPinned = session.isTabPinned(id)
-        let playingAudio = candidate.map { audio.isPlaying($0) } ?? false
+        let playingAudio = candidate.map(isPlayingAudio) ?? false
         let onOtherSpace = session.windowsOnOtherSpaces.contains(id)
         return WorkspaceTabItem(
             id: id,
@@ -908,7 +914,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     /// Reconfigures the tabs in place: `renderTabs` would end a tab drag and scroll to the selected tab.
     @objc private func audioPlaybackChanged() {
-        guard !quitting else { return }
+        guard !quitting, showsAudioIndicators else { return }
         workspace.updateTabs(tabItems())
     }
 
@@ -2246,6 +2252,34 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     func setSnapsToScreenEdges(_ enabled: Bool) {
         workspace.snapsToScreenEdges = enabled
+    }
+
+    func setEqualizesPanesOnDividerDoubleClick(_ enabled: Bool) {
+        workspace.stage.equalizesOnDividerDoubleClick = enabled
+    }
+
+    var paneDividerWidth: CGFloat { workspace.stage.dividerThickness }
+
+    func setPaneDividerWidth(_ width: CGFloat) {
+        guard width.isFinite,
+              width >= CGFloat(PaneDividerWidthSettings.pointRange.lowerBound),
+              width <= CGFloat(PaneDividerWidthSettings.pointRange.upperBound)
+        else {
+            WindowAccess.logger.error("Invalid pane divider width: \(width, privacy: .public)")
+            return
+        }
+        guard workspace.stage.dividerThickness != width else { return }
+        session.paneDividerThickness = width
+        workspace.stage.setDividerThickness(width)
+        workspace.layoutSubtreeIfNeeded()
+        syncIfVisible()
+    }
+
+    func setShowsAudioIndicators(_ enabled: Bool) {
+        guard showsAudioIndicators != enabled else { return }
+        showsAudioIndicators = enabled
+        guard !quitting else { return }
+        workspace.updateTabs(tabItems())
     }
 
     func tabBarPositionMenu() -> NSMenu {
