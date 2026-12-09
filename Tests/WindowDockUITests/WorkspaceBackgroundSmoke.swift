@@ -1586,7 +1586,7 @@ enum WorkspaceBackgroundSmoke {
             failures.append("a crowded \(tab.select.frame.width)pt tab gave its app icon's place to a speaker")
         }
 
-        // Narrow tabs have room for the speaker but not for an ellipsis; no sliver of the title may remain.
+        // Narrow tabs have room for the speaker but not for legible text.
         let smallIcon = icon.copy() as? NSImage
         smallIcon?.size = NSSize(width: 16, height: 16)
         for width: CGFloat in [40, 44] {
@@ -1594,7 +1594,7 @@ enum WorkspaceBackgroundSmoke {
             button.isBordered = false
             button.alignment = .left
             button.imageHugsTitle = true
-            button.lineBreakMode = .byTruncatingTail
+            button.lineBreakMode = .byClipping
             button.font = .systemFont(ofSize: 12, weight: .semibold)
             button.image = smallIcon
             button.imagePosition = .imageLeading

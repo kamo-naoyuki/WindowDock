@@ -500,13 +500,6 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     var showsTabIconsOnly = false {
         didSet { if showsTabIconsOnly != oldValue { refreshTabAppearance() } }
     }
-    var hidesTabCloseButtons = false {
-        didSet {
-            guard hidesTabCloseButtons != oldValue else { return }
-            hideWindowDropTarget()
-            refreshTabAppearance()
-        }
-    }
     /// Tighter tabs without the workspace name; the controls after the tabs appear from a handle at the end.
     var compactTabBar = false {
         didSet { if compactTabBar != oldValue { applyCompactTabBar() } }
@@ -1196,7 +1189,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         updatingTabWidths = true
         defer { updatingTabWidths = false }
 
-        let fixedGroupWidth = metrics.chromeWidth(showsClose: !hidesTabCloseButtons)
+        let fixedGroupWidth = metrics.chromeWidth(showsClose: true)
         if tabBarPosition.isVertical {
             setSecondRow(nil)
             let verticalContentWidth = verticalTabBarWidth - 10 - fixedGroupWidth
@@ -1719,11 +1712,11 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         if windowDropPreview == nil {
             endCloseSizing()
             let label = title.flatMap { $0.isEmpty ? nil : $0 } ?? application?.localizedName ?? L("ウィンドウを追加")
-            let button = NSButton(title: label, target: nil, action: nil)
+            let button = WorkspaceTabButton(title: label, target: nil, action: nil)
             button.alignment = .left
             button.isBordered = false
             button.font = .systemFont(ofSize: 12)
-            button.lineBreakMode = .byTruncatingTail
+            button.lineBreakMode = .byClipping
             if let icon = application?.icon?.copy() as? NSImage {
                 icon.size = NSSize(width: 16, height: 16)
                 button.image = icon
@@ -1731,14 +1724,11 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                 button.imageHugsTitle = true
             }
             let preview = WorkspaceTabGroup(views: [button])
-            if !hidesTabCloseButtons {
-                preview.addArrangedSubview(Self.makeButton(symbol: "xmark", title: L("ウィンドウを追加"),
-                                                           width: TabBarMetrics.closeWidth))
-            }
             preview.isFloating = true
             preview.spacing = metrics.titleSpacing
             preview.edgeInsets = NSEdgeInsets(
-                top: 0, left: metrics.leadingInset, bottom: 0, right: metrics.trailingInset
+                top: 0, left: metrics.leadingInset, bottom: 0,
+                right: metrics.trailingInset + metrics.titleSpacing + TabBarMetrics.closeWidth
             )
             preview.wantsLayer = true
             preview.layer?.cornerRadius = 7
@@ -2554,7 +2544,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             let onlyRemoved = !ids.isEmpty && ids == oldIDs.filter(remaining.contains) && ids.count < oldIDs.count
             // Closing the rightmost tab resizes at once, which slides the new last × under the pointer.
             let removedLast = oldIDs.last.map { !remaining.contains($0) } == true
-            if onlyRemoved, !removedLast, !hidesTabCloseButtons, pointerInToolbar, !tabBarPosition.isVertical,
+            if onlyRemoved, !removedLast, pointerInToolbar, !tabBarPosition.isVertical,
                dragSource == nil, windowDropPreview == nil {
                 if closeSizing == nil {
                     // Keep the scroll range and the name width as well as the slots: either could move the next ×.
@@ -2699,7 +2689,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         select.isBordered = false
         select.alignment = .left
         select.imageHugsTitle = true
-        select.lineBreakMode = .byTruncatingTail
+        select.lineBreakMode = .byClipping
         let pin = NSImageView()
         pin.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: L("固定中"))
         pin.contentTintColor = .controlAccentColor
@@ -2711,7 +2701,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         )
         let group = WorkspaceTabGroup(views: [select, close])
         group.detachesHiddenViews = true
-        group.onHover = { [weak self] isHovering in self?.onTabHover?(id, isHovering) }
+        // Keep the slot even when the × is invisible, so adjacent tabs and repeated closes never move on hover.
+        close.alphaValue = 0
+        group.onHover = { [weak self] isHovering in
+            close.alphaValue = isHovering ? 1 : 0
+            self?.onTabHover?(id, isHovering)
+        }
         group.onSpringLoad = { [weak select] in
             guard let select, let action = select.action else { return }
             select.sendAction(action, to: select.target)
@@ -2807,7 +2802,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         // Assigning NSButton.title again would switch its cell out of image-only mode.
         tab.close.toolTip = closeTitle
         tab.close.setAccessibilityLabel(closeTitle)
-        tab.close.isHidden = hidesTabCloseButtons || item.tabPinned
+        tab.close.isHidden = item.tabPinned
         let showsPin = item.pinned
         tab.pin.isHidden = !showsPin
         tab.pin.toolTip = L("固定中")

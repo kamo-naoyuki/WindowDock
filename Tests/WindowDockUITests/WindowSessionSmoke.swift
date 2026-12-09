@@ -888,21 +888,33 @@ enum WindowSessionSmoke {
               let longCell = longTab.cell as? WorkspaceTabButtonCell,
               let bitmap = longTab.bitmapImageRepForCachingDisplay(in: longTab.bounds)
         else { return failures + ["the combine button could not combine windows with long names"] }
-        longTab.cacheDisplay(in: longTab.bounds, to: bitmap)
-        let drawnTitle = longCell.drawnTitle ?? NSAttributedString()
-        var drawnIcons = 0
-        drawnTitle.enumerateAttribute(.attachment, in: NSRange(location: 0, length: drawnTitle.length)) { value, _, _ in
-            if (value as? NSTextAttachment)?.image != nil { drawnIcons += 1 }
+        // Distinct icons mark the two name slots in the rendered tab.
+        longCell.combinedWindows = longCell.combinedWindows.enumerated().map { index, member in
+            (member.name, member.icon.map { _ in
+                NSImage(size: NSSize(width: 14, height: 14), flipped: false) { rect in
+                    (index == 0 ? NSColor.red : .blue).setFill()
+                    rect.fill()
+                    return true
+                }
+            })
         }
-        let drawn = drawnTitle.string.replacingOccurrences(of: "\u{FFFC}", with: "")
-        let drawnNames = drawn.components(separatedBy: CombinedTabTitle.separator)
-        if longTab.title != longName + "|ssh ks000" || drawnNames.count != 2 || !drawnNames[0].hasPrefix("win")
-            || !drawnNames[0].hasSuffix("…") || !drawnNames[1].hasPrefix("ssh") || drawnIcons != 2
-        {
-            failures.append(
-                "a narrow combined tab did not show every window's icon and part of its name: \(drawn), "
-                    + "\(drawnIcons) icons, width \(longTab.bounds.width)"
-            )
+        longTab.cacheDisplay(in: longTab.bounds, to: bitmap)
+        func iconColumns(red: Bool) -> [Int] {
+            (0 ..< bitmap.pixelsWide).filter { x in
+                guard let c = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB) else {
+                    return false
+                }
+                let channel = red ? c.redComponent : c.blueComponent
+                return c.alphaComponent > 0.9 && channel - c.greenComponent > 0.5
+                    && channel - (red ? c.blueComponent : c.redComponent) > 0.5
+            }
+        }
+        if let first = iconColumns(red: true).last, let second = iconColumns(red: false).first {
+            if second <= first + 10 || second >= bitmap.pixelsWide - 20 || longTab.title != longName + "|ssh ks000" {
+                failures.append("a narrow combined tab did not leave room for both names")
+            }
+        } else {
+            failures.append("a narrow combined tab did not draw both icons at full opacity")
         }
         let base = controller.session.basePaneState
         NSApp.sendAction(combineAction, to: chrome.combineButton.target, from: chrome.combineButton)

@@ -3,19 +3,13 @@ import XCTest
 @testable import WindowDockCore
 
 final class CombinedTabTitleTests: XCTestCase {
-    private let measure: (String) -> CGFloat = { CGFloat($0.count) }
-
     func testShortensTheLongNameSoTheShortOneStaysWhole() {
-        let names = ["window-driven-workspace.md — window_switcher", "ssh ks000"]
-        XCTAssertEqual(
-            CombinedTabTitle.fitted(names, width: 30, measure: measure),
-            ["window-driven-works…", "ssh ks000"]
-        )
-        XCTAssertEqual(CombinedTabTitle.fitted(names, width: 100, measure: measure), names)
+        XCTAssertEqual(CombinedTabTitle.fittedWidths([44, 9], available: 29), [20, 9])
+        XCTAssertEqual(CombinedTabTitle.fittedWidths([44, 9], available: 100), [44, 9])
     }
 
     func testSharesTheWidthBetweenLongNames() {
-        let names = ["Mail — Inbox", "Safari — Start Page", "Notes"]
-        XCTAssertEqual(CombinedTabTitle.fitted(names, width: 19, measure: measure), ["Mail…", "Safar…", "Notes"])
+        XCTAssertEqual(CombinedTabTitle.fittedWidths([12, 19, 5], available: 17), [6, 6, 5])
+        XCTAssertEqual(CombinedTabTitle.fittedWidths([12, 19], available: -2), [0, 0])
     }
 }

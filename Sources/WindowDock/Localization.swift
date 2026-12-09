@@ -354,9 +354,6 @@ private let translations: [String: [String]] = [
         "Show Only Icons in Tabs (Hide Window Names)", "标签页仅显示图标（隐藏窗口名称）",
         "탭에 아이콘만 표시(창 이름 숨기기)", "Mostrar solo iconos en las pestañas (ocultar nombres de ventana)",
     ],
-    "タブの「×」ボタンを隠す": [
-        "Hide Tab Close Buttons", "隐藏标签页的关闭按钮", "탭 닫기 버튼 숨기기", "Ocultar los botones de cierre de las pestañas",
-    ],
     "タブバーをコンパクトにする": [
         "Compact Tab Bar", "紧凑标签栏", "탭 막대를 간결하게 표시", "Barra de pestañas compacta",
     ],

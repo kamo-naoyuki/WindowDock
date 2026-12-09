@@ -267,9 +267,9 @@ enum TabLayoutSmoke {
             }
             return shown
         }
-        if shown, !NSApp.isActive { return nil }
+        if shown, !NSApp.isActive, (tab.close.alphaValue > 0) == !workspaceName { return nil }
         let hit = window.contentView?.superview?.hitTest(window.mouseLocationOutsideOfEventStream)
-        return "Expected inactive tooltip ‘\(expected)’ (detached=\(detached), hit=\((hit as? NSButton)?.title ?? "-"), displayed=\(lastTip))"
+        return "Expected inactive hover ‘\(expected)’ (detached=\(detached), hit=\((hit as? NSButton)?.title ?? "-"), displayed=\(lastTip), × opacity=\(tab.close.alphaValue))"
     }
 
     /// Standalone smoke: like the hover-help check, moves each glowing item under the still pointer in turn.
@@ -929,6 +929,7 @@ enum TabLayoutSmoke {
             chrome.mouseEntered(with: tracking)
             for _ in 0 ..< 2 {
                 let next = groups[slot + 1].id
+                groups[slot].view.mouseEntered(with: tracking)
                 let hit = chrome.hitTest(host.convertPoint(fromScreen: point))
                 if hit !== groups[slot].close {
                     failures.append("slot \(slot): repeated click missed × at \(point)")
@@ -974,6 +975,7 @@ enum TabLayoutSmoke {
         let compressedWidth = groups[0].view.bounds.width
         chrome.mouseEntered(with: tracking)
         for _ in 0 ..< 2 {
+            groups.last?.view.mouseEntered(with: tracking)
             let hit = chrome.hitTest(host.convertPoint(fromScreen: lastClose))
             guard hit === groups.last?.close else {
                 failures.append("closing the rightmost tab moved the next × away from \(lastClose)")
@@ -1003,6 +1005,7 @@ enum TabLayoutSmoke {
                 failures.append("\(position): crowded rows did not align or scroll together: \(topFrame), \(lower)")
             }
             let point = screenPoint(second.view, x: 1)
+            second.view.mouseEntered(with: tracking)
             if chrome.tabInsertionIndex(at: point) != split || chrome
                 .hitTest(host.convertPoint(fromScreen: screenPoint(second.close))) !== second.close {
                 failures.append("\(position): could not target the first tab in the second row")
@@ -1060,36 +1063,35 @@ enum TabLayoutSmoke {
         render()
         settle()
         let normal = groups[1]
-        let titleWidth = normal.select.frame.width
-        let closeSpace = normal.close.frame.width + normal.view.spacing
+        let frames = groups.map(\.view.frame)
         let closePoint = screenPoint(normal.close)
-        chrome.hidesTabCloseButtons = true
+        normal.view.mouseExited(with: tracking)
+        func hitsClose() -> Bool { chrome.hitTest(host.convertPoint(fromScreen: closePoint)) === normal.close }
+        if normal.close.alphaValue != 0 || hitsClose() {
+            failures.append("a tab not under the pointer showed or accepted a click on ×")
+        }
+        normal.view.mouseEntered(with: tracking)
+        chrome.updateTabs(items)
         layout()
-        if !normal.close.isHidden || abs(normal.select.frame.width - titleWidth - closeSpace) > 1
-            || chrome.hitTest(host.convertPoint(fromScreen: closePoint)) !== normal.select {
-            failures.append("hiding × did not give its space and hit target to the tab title")
+        if normal.close.alphaValue != 1 || normal.close.isHidden || !hitsClose() || groups.map(\.view.frame) != frames {
+            failures.append("hover did not reveal a clickable × in place on the unpinned tab")
+        }
+        normal.view.mouseExited(with: tracking)
+        groups[0].view.mouseEntered(with: tracking)
+        if normal.close.alphaValue != 0 || hitsClose() || !groups[0].close.isHidden {
+            failures.append("moving to a pinned tab left a × visible or clickable")
         }
         chrome.setTabBarPosition(.top)
         items = all
         render()
         settle()
-        if groups.contains(where: { !$0.close.isHidden }) {
-            failures.append("a new tab showed × while close buttons were hidden")
-        }
         chrome.showWindowDropTarget(at: screenPoint(groups[0].view), requiresPermission: false)
         if let preview = chrome.windowDropPreview as? WorkspaceTabGroup {
             if preview.arrangedSubviews.count != 1 || abs(preview.frame.width - groups[1].view.frame.width) > 1 {
-                failures.append("the drop preview still reserved space for a hidden ×")
+                failures.append("the drop preview showed × or differed from the width of a tab")
             }
-        } else { failures.append("missing drop preview with close buttons hidden") }
+        } else { failures.append("missing window drop preview") }
         chrome.hideWindowDropTarget()
-        items[0].tabPinned = true
-        render()
-        chrome.hidesTabCloseButtons = false
-        layout()
-        if !groups[0].close.isHidden || groups[1].close.isHidden {
-            failures.append("showing × again did not restore it exclusively on unpinned tabs")
-        }
         return failures
     }
 
@@ -2116,6 +2118,32 @@ enum TabLayoutSmoke {
             }
             if close.toolTip != label || close.accessibilityLabel() != label {
                 failures.append("the tab close button lost its action description for \(label)")
+            }
+        }
+        // A solid glyph makes a fade distinguishable from either clipping or an ellipsis in the bitmap.
+        for count in [3, 80] {
+            let name = String(repeating: "█", count: count)
+            let tab = chrome.setTabs([WorkspaceTabItem(id: first.id, title: name, selected: true)])[0]
+            chrome.layoutSubtreeIfNeeded()
+            let button = tab.select
+            guard let bitmap = button.bitmapImageRepForCachingDisplay(in: button.bounds) else {
+                return failures + ["could not render the tab name"]
+            }
+            button.cacheDisplay(in: button.bounds, to: bitmap)
+            let ink = (0 ..< bitmap.pixelsWide).map { x in
+                (0 ..< bitmap.pixelsHigh).compactMap { bitmap.colorAt(x: x, y: $0)?.alphaComponent }.max() ?? 0
+            }
+            let scale = CGFloat(bitmap.pixelsWide) / button.bounds.width
+            // Sample inside the solid run, not the antialiased seams between glyphs.
+            let solid = ink[Int(5 * scale)]
+            guard solid > 0.1, let lastInk = ink.lastIndex(where: { $0 > solid * 0.02 }),
+                  let lastOpaque = ink.lastIndex(where: { $0 > solid * 0.85 }) else {
+                return failures + ["could not find the drawn tab name (\(count) glyphs)"]
+            }
+            let fadedWidth = CGFloat(lastInk - lastOpaque) / scale
+            if (count == 3 ? fadedWidth > 2 : !(8 ... 16).contains(fadedWidth))
+                || button.toolTip != name || button.title != name {
+                failures.append("expected only the overflowing title to fade: \(count) glyphs, \(fadedWidth)pt fade")
             }
         }
         return failures

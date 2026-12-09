@@ -2236,13 +2236,6 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         syncIfVisible()
     }
 
-    func setHidesTabCloseButtons(_ enabled: Bool) {
-        guard workspace.hidesTabCloseButtons != enabled else { return }
-        workspace.hidesTabCloseButtons = enabled
-        workspace.layoutSubtreeIfNeeded()
-        syncIfVisible()
-    }
-
     func setWrapsCrowdedTabs(_ enabled: Bool) {
         guard workspace.wrapsCrowdedTabs != enabled else { return }
         workspace.wrapsCrowdedTabs = enabled

@@ -26,8 +26,8 @@ open dist/WindowDock.app
 - **Add a window:** Drag it onto the tab bar, or click **+** and pick a window.
 - **Rename a tab:** Right-click it and choose **Rename Tab…**. Choose **Use Window Title** to follow the window’s
   title again. Renaming a tab doesn’t change the original window’s title.
-- **Hide the × on tabs:** Enable **Settings → Hide Tab Close Buttons**. You can still close a window with its own
-  close button, or release a tab from its right-click menu.
+- **Tab names and controls:** Long tab names fade at the edge; hover to see the full name. The **×** appears only
+  while the pointer is over an unpinned tab. You can still use the window’s own close button or the tab’s right-click menu.
 - **Search from a new tab:** Type an app, window, or workspace name. Each result is labeled: select a **Registered Tab**
   to switch to it, an **Unregistered Window** to add it, or an **App Not Running** to launch it and add its window.
   A **Running App** result opens a new window, even if its last window was closed. Press Return for the first match.

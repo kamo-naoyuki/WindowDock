@@ -129,6 +129,10 @@ final class WorkspaceTabCloseButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        alphaValue == 0 ? nil : super.hitTest(point)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         guard (superview as? WorkspaceTabGroup)?.isFloating != true else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -351,12 +355,13 @@ final class WorkspaceTabGroup: NSStackView {
 final class WorkspaceTabButtonCell: NSButtonCell {
     private static let combinedIconSide: CGFloat = 14
     private static let combinedIconGap: CGFloat = 3
+    private static let fade = CGGradient(
+        colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: [1, 1, 1, 0], locations: [0, 1], count: 2
+    )!
 
     var trailingInset: CGFloat = 0
     /// The windows of a combined tab, whose title is their names joined.
     var combinedWindows: [(name: String, icon: NSImage?)] = []
-    /// The title as last drawn, with the icons and shortened names of a combined tab.
-    private(set) var drawnTitle: NSAttributedString?
 
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
         var frame = cellFrame
@@ -364,49 +369,60 @@ final class WorkspaceTabButtonCell: NSButtonCell {
         super.drawInterior(withFrame: frame, in: controlView)
     }
 
-    /// Shows each window of a combined tab as its icon and name, shortening the names rather than dropping the last.
-    private func combinedTitle(_ title: NSAttributedString, width: CGFloat) -> NSAttributedString? {
-        let names = combinedWindows.map(\.name)
-        guard !names.isEmpty, title.length > 0, title.string == CombinedTabTitle.joined(names) else { return nil }
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        guard !combinedWindows.isEmpty, title.length > 0,
+              title.string == CombinedTabTitle.joined(combinedWindows.map(\.name))
+        else { return drawName(title, in: frame, controlView: controlView) }
+
         let attributes = title.attributes(at: 0, effectiveRange: nil)
-        let font = attributes[.font] as? NSFont ?? .systemFont(ofSize: NSFont.systemFontSize)
+        let names = combinedWindows.map { NSAttributedString(string: $0.name, attributes: attributes) }
+        let separator = NSAttributedString(string: CombinedTabTitle.separator, attributes: attributes)
+        let separatorWidth = ceil(separator.size().width)
         let side = Self.combinedIconSide
-        let iconCount = combinedWindows.filter { $0.icon != nil }.count
-        // The slack absorbs rounding between the separately measured names and the whole title.
-        let textWidth = width - CGFloat(iconCount) * (side + Self.combinedIconGap) - 2
-        let fitted = CombinedTabTitle.fitted(names, width: textWidth) {
-            NSAttributedString(string: $0, attributes: attributes).size().width
+        let iconsWidth = CGFloat(combinedWindows.filter { $0.icon != nil }.count) * (side + Self.combinedIconGap)
+        let textWidth = frame.width - iconsWidth - CGFloat(names.count - 1) * separatorWidth
+        let widths = CombinedTabTitle.fittedWidths(names.map { ceil($0.size().width) }, available: textWidth)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: frame).addClip()
+        var x = frame.minX
+        func slot(_ width: CGFloat) -> NSRect {
+            defer { x += width }
+            return NSRect(x: x, y: frame.minY, width: width, height: frame.height)
         }
-        let result = NSMutableAttributedString()
         for (index, window) in combinedWindows.enumerated() {
             if index > 0 {
-                result.append(NSAttributedString(string: CombinedTabTitle.separator, attributes: attributes))
+                _ = super.drawTitle(separator, withFrame: slot(separatorWidth), in: controlView)
             }
             if let icon = window.icon {
-                let attachment = NSTextAttachment()
-                attachment.image = icon
-                attachment.bounds = NSRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
-                var iconAttributes = attributes
-                iconAttributes[.attachment] = attachment
-                iconAttributes[.kern] = Self.combinedIconGap
-                result.append(NSAttributedString(string: "\u{FFFC}", attributes: iconAttributes))
+                icon.draw(in: NSRect(x: x, y: frame.midY - side / 2, width: side, height: side), from: .zero,
+                          operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                x += side + Self.combinedIconGap
             }
-            result.append(NSAttributedString(string: fitted[index], attributes: attributes))
+            _ = drawName(names[index], in: slot(widths[index]), controlView: controlView)
         }
-        return result
+        return NSRect(x: frame.minX, y: frame.minY, width: min(frame.width, x - frame.minX), height: frame.height)
     }
 
-    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
-        let title = combinedTitle(title, width: frame.width) ?? title
-        drawnTitle = title
-        // Beside an indicator, a title without room for its ellipsis would leave just a sliver of a glyph.
-        if trailingInset > 0, frame.width < title.size().width {
-            let ellipsis = NSAttributedString(
-                string: "…", attributes: title.length > 0 ? title.attributes(at: 0, effectiveRange: nil) : [:]
-            )
-            if frame.width < ellipsis.size().width { return .zero }
-        }
-        return super.drawTitle(title, withFrame: frame, in: controlView)
+    private func drawName(_ name: NSAttributedString, in frame: NSRect, controlView: NSView) -> NSRect {
+        let width = name.size().width
+        guard width > frame.width else { return super.drawTitle(name, withFrame: frame, in: controlView) }
+        guard frame.width > 0, frame.height > 0,
+              let context = NSGraphicsContext.current?.cgContext else { return .zero }
+        if trailingInset > 0, frame.width < 10 { return .zero }
+        // Mask only the overflowing text. The tab background, icons and overlaid indicators stay opaque.
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: frame)
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        var fullFrame = frame
+        fullFrame.size.width = ceil(width)
+        _ = super.drawTitle(name, withFrame: fullFrame, in: controlView)
+        context.setBlendMode(.destinationIn)
+        context.drawLinearGradient(Self.fade, start: CGPoint(x: frame.maxX - min(16, frame.width), y: frame.midY),
+                                   end: CGPoint(x: frame.maxX, y: frame.midY), options: [.drawsBeforeStartLocation])
+        context.endTransparencyLayer()
+        return frame
     }
 }
 
@@ -585,6 +601,7 @@ final class WorkspaceTabButton: NSButton {
         defer { board.releaseGlobally() }
         board.setString(token, forType: workspaceTabDragType)
         let dragView = superview ?? self
+        (dragView as? WorkspaceTabGroup)?.clearHover()
         let image = NSImage(size: dragView.bounds.size)
         if let bitmap = dragView.bitmapImageRepForCachingDisplay(in: dragView.bounds) {
             dragView.cacheDisplay(in: dragView.bounds, to: bitmap)
