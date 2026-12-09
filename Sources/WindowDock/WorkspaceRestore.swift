@@ -24,7 +24,7 @@ enum WorkspaceRestore {
                     // Match before adding: adding moves the windows away from their saved frames.
                     let matches = SavedLayout.matches(saved.windows, among: available)
                     if !available.isEmpty { controller.session.add(available) }
-                    controller.restoreTabPins(saved, windows: available, matches: matches)
+                    controller.restoreTabNamesAndPins(saved, windows: available, matches: matches)
                     controller.restorePaneGroups(saved, windows: available, matches: matches)
                     controller.restoreSelectedWindow(saved, windows: available, matches: matches)
                 }

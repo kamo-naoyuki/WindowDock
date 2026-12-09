@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Setting.revealTabBarFromMenuBar.rawValue: true,
             Setting.wrapCrowdedTabs.rawValue: false,
             Setting.showTabIconsOnly.rawValue: false,
+            Setting.hideTabCloseButtons.rawValue: false,
             Setting.compactTabBar.rawValue: false,
             Setting.switchTabsOnHover.rawValue: false,
             Setting.switchTabsOnScroll.rawValue: true,
@@ -348,6 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case revealTabBarFromMenuBar
         case wrapCrowdedTabs
         case showTabIconsOnly
+        case hideTabCloseButtons
         case compactTabBar
         case switchTabsOnHover
         case switchTabsOnScroll
@@ -363,7 +365,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var defaultValue: Bool {
             switch self {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
-                 .wrapCrowdedTabs, .showTabIconsOnly, .compactTabBar, .switchTabsOnHover, .expandedWindowSearch: false
+                 .wrapCrowdedTabs, .showTabIconsOnly, .hideTabCloseButtons, .compactTabBar, .switchTabsOnHover,
+                 .expandedWindowSearch: false
             case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs,
                  .switchTabsOnScroll, .tabHoverPreview, .snapWorkspaceToEdges, .equalizePanesOnDividerDoubleClick,
                  .showTabAudioIndicators: true
@@ -488,6 +491,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for controller in allControllers { controller.setWrapsCrowdedTabs(enabled) }
         case .showTabIconsOnly:
             for controller in allControllers { controller.setShowsTabIconsOnly(enabled) }
+        case .hideTabCloseButtons:
+            for controller in allControllers { controller.setHidesTabCloseButtons(enabled) }
         case .compactTabBar:
             for controller in allControllers { controller.setCompactTabBar(enabled) }
         case .switchTabsOnHover:
@@ -689,7 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             workspaceItem.isEnabled = false
             for (index, id) in controller.session.tabIDs.enumerated() {
                 let item = menu.addItem(
-                    withTitle: controller.session.managedByID[id]?.candidate.label ?? L("新しいタブ"),
+                    withTitle: controller.session.managedByID[id]?.tabLabel ?? L("新しいタブ"),
                     action: #selector(showWorkspaceWindow(_:)),
                     keyEquivalent: ""
                 )
@@ -736,6 +741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (.revealTabBarFromMenuBar, "メニューバーにカーソルを合わせると隠したタブバーを表示する"),
             (.wrapCrowdedTabs, "タブが収まらないときは2段にする"),
             (.showTabIconsOnly, "タブにアイコンだけを表示する（ウィンドウ名を隠す）"),
+            (.hideTabCloseButtons, "タブの「×」ボタンを隠す"),
             (.compactTabBar, "タブバーをコンパクトにする"),
             (.switchTabsOnHover, "タブにカーソルを合わせると切り替える"),
             (.switchTabsOnScroll, "スクロールでタブを切り替える"),
@@ -1159,6 +1165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.setVerticalTabBarWidth(verticalTabBarWidthSettings.points)
         controller.setWrapsCrowdedTabs(isSettingEnabled(.wrapCrowdedTabs))
         controller.setShowsTabIconsOnly(isSettingEnabled(.showTabIconsOnly))
+        controller.setHidesTabCloseButtons(isSettingEnabled(.hideTabCloseButtons))
         controller.setCompactTabBar(isSettingEnabled(.compactTabBar))
         controller.setTabBarOpacity(tabBarOpacitySettings.opacity)
         controller.setTabBarPosition(newWorkspaceTabBarPositionSettings.position)

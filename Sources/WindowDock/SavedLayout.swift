@@ -7,6 +7,7 @@ struct SavedWindow: Codable {
     var title: String
     var frame: CGRect
     var isTabPinned: Bool? = nil
+    var customTabName: String?
 }
 
 /// A combined tab's panes.
@@ -18,6 +19,7 @@ struct SavedPaneGroup: Codable, Equatable {
     var cells: [Int?]
     var activeCell: Int
     var pinnedPanes: [Int]
+    var customTabName: String?
 }
 
 struct SavedWorkspace: Codable {

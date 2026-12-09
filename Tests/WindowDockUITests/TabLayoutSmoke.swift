@@ -1053,6 +1053,43 @@ enum TabLayoutSmoke {
                     )
             }
         }
+        chrome.setTabBarPosition(.left)
+        chrome.setVerticalTabBarWidth(236)
+        items = Array(all.prefix(2))
+        items[0].tabPinned = true
+        render()
+        settle()
+        let normal = groups[1]
+        let titleWidth = normal.select.frame.width
+        let closeSpace = normal.close.frame.width + normal.view.spacing
+        let closePoint = screenPoint(normal.close)
+        chrome.hidesTabCloseButtons = true
+        layout()
+        if !normal.close.isHidden || abs(normal.select.frame.width - titleWidth - closeSpace) > 1
+            || chrome.hitTest(host.convertPoint(fromScreen: closePoint)) !== normal.select {
+            failures.append("hiding × did not give its space and hit target to the tab title")
+        }
+        chrome.setTabBarPosition(.top)
+        items = all
+        render()
+        settle()
+        if groups.contains(where: { !$0.close.isHidden }) {
+            failures.append("a new tab showed × while close buttons were hidden")
+        }
+        chrome.showWindowDropTarget(at: screenPoint(groups[0].view), requiresPermission: false)
+        if let preview = chrome.windowDropPreview as? WorkspaceTabGroup {
+            if preview.arrangedSubviews.count != 1 || abs(preview.frame.width - groups[1].view.frame.width) > 1 {
+                failures.append("the drop preview still reserved space for a hidden ×")
+            }
+        } else { failures.append("missing drop preview with close buttons hidden") }
+        chrome.hideWindowDropTarget()
+        items[0].tabPinned = true
+        render()
+        chrome.hidesTabCloseButtons = false
+        layout()
+        if !groups[0].close.isHidden || groups[1].close.isHidden {
+            failures.append("showing × again did not restore it exclusively on unpinned tabs")
+        }
         return failures
     }
 
@@ -2363,7 +2400,7 @@ enum TabLayoutSmoke {
         chrome.setTabs([
             WorkspaceTabItem(
                 id: pinID, title: "Pin target", toolTip: nil, icon: nil, selected: false,
-                canPinTab: true
+                hasManagedWindow: true
             ),
         ])
         let pinButton = (chrome.tabs.arrangedSubviews[0] as! WorkspaceTabGroup).arrangedSubviews.first as! NSButton

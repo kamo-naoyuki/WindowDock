@@ -24,13 +24,18 @@ open dist/WindowDock.app
 ## Use
 
 - **Add a window:** Drag it onto the tab bar, or click **+** and pick a window.
+- **Rename a tab:** Right-click it and choose **Rename Tab…**. Choose **Use Window Title** to follow the window’s
+  title again. Renaming a tab doesn’t change the original window’s title.
+- **Hide the × on tabs:** Enable **Settings → Hide Tab Close Buttons**. You can still close a window with its own
+  close button, or release a tab from its right-click menu.
 - **Search from a new tab:** Type an app, window, or workspace name. Each result is labeled: select a **Registered Tab**
   to switch to it, an **Unregistered Window** to add it, or an **App Not Running** to launch it and add its window.
   A **Running App** result opens a new window, even if its last window was closed. Press Return for the first match.
   **⌘F** searches registered tabs by default. To search the same windows and apps as a new tab, enable
   **Settings → Include Unregistered Windows and Apps in Find Window**.
-- **Switch windows:** Click a tab, or use **Control+Tab** (next) and **Control+Shift+Tab** (previous) to cycle through
-  the workspace’s tabs in order. If a tab’s window is on another desktop, you switch to that desktop.
+- **Switch windows:** Click a tab or choose **Select This Tab** from its right-click menu. Use **Control+Tab** (next)
+  and **Control+Shift+Tab** (previous) to cycle through the workspace’s tabs in order. If a tab’s window is on another
+  desktop, you switch to that desktop.
   Switching to another tab’s window from the Dock or by clicking the window also selects its tab and briefly shows
   the tab bar if it’s set to auto-hide. To change how long it stays visible, go to **Settings → Tab Bar Auto-Hide
   Delay (Seconds)…**. Leave the field blank for the defaults: 0.8 seconds after the pointer leaves and 1.5 seconds

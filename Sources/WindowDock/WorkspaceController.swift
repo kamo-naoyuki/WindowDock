@@ -316,6 +316,9 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             guard let self else { return }
             self.session.setTabPinned(pinned, for: id)
         }
+        chrome.onSelectTab = { [weak self] id in self?.session.select(id, activate: true) }
+        chrome.onRenameTab = { [weak self] id in self?.renameTab(id) }
+        chrome.onResetTabName = { [weak self] id in self?.session.setCustomTabName(nil, for: id) }
         chrome.canPlaceTabInPane = { [weak self] id in
             self.map { !$0.session.windowsOnOtherSpaces.contains(id) } ?? true
         }
@@ -756,7 +759,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         return tabEntries.map { id in
             var item = session.isPaneGroup(id) ? paneGroupTabItem(id) : tabItem(id)
             item.shortcutNumber = showsNumberedTabHints ? shortcutNumbers[id] : nil
-            item.canPinTab = session.managedWindowID(forTabEntry: id) != nil
+            item.hasManagedWindow = session.managedWindowID(forTabEntry: id) != nil
+            item.hasCustomName = session.customTabName(for: id) != nil
             item.tabPinned = session.isTabPinned(id)
             return item
         }
@@ -843,16 +847,38 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     private func tabTitle(_ id: UUID) -> String {
+        if let name = session.customTabName(for: id) { return name }
+        if session.isPaneGroup(id) { return CombinedTabTitle.joined(session.groupMembers(id).map(tabTitle)) }
         guard let candidate = session.managedByID[id]?.candidate else { return L("新しいタブ") }
         return candidate.title.isEmpty ? candidate.application.localizedName ?? "App" : candidate.title
+    }
+
+    private func renameTab(_ id: UUID) {
+        guard !quitting, window.attachedSheet == nil, session.managedWindowID(forTabEntry: id) != nil else { return }
+        let alert = NSAlert()
+        alert.messageText = L("タブ名を変更")
+        alert.informativeText = L("空欄で保存するとウィンドウ名に戻ります。")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = tabTitle(id)
+        field.setAccessibilityLabel(alert.messageText)
+        alert.accessoryView = field
+        alert.addButton(withTitle: L("保存"))
+        alert.addButton(withTitle: L("キャンセル"))
+        alert.window.initialFirstResponder = field
+        bringToFront()
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            self?.session.setCustomTabName(field.stringValue, for: id)
+        }
     }
 
     private func paneGroupTabItem(_ group: UUID) -> WorkspaceTabItem {
         let members = session.groupMembers(group)
         let names = members.map(tabTitle)
-        let title = CombinedTabTitle.joined(names)
+        let customName = session.customTabName(for: group)
+        let title = customName ?? CombinedTabTitle.joined(names)
         let labels = members.map {
-            (session.managedByID[$0]?.candidate.label ?? L("新しいタブ"))
+            (session.managedByID[$0]?.tabLabel ?? L("新しいタブ"))
                 + (session.windowsOnOtherSpaces.contains($0) ? " · " + L("別のデスクトップにあります") : "")
         }
         let playingAudio = members.contains { id in
@@ -862,7 +888,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         return WorkspaceTabItem(
             id: group,
             title: title,
-            toolTip: L("まとめたタブ") + " · " + labels.joined(separator: " | ")
+            toolTip: (customName.map { $0 + " · " } ?? "") + L("まとめたタブ") + " · " + labels.joined(separator: " | ")
                 + (session.isTabPinned(group) ? " · " + L("タブ固定中") : "")
                 + (playingAudio ? " · " + L("音声を再生中") : ""),
             icon: nil,
@@ -897,7 +923,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         return WorkspaceTabItem(
             id: id,
             title: side + title,
-            toolTip: side + (candidate?.label ?? title) + (pinned ? " · " + L("固定中") : "")
+            toolTip: side + (session.managedByID[id]?.tabLabel ?? title) + (pinned ? " · " + L("固定中") : "")
                 + (tabPinned ? " · " + L("タブ固定中") : "")
                 + (playingAudio ? " · " + L("音声を再生中") : "")
                 + (onOtherSpace ? " · " + L("別のデスクトップにあります") : ""),
@@ -2122,7 +2148,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             guard cells.contains(where: { $0 != nil }) else { return nil }
             return SavedPaneGroup(
                 columns: state.gridSize.columns, rows: state.gridSize.rows, paneLayout: state.customLayout,
-                cells: cells, activeCell: state.activeCell, pinnedPanes: state.pinnedCells.sorted()
+                cells: cells, activeCell: state.activeCell, pinnedPanes: state.pinnedCells.sorted(),
+                customTabName: state.customTabName
             )
         }
         return SavedWorkspace(
@@ -2130,7 +2157,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             windows: windows.map {
                 SavedWindow(
                     bundleID: $0.candidate.application.bundleIdentifier ?? "", title: $0.candidate.title,
-                    frame: $0.originalFrame, isTabPinned: session.isTabPinned($0.id)
+                    frame: $0.originalFrame, isTabPinned: session.isTabPinned($0.id), customTabName: $0.customTabName
                 )
             },
             columns: base.gridSize.columns, rows: base.gridSize.rows, autoHideTabs: autoHideTabs,
@@ -2163,16 +2190,18 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         session.select(id)
     }
 
-    func restoreTabPins(_ saved: SavedWorkspace, windows: [WindowCandidate], matches: [Int: Int]) {
+    func restoreTabNamesAndPins(_ saved: SavedWorkspace, windows: [WindowCandidate], matches: [Int: Int]) {
         for (savedIndex, candidateIndex) in matches.sorted(by: { $0.key < $1.key }) {
             guard saved.windows.indices.contains(savedIndex),
-                  saved.windows[savedIndex].isTabPinned == true,
+                  saved.windows[savedIndex].customTabName != nil || saved.windows[savedIndex].isTabPinned == true,
                   windows.indices.contains(candidateIndex),
                   let id = session.windows.first(where: {
                       $0.candidate.isSameWindow(as: windows[candidateIndex])
                   })?.id
             else { continue }
-            session.setTabPinned(true, for: id)
+            let entry = saved.windows[savedIndex]
+            session.setCustomTabName(entry.customTabName, for: id)
+            if entry.isTabPinned == true { session.setTabPinned(true, for: id) }
         }
     }
 
@@ -2192,7 +2221,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 activeCell: group.activeCell,
                 pinnedCells: Set(group.pinnedPanes),
                 lastUnpinnedCell: group.activeCell,
-                assignments: [:]
+                assignments: [:], customTabName: group.customTabName
             )
         })
     }
@@ -2204,6 +2233,13 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspace.showsTabIconsOnly = enabled
         workspace.layoutSubtreeIfNeeded()
         // Narrower tabs can fold a wrapped second row, which changes the pane area.
+        syncIfVisible()
+    }
+
+    func setHidesTabCloseButtons(_ enabled: Bool) {
+        guard workspace.hidesTabCloseButtons != enabled else { return }
+        workspace.hidesTabCloseButtons = enabled
+        workspace.layoutSubtreeIfNeeded()
         syncIfVisible()
     }
 
@@ -2461,12 +2497,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     func sortTabsByWindowTitle() {
-        session.sortTabEntries { id in
-            if session.isPaneGroup(id) {
-                return CombinedTabTitle.joined(session.groupMembers(id).map(tabTitle))
-            }
-            return tabTitle(id)
-        }
+        session.sortTabEntries(by: tabTitle)
     }
 
     @discardableResult

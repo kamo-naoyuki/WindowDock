@@ -811,9 +811,13 @@ enum WindowSessionSmoke {
         }
 
         // Save while the combined tab is shown, with different normal panes.
+        controller.session.setCustomTabName("Layout", for: group)
         controller.session.select(ids[2])
         controller.session.setGrid(single)
         controller.session.select(group)
+        if tabButtons().first?.title != "Layout" {
+            failures.append("switching away and back lost the combined tab name")
+        }
         do {
             let saved = try JSONDecoder().decode(
                 SavedWorkspace.self, from: JSONEncoder().encode(controller.savedWorkspace())
@@ -821,7 +825,8 @@ enum WindowSessionSmoke {
             if saved.windows.map(\.title) != ["Pane 0", "Pane 1", "Pane 2", "Pane 3"]
                 || saved.columns != 1 || saved.rows != 1
                 || saved.paneGroups != [
-                    SavedPaneGroup(columns: 2, rows: 1, cells: [0, 1], activeCell: 1, pinnedPanes: []),
+                    SavedPaneGroup(columns: 2, rows: 1, cells: [0, 1], activeCell: 1, pinnedPanes: [],
+                                   customTabName: "Layout"),
                 ]
             {
                 failures.append("saving did not keep the normal panes and the combined tab apart: \(saved)")
@@ -837,12 +842,14 @@ enum WindowSessionSmoke {
             let restoredGroup = restored.session.tabEntries.first(where: restored.session.isPaneGroup)
             if restored.session.tabEntries.count != 3 || restored.session.gridSize != single
                 || restoredGroup.map(restored.session.groupMembers) != [restoredIDs[0], restoredIDs[1]]
+                || restoredGroup.flatMap({ restored.session.customTabName(for: $0) }) != "Layout"
             {
                 failures.append("restoring did not recreate the combined tab next to the normal panes")
             }
         } catch {
             failures.append("combined tab persistence failed: \(error)")
         }
+        controller.session.setCustomTabName(nil, for: group)
 
         chrome.onReorderTabs?([1, 0, 2])
         if controller.session.tabEntries != [ids[2], group, ids[3]]

@@ -39,6 +39,14 @@ private let translations: [String: [String]] = [
         "No se pudo mover la pestaña. Compruebe el destino y la ventana.",
     ],
     "タブを固定": ["Pin Tab", "固定标签页", "탭 고정", "Fijar pestaña"],
+    "タブ名を変更…": ["Rename Tab…", "重命名标签页…", "탭 이름 변경…", "Renombrar pestaña…"],
+    "このタブを選択": ["Select This Tab", "选择此标签页", "이 탭 선택", "Seleccionar esta pestaña"],
+    "タブ名を変更": ["Rename Tab", "重命名标签页", "탭 이름 변경", "Renombrar pestaña"],
+    "ウィンドウ名に戻す": ["Use Window Title", "使用窗口标题", "창 제목 사용", "Usar el título de la ventana"],
+    "空欄で保存するとウィンドウ名に戻ります。": [
+        "Leave blank to use the window title.", "留空以使用窗口标题。",
+        "비워 두고 저장하면 창 제목을 사용합니다.", "Deja el campo en blanco para usar el título de la ventana.",
+    ],
     "タブ固定中": ["Pinned tab", "已固定标签页", "고정된 탭", "Pestaña fijada"],
     "タブを並べ替え": ["Sort Tabs", "排序标签页", "탭 정렬", "Ordenar pestañas"],
     "アプリ名順": ["By App Name", "按应用名称", "앱 이름순", "Por nombre de app"],
@@ -345,6 +353,9 @@ private let translations: [String: [String]] = [
     "タブにアイコンだけを表示する（ウィンドウ名を隠す）": [
         "Show Only Icons in Tabs (Hide Window Names)", "标签页仅显示图标（隐藏窗口名称）",
         "탭에 아이콘만 표시(창 이름 숨기기)", "Mostrar solo iconos en las pestañas (ocultar nombres de ventana)",
+    ],
+    "タブの「×」ボタンを隠す": [
+        "Hide Tab Close Buttons", "隐藏标签页的关闭按钮", "탭 닫기 버튼 숨기기", "Ocultar los botones de cierre de las pestañas",
     ],
     "タブバーをコンパクトにする": [
         "Compact Tab Bar", "紧凑标签栏", "탭 막대를 간결하게 표시", "Barra de pestañas compacta",

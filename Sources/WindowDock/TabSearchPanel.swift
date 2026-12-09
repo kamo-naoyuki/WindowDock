@@ -64,15 +64,16 @@ struct WindowSearchItem {
     ) -> [Self] {
         let windows = session.tabIDs.compactMap { id -> Self? in
             guard let window = session.managedByID[id] else { return nil }
-            return Self(title: window.candidate.label, kind: .tab(workspaceName)) {
+            return Self(title: window.tabLabel, kind: .tab(workspaceName)) {
                 onSelect(id)
             }
         }
         let groups = session.tabEntries.compactMap { id -> Self? in
             guard session.isPaneGroup(id) else { return nil }
-            let titles = session.groupMembers(id).compactMap { session.managedByID[$0]?.candidate.label }
+            let titles = session.groupMembers(id).compactMap { session.managedByID[$0]?.tabLabel }
             guard !titles.isEmpty else { return nil }
-            let title = L("まとめたタブ") + " · " + titles.joined(separator: " | ")
+            let title = (session.customTabName(for: id).map { $0 + " · " } ?? "")
+                + L("まとめたタブ") + " · " + titles.joined(separator: " | ")
             return Self(title: title, kind: .tab(workspaceName)) {
                 onSelect(id)
             }

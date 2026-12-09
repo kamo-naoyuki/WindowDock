@@ -16,7 +16,7 @@ enum StartupRestoreSmoke {
             do {
                 try await run(bundleID)
                 print(
-                    "PASS: inline restore, matching/order, automatic restore, deferred registration, split/pins, dismissal, permission and empty startup"
+                    "PASS: inline restore, matching/order, tab naming and selection, automatic restore, deferred registration, split/pins, dismissal, permission and empty startup"
                 )
             } catch {
                 fputs("FAIL: \(error)\n", stderr)
@@ -88,6 +88,54 @@ enum StartupRestoreSmoke {
         try await press(L("%d件を復元", count))
     }
 
+    private static func checkTabName(in controller: WorkspaceController, changeWindowTitle: () -> Void) async throws {
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView,
+              let window = controller.session.windows.first(where: { $0.candidate.title == "B" }),
+              let event = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                             windowNumber: controller.window.windowNumber, context: nil,
+                                             eventNumber: 1, clickCount: 1, pressure: 1)
+        else { throw Failure(description: "missing tab name fixture") }
+        func button() throws -> NSButton {
+            let index = controller.session.tabEntries.firstIndex(of: window.id)
+            guard let tab = chrome.tabs.arrangedSubviews.compactMap({ ($0 as? WorkspaceTabGroup)?.arrangedSubviews
+                    .first as? NSButton }).first(where: { $0.tag == index })
+            else { throw Failure(description: "missing tab button") }
+            return tab
+        }
+        func item(_ title: String) throws -> NSMenuItem {
+            let menu = try button().menu(for: event)
+            menu?.update()
+            guard let item = menu?.item(withTitle: L(title)) else { throw Failure(description: "missing \(title)") }
+            return item
+        }
+        func choose(_ title: String) throws {
+            let command = try item(title)
+            guard command.isEnabled, let action = command.action,
+                  NSApp.sendAction(action, to: command.target, from: command)
+            else { throw Failure(description: "could not choose \(title)") }
+        }
+        let reset = "ウィンドウ名に戻す"
+        try check(try !item(reset).isEnabled, "an unnamed tab offered to reset its name")
+        try choose("タブ名を変更…")
+        guard let sheet = controller.window.attachedSheet, let field = sheet.initialFirstResponder as? NSTextField,
+              field.stringValue == "B" else { throw Failure(description: "rename did not edit the clicked tab") }
+        field.stringValue = "  Notes  "
+        sheet.defaultButtonCell?.performClick(nil)
+        try await wait({ (try? button().title.hasSuffix("Notes")) == true }, "rename did not update the tab")
+        changeWindowTitle()
+        controller.session.pruneClosedWindows()
+        try check(try button().title.hasSuffix("Notes") && controller.session.selectedID != window.id
+            && controller.savedWorkspace().windows.contains { $0.title == "B updated" && $0.customTabName == "Notes" },
+            "renaming selected the background tab, replaced its window title, or stopped tracking it")
+        let search = WindowSearchItem.entries(for: controller.session, workspaceName: controller.name) { _ in }
+        try check(search.contains { $0.title.contains("Notes") }, "the renamed tab was not in search results")
+        try choose(reset)
+        try check(try button().title.hasSuffix("B updated") && !item(reset).isEnabled,
+                  "reset did not return to the window's current title")
+        try choose("このタブを選択")
+        try check(controller.session.selectedID == window.id, "the context menu did not select its tab")
+    }
+
     private static func run(_ bundleID: String) async throws {
         let candidates = ["A", "B", "C", "D"].enumerated().map { index, title in
             WindowCandidate(element: AXUIElementCreateApplication(pid_t(910_000 + index)),
@@ -99,6 +147,8 @@ enum StartupRestoreSmoke {
         access.isTrusted = { allowed }
         access.requestPermission = { permissionRequests += 1 }
         access.scan = { WindowScan(windows: candidates) }
+        var titles = Dictionary(uniqueKeysWithValues: candidates.map { ($0.element, $0.title) })
+        access.probe = { WindowProbeResult(error: .success, title: titles[$0]) }
         access.requireWritable = { _, _ in }
         let original = CGRect(x: 20, y: 30, width: 480, height: 300)
         var frames: [AXUIElement: CGRect] = [:]
@@ -116,6 +166,7 @@ enum StartupRestoreSmoke {
         }
         var firstWindows = saved(["C", "A"])
         firstWindows[0].isTabPinned = true
+        firstWindows[0].customTabName = "Reference"
         var first = SavedWorkspace(name: "First", windows: firstWindows, columns: 2, rows: 1,
                                    pinnedPanes: [0], tabBarPosition: .right, selectedWindowIndex: 1)
         let visible = NSScreen.screens[0].visibleFrame
@@ -177,6 +228,9 @@ enum StartupRestoreSmoke {
         try check(one.window.frame == savedFrame && one.savedWorkspace().frame == savedFrame
             && two.savedWorkspace().frame == two.window.frame,
             "the workspace frame was not kept through restoration or not saved")
+        try check(one.session.windows.map(\.customTabName) == ["Reference", nil, nil],
+                  "restore did not preserve the custom name on the matching tab")
+        try await checkTabName(in: one) { titles[candidates[1].element] = "B updated" }
         for controller in controllers { controller.finishClosing() }
         controllers.removeAll()
 

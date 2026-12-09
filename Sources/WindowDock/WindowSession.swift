@@ -14,8 +14,13 @@ struct ManagedWindow {
     var candidate: WindowCandidate
     let originalFrame: CGRect
     let originallyMinimized: Bool
+    var customTabName: String?
     // A close can open a save sheet. Until it actually closes, only follow this exact window, never a title match.
     var closingWindowID: CGWindowID?
+
+    var tabLabel: String {
+        customTabName.map { "\($0) · \(candidate.label)" } ?? candidate.label
+    }
 
     func restore(using access: WindowAccessClient) throws {
         guard !candidate.application.isTerminated else { return }
@@ -48,6 +53,7 @@ struct PaneState {
     var assignments: [UUID: Int]
     /// A preset grid's track shares; nil for equal shares or a custom layout.
     var gridWeights: GridWeights? = nil
+    var customTabName: String?
 }
 
 @MainActor
@@ -253,6 +259,24 @@ final class WindowSession {
             return groupMembers(tabID).contains { pinnedTabIDs.contains($0) }
         }
         return pinnedTabIDs.contains(tabID)
+    }
+
+    func customTabName(for id: UUID) -> String? {
+        paneGroups[id]?.customTabName ?? managedByID[id]?.customTabName
+    }
+
+    func setCustomTabName(_ name: String?, for id: UUID) {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let customName = trimmed.isEmpty ? nil : trimmed
+        guard customTabName(for: id) != customName else { return }
+        if paneGroups[id] != nil {
+            paneGroups[id]?.customTabName = customName
+        } else if managedByID[id] != nil {
+            managedByID[id]?.customTabName = customName
+        } else {
+            return // The tab may have closed while its rename sheet was open.
+        }
+        onChange?()
     }
 
     func setTabPinned(_ pinned: Bool, for tabID: UUID) {
@@ -778,7 +802,8 @@ final class WindowSession {
         PaneState(
             gridSize: gridSize, customLayout: customLayout, cells: cells, activeCell: activeCell,
             pinnedCells: pinnedCells, lastUnpinnedCell: lastUnpinnedCell, assignments: assignments,
-            gridWeights: customLayout == nil ? gridWeights : nil
+            gridWeights: customLayout == nil ? gridWeights : nil,
+            customTabName: activeGroupID.flatMap { paneGroups[$0]?.customTabName }
         )
     }
 
@@ -1477,6 +1502,10 @@ final class WindowSession {
         for id in order {
             guard let window = source.managedByID[id] else { continue }
             if let current = managedByID[id] {
+                if current.customTabName != window.customTabName {
+                    managedByID[id]?.customTabName = window.customTabName
+                    changed = true
+                }
                 if !CFEqual(current.candidate.element, window.candidate.element)
                     || current.candidate.title != window.candidate.title {
                     managedByID[id]?.candidate = window.candidate
