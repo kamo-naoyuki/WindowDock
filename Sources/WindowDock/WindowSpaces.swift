@@ -4,6 +4,10 @@ import WindowDockCore
 struct WindowSpaceSnapshot {
     var windows: [CGWindowID: Set<UInt64>]
     var shown: Set<UInt64>
+    var shownFullScreenSpaces: Set<UInt64> = []
+
+    /// Full-screen presentations are visible Spaces, but not desktops where a workspace can fit its windows.
+    var shownDesktops: Set<UInt64> { shown.subtracting(shownFullScreenSpaces) }
 }
 
 extension WindowAccess {
@@ -36,12 +40,14 @@ extension WindowAccess {
             throw WindowAccessError(operation: operation, code: .cannotComplete)
         }
         var shown: Set<UInt64> = []
+        var fullScreen: Set<UInt64> = []
         for display in displays {
             guard let current = display["Current Space"] as? [String: Any],
                   let id = current["ManagedSpaceID"] as? NSNumber else {
                 throw WindowAccessError(operation: operation, code: .cannotComplete)
             }
             shown.insert(id.uint64Value)
+            if (current["type"] as? NSNumber)?.intValue == 4 { fullScreen.insert(id.uint64Value) }
         }
         var windows: [CGWindowID: Set<UInt64>] = [:]
         for id in Set(ids) {
@@ -49,7 +55,7 @@ extension WindowAccess {
             else { throw WindowAccessError(operation: operation, code: .cannotComplete) }
             windows[id] = Set(spaces.map(\.uint64Value))
         }
-        return WindowSpaceSnapshot(windows: windows, shown: shown)
+        return WindowSpaceSnapshot(windows: windows, shown: shown, shownFullScreenSpaces: fullScreen)
     }
 
     static func moveWindowToSpace(_ window: NSWindow, spaceID: UInt64) throws {

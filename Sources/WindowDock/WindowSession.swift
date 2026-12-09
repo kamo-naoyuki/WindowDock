@@ -165,11 +165,12 @@ final class WindowSession {
             let snapshot = try access.spaceSnapshot([workspaceID] + ids.map(\.1))
             reportedSpaceQueryFailure = false
             var elsewhere = windowsOnOtherSpaces.intersection(managedByID.keys)
+            let shownDesktops = snapshot.shownDesktops
             for (id, number) in ids {
                 guard let placement = SpacePlacement.of(
                     window: snapshot.windows[number] ?? [],
                     workspace: snapshot.windows[workspaceID] ?? [],
-                    shown: snapshot.shown
+                    shown: shownDesktops
                 ) else { continue } // A hidden/minimized window may have no Space; keep its last known placement.
                 if placement == .elsewhere || placement == .beside && sharesTabsAcrossDesktops {
                     elsewhere.insert(id)

@@ -152,7 +152,7 @@ final class SpaceWorkspaceGroup {
         let needed = SpaceWorkspaceGroupLayout.spacesNeedingWorkspace(
             windows: current,
             workspaces: remaining.map { lastWorkspaceSpaces[ObjectIdentifier($0)] ?? [] },
-            shown: snapshot.shown
+            shown: snapshot.shownDesktops
         )
         for space in needed {
             // The reported current desktop changes before the switch shows it; ordering a workspace in on a desktop

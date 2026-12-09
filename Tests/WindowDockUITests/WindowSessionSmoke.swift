@@ -4717,7 +4717,7 @@ enum WindowSessionSmoke {
                 windows: Dictionary(ids.map { id -> (CGWindowID, Set<UInt64>) in
                     numbers.contains(id) ? (id, workspaceSpaces[id] ?? [1]) : (id, windowSpaces[Int(id) - 1001] ?? [])
                 }, uniquingKeysWith: { first, _ in first }),
-                shown: shown
+                shown: shown, shownFullScreenSpaces: shown.intersection([4])
             )
         }
         let primary = WorkspaceController(name: "Space group", access: client)
@@ -4758,6 +4758,33 @@ enum WindowSessionSmoke {
         let ids = primary.session.windows.map(\.id)
         guard ids.count == 3 else { return ["the space group fixture could not add its windows"] }
         var failures: [String] = []
+
+        // A media viewer can occupy a full-screen Space without setting AXFullScreen on its window.
+        let mediaFrame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        windowSpaces[2] = [4]
+        model.windows[2].frame = mediaFrame
+        shown = [1, 4]
+        primary.refreshWindowSpaces()
+        primary.session.realign()
+        if model.windows[2].frame != mediaFrame {
+            failures.append("a full-screen media window on a second display was pulled back into its pane")
+        }
+        shown = [4]
+        primary.refreshWindowSpaces()
+        if group.members[4] != nil {
+            failures.append("a workspace opened over full-screen media")
+        }
+        windowSpaces[2] = [1]
+        shown = [1]
+        primary.refreshWindowSpaces()
+        let returnDeadline = Date().addingTimeInterval(2)
+        while model.windows[2].frame == mediaFrame, Date() < returnDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        if primary.session.windowsOnOtherSpaces.contains(ids[2]) || model.windows[2].frame == mediaFrame
+            || primary.session.alignedFrame(for: ids[2]) != model.windows[2].frame {
+            failures.append("a window did not rejoin its workspace after leaving media full screen")
+        }
 
         windowSpaces[2] = [2]
         shown = [2]
@@ -6595,6 +6622,16 @@ enum WindowSessionSmoke {
             failures.append("the helper window did not enter full screen")
         } else if !WindowAccess.isFullScreen(element) {
             failures.append("a real full-screen window returned to its pane without opting in")
+        } else {
+            do {
+                let id = CGWindowID(helper.windows[0])
+                let snapshot = try WindowAccess.spaceSnapshot(for: [id])
+                if snapshot.windows[id]?.isDisjoint(with: snapshot.shownFullScreenSpaces) != false {
+                    failures.append("the helper's full-screen Space was not distinguished from a desktop")
+                }
+            } catch {
+                failures.append("could not check the helper's full-screen Space: \(error.localizedDescription)")
+            }
         }
         controller.returnsFullScreenWindows = true
         controller.windowsChangedOutsideWorkspace()

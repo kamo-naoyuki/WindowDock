@@ -62,6 +62,8 @@ open dist/WindowDock.app
   overlapping-rectangles icon marks tabs whose windows are on another desktop; click one to switch to that desktop.
   The workspace leaves a desktop once none of its windows remain there, and closing it on any desktop closes it
   everywhere. **+** and restoring saved tabs also find windows on other desktops.
+- **View images and videos full screen:** Use the viewer’s full-screen button as usual. By default, WindowDock leaves its
+  full-screen Space alone, including on a second display. Exit full screen to use the window in its workspace again.
 
 ## Features
 
