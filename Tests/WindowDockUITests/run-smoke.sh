@@ -12,6 +12,8 @@
 # --mouse-gesture-only right-clicks and right-drags with the real pointer over windows it opens, so a full run skips it.
 # --tab-preview-capture-only captures real windows for tab hover previews after a resize and after opening a window, so
 # it needs Screen Recording permission; keep the pointer still while it moves tabs beneath it.
+# --tab-title-only checks title fades, adaptive same-app prefixes, hover/active close buttons and stable tab slots.
+# --tab-order-only checks optional same-app adjacency after reordering, additions, transfers and grouping.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -74,7 +76,7 @@ if [[ "${1:-}" == --stage-manager-only ]]; then
   exit
 fi
 
-if [[ "${1:-}" == --tab-layout-only || "${1:-}" == --tab-bar-reveal-delay-only \
+if [[ "${1:-}" == --tab-layout-only || "${1:-}" == --tab-title-only || "${1:-}" == --tab-bar-reveal-delay-only \
   || "${1:-}" == --vertical-tab-width-only \
   || "${1:-}" == --hover-help-only || "${1:-}" == --spring-load-only ]]; then
   "$OUT/tab-layout-smoke" "$@"

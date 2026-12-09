@@ -923,8 +923,13 @@ enum TabLayoutSmoke {
             view.window!
                 .convertPoint(toScreen: view.convert(NSPoint(x: x ?? view.bounds.midX, y: view.bounds.midY), to: nil))
         }
+        func closePoint(_ tab: WorkspaceChromeView.Tab) -> NSPoint {
+            tab.view.mouseEntered(with: tracking)
+            layout()
+            return screenPoint(tab.close)
+        }
         func closeTwice(at slot: Int) {
-            let point = screenPoint(groups[slot].close)
+            let point = closePoint(groups[slot])
             let viewport = chrome.tabs.visibleRect
             chrome.mouseEntered(with: tracking)
             for _ in 0 ..< 2 {
@@ -936,7 +941,7 @@ enum TabLayoutSmoke {
                     break
                 }
                 (hit as? NSButton)?.performClick(nil)
-                let center = screenPoint(groups[slot].close)
+                let center = closePoint(groups[slot])
                 let visible = chrome.tabs.visibleRect
                 if groups[slot].id != next || abs(center.x - point.x) > 1 || abs(center.y - point.y) > 1
                     || visible.origin != viewport.origin || visible.height != viewport.height {
@@ -971,7 +976,7 @@ enum TabLayoutSmoke {
         items = Array(all.prefix(7))
         render()
         settle()
-        let lastClose = screenPoint(groups[groups.count - 1].close)
+        let lastClose = closePoint(groups[groups.count - 1])
         let compressedWidth = groups[0].view.bounds.width
         chrome.mouseEntered(with: tracking)
         for _ in 0 ..< 2 {
@@ -1064,9 +1069,9 @@ enum TabLayoutSmoke {
         settle()
         let normal = groups[1]
         let frames = groups.map(\.view.frame)
-        let closePoint = screenPoint(normal.close)
+        let normalClosePoint = closePoint(normal)
         normal.view.mouseExited(with: tracking)
-        func hitsClose() -> Bool { chrome.hitTest(host.convertPoint(fromScreen: closePoint)) === normal.close }
+        func hitsClose() -> Bool { chrome.hitTest(host.convertPoint(fromScreen: normalClosePoint)) === normal.close }
         if normal.close.alphaValue != 0 || hitsClose() {
             failures.append("a tab not under the pointer showed or accepted a click on ×")
         }
@@ -1092,6 +1097,57 @@ enum TabLayoutSmoke {
             }
         } else { failures.append("missing window drop preview") }
         chrome.hideWindowDropTarget()
+        items = Array(all.prefix(3))
+        items[2].tabPinned = true
+        func isClickable(_ tab: WorkspaceChromeView.Tab) -> Bool {
+            guard !tab.close.isHidden else { return false }
+            let point = chrome.convert(NSPoint(x: tab.close.bounds.midX, y: tab.close.bounds.midY), from: tab.close)
+            return chrome.hitTest(point) === tab.close
+        }
+        for position: TabBarPosition in [.top, .left] {
+            chrome.setTabBarPosition(position)
+            items[0].selected = true
+            items[1].selected = false
+            items[2].selected = false
+            render()
+            groups.forEach { $0.view.clearHover() }
+            layout()
+            let frames = groups.map(\.view.frame)
+            let fullWidth = groups[0].select.frame.width
+            if groups.contains(where: { $0.close.alphaValue != 0 }) {
+                failures.append("\(position): hover mode showed × without hovering")
+            }
+            chrome.showsCloseButtonOnActiveTab = true
+            groups[1].view.mouseEntered(with: tracking)
+            layout()
+            if !isClickable(groups[0]) || groups[1].close.alphaValue != 0 || !groups[2].close.isHidden
+                || groups[0].select.frame.width >= fullWidth || groups.map(\.view.frame) != frames {
+                failures.append("\(position): active-tab mode did not reserve × space only on the selected tab")
+            }
+            items[0].selected = false
+            items[1].selected = true
+            chrome.updateTabs(items)
+            groups[1].view.clearHover()
+            layout()
+            if groups[0].close.alphaValue != 0 || !isClickable(groups[1])
+                || groups[0].select.frame.width != fullWidth || groups.map(\.view.frame) != frames {
+                failures.append("\(position): changing selection did not move × and return its space to the old title")
+            }
+            items[1].selected = false
+            items[2].selected = true
+            chrome.updateTabs(items)
+            groups[0].view.mouseEntered(with: tracking)
+            groups[2].view.mouseEntered(with: tracking)
+            layout()
+            if groups.contains(where: { $0.close.alphaValue != 0 }) || !groups[2].close.isHidden {
+                failures.append("\(position): hovering or selecting a pinned tab revealed × in active-tab mode")
+            }
+            chrome.showsCloseButtonOnActiveTab = false
+            if !isClickable(groups[0]) || !groups[2].close.isHidden || groups.map(\.view.frame) != frames {
+                failures.append("\(position): disabling active-tab mode did not immediately restore hover behavior")
+            }
+            groups.forEach { $0.view.clearHover() }
+        }
         return failures
     }
 
@@ -2141,10 +2197,169 @@ enum TabLayoutSmoke {
                 return failures + ["could not find the drawn tab name (\(count) glyphs)"]
             }
             let fadedWidth = CGFloat(lastInk - lastOpaque) / scale
-            if (count == 3 ? fadedWidth > 2 : !(8 ... 16).contains(fadedWidth))
+            if (count == 3 ? fadedWidth > 2 : !(3 ... 6).contains(fadedWidth))
                 || button.toolTip != name || button.title != name {
                 failures.append("expected only the overflowing title to fade: \(count) glyphs, \(fadedWidth)pt fade")
             }
+            guard count == 80 else { continue }
+            for (compact, position): (Bool, TabBarPosition) in [(false, .top), (true, .top),
+                                                                (false, .left), (true, .left)] {
+                chrome.compactTabBar = compact
+                chrome.setTabBarPosition(position)
+                let neighbors = chrome.setTabs([
+                    WorkspaceTabItem(id: first.id, title: name, selected: true), last,
+                ])
+                chrome.layoutSubtreeIfNeeded()
+                let event = TabBarTrackingEvent()
+                let frames = neighbors.map(\.view.frame)
+                tab.view.mouseEntered(with: event)
+                chrome.layoutSubtreeIfNeeded()
+                let closeFrame = tab.close.frame
+                let hitPoint = chrome.convert(NSPoint(x: closeFrame.midX, y: closeFrame.midY), from: tab.view)
+                func textEnd() -> CGFloat? {
+                    guard let image = button.bitmapImageRepForCachingDisplay(in: button.bounds) else { return nil }
+                    button.cacheDisplay(in: button.bounds, to: image)
+                    let last = (0 ..< image.pixelsWide).last { x in
+                        (0 ..< image.pixelsHigh).contains { (image.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.02 }
+                    }
+                    return last
+                        .map { button.frame.minX + CGFloat($0 + 1) * button.bounds.width / CGFloat(image.pixelsWide) }
+                }
+                let hoveredEnd = textEnd()
+                tab.view.mouseExited(with: event)
+                chrome.layoutSubtreeIfNeeded()
+                let idleEnd = textEnd()
+                if let idleEnd, let hoveredEnd {
+                    if idleEnd < closeFrame.maxX - 2 || hoveredEnd > closeFrame.minX
+                        || idleEnd - hoveredEnd < closeFrame.width || neighbors.map(\.view.frame) != frames
+                        || chrome.hitTest(hitPoint) !== button {
+                        failures
+                            .append(
+                                "\(position), compact=\(compact): idle title did not use the × slot without moving tabs: \(idleEnd), \(hoveredEnd), \(closeFrame)"
+                            )
+                    }
+                    tab.view.mouseEntered(with: event)
+                    chrome.layoutSubtreeIfNeeded()
+                    if textEnd() != hoveredEnd || chrome.hitTest(hitPoint) !== tab.close
+                        || neighbors.map(\.view.frame) != frames {
+                        failures
+                            .append(
+                                "\(position), compact=\(compact): hover did not clear text for a clickable × in place"
+                            )
+                    }
+                    tab.view.mouseExited(with: event)
+                    chrome.layoutSubtreeIfNeeded()
+                    if textEnd() != idleEnd || neighbors.map(\.view.frame) != frames {
+                        failures
+                            .append(
+                                "\(position), compact=\(compact): leaving hover did not restore the full-width title"
+                            )
+                    }
+                } else { failures.append("could not measure the title before and after hover") }
+            }
+        }
+        return failures
+    }
+
+    @MainActor
+    private static func checkCommonTabTitlePrefixes() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 1200, height: 600),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        defer { host.close() }
+        let prefix = String(repeating: "█", count: 40)
+        var items = [
+            WorkspaceTabItem(id: UUID(), title: prefix + "A    Z", selected: true, applicationID: "app.one"),
+            WorkspaceTabItem(id: UUID(), title: prefix + "B    Z", selected: false, applicationID: "app.one"),
+            WorkspaceTabItem(id: UUID(), title: prefix + "Other", selected: false, applicationID: "app.two"),
+        ]
+        let tabs = chrome.setTabs(items)
+        chrome.layoutSubtreeIfNeeded()
+        let cells = tabs.compactMap { $0.select.cell as? WorkspaceTabButtonCell }
+        guard cells.count == 3 else { return ["missing tab title cells"] }
+        var failures: [String] = []
+        if cells.map(\.commonTitlePrefix) != [prefix, prefix, ""] {
+            failures.append("default prefix shortening did not group only tabs of the same application")
+        }
+        let button = tabs[0].select
+        func ink() -> (columns: [CGFloat], scale: CGFloat)? {
+            guard let bitmap = button.bitmapImageRepForCachingDisplay(in: button.bounds) else { return nil }
+            button.cacheDisplay(in: button.bounds, to: bitmap)
+            let columns = (0 ..< bitmap.pixelsWide).map { x in
+                (0 ..< bitmap.pixelsHigh).compactMap { bitmap.colorAt(x: x, y: $0)?.alphaComponent }.max() ?? 0
+            }
+            return (columns, CGFloat(bitmap.pixelsWide) / button.bounds.width)
+        }
+        func longestGap(_ columns: [CGFloat], scale: CGFloat) -> CGFloat {
+            guard let first = columns.firstIndex(where: { $0 > 0.1 }),
+                  let last = columns.lastIndex(where: { $0 > 0.1 }) else { return 0 }
+            var longest = 0, run = 0
+            for alpha in columns[first ... last] {
+                run = alpha < 0.02 ? run + 1 : 0
+                longest = max(longest, run)
+            }
+            return CGFloat(longest) / scale
+        }
+        guard let shortened = ink(), let font = button.font else {
+            return ["could not render a shortened same-app tab name"]
+        }
+        let minimumGap = NSAttributedString(string: "   ", attributes: [.font: font]).size().width
+        if shortened.columns[Int(2 * shortened.scale)] >= shortened.columns[Int(30 * shortened.scale)] * 0.7
+            || longestGap(shortened.columns, scale: shortened.scale) < minimumGap {
+            failures
+                .append(
+                    "shortened title: leading alpha \(shortened.columns[Int(2 * shortened.scale)]), solid alpha \(shortened.columns[Int(30 * shortened.scale)]), suffix gap \(longestGap(shortened.columns, scale: shortened.scale))pt"
+                )
+        }
+        let frames = tabs.map(\.view.frame)
+        chrome.shortensCommonTabPrefixes = false
+        guard let full = ink() else { return ["could not render an unshortened same-app tab name"] }
+        if cells.contains(where: { !$0.commonTitlePrefix.isEmpty })
+            || longestGap(full.columns, scale: full.scale) > 2
+            || full.columns[Int(2 * full.scale)] <= shortened.columns[Int(2 * shortened.scale)] * 1.5
+            || frames != tabs.map(\.view.frame) || button.title != items[0].title
+            || button.toolTip != items[0].title {
+            failures.append("disabling prefix shortening did not restore the original name without resizing tabs")
+        }
+        chrome.shortensCommonTabPrefixes = true
+        items[0].title = "1: " + prefix + "A    Z"
+        items[0].titleLeadingText = "1: "
+        items[1].title = "2: " + prefix + "B    Z"
+        items[1].titleLeadingText = "2: "
+        chrome.updateTabs(items)
+        if cells.map(\.commonTitlePrefix) != [prefix, prefix, ""] || cells[0].titleLeadingText != "1: " {
+            failures.append("pane labels prevented matching the actual window names")
+        }
+        items[0].title = "Project A"
+        items[1].title = "Project B"
+        items[0].titleLeadingText = ""
+        items[1].titleLeadingText = ""
+        chrome.updateTabs(items)
+        guard let fitting = ink() else { return ["could not render a fitting same-app tab name"] }
+        chrome.shortensCommonTabPrefixes = false
+        if ink()?.columns != fitting.columns {
+            failures.append("a fully fitting title was shortened or faded at its leading edge")
+        }
+        chrome.shortensCommonTabPrefixes = true
+        items[1].title = "Unrelated"
+        chrome.updateTabs(items)
+        if cells.contains(where: { !$0.commonTitlePrefix.isEmpty }) {
+            failures.append("a title change left a stale shared prefix")
+        }
+        items[1].title = "Project B"
+        chrome.updateTabs(items)
+        chrome.setTabs([items[0], items[2]])
+        if !cells[0].commonTitlePrefix.isEmpty {
+            failures.append("removing the other same-app tab left the remaining title shortened")
+        }
+        chrome.clearTabs()
+        let only = chrome.setTabs([
+            WorkspaceTabItem(id: UUID(), title: "Project C", selected: true, applicationID: "app.one"),
+        ])[0]
+        if (only.select.cell as? WorkspaceTabButtonCell)?.commonTitlePrefix != "" {
+            failures.append("clearing the tabs left old names participating in prefix matching")
         }
         return failures
     }
@@ -2175,6 +2390,14 @@ enum TabLayoutSmoke {
             return
         }
         app.setActivationPolicy(hoverOnly ? .prohibited : .accessory)
+        if CommandLine.arguments.contains("--tab-title-only") {
+            let failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes() + checkCloseSlotsAndWrapping()
+            for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
+            if failures.isEmpty {
+                print("PASS: adaptive title prefixes, fades, hover/active close modes and stable tab slots")
+            }
+            exit(failures.isEmpty ? 0 : 1)
+        }
         if CommandLine.arguments.contains("--tab-bar-reveal-delay-only") {
             app.finishLaunching()
             let controller = WorkspaceController(name: "Tab bar reveal delay smoke")
@@ -2254,7 +2477,8 @@ enum TabLayoutSmoke {
         let chrome = WorkspaceChromeView(frame: .zero)
         host.contentView = chrome
         chrome.workspaceButton.title = "Workspace"
-        var failures = checkTabStripFeedback() + checkCloseSlotsAndWrapping() + checkIconOnlyTabs()
+        var failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes()
+            + checkCloseSlotsAndWrapping() + checkIconOnlyTabs()
             + checkCompactTabBar() + checkAutoHiddenTabAppearance()
             + checkTabBarOpacitySettings() + checkTabBarOpacity() + checkSpringLoadedTabs(realDrag: false)
 

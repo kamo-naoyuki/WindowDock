@@ -476,6 +476,8 @@ struct WorkspaceTabItem {
     var shortcutNumber: Int? = nil
     var hasManagedWindow = false
     var hasCustomName = false
+    var applicationID: String?
+    var titleLeadingText = ""
     var playingAudio = false
     var onOtherSpace = false
     /// A combined tab: it shows a remembered pane state, so its tab only reorders when dragged.
@@ -499,6 +501,17 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     /// Shows only each tab's icon. The window name stays in the tab's tooltip and accessibility label.
     var showsTabIconsOnly = false {
         didSet { if showsTabIconsOnly != oldValue { refreshTabAppearance() } }
+    }
+    var shortensCommonTabPrefixes = true {
+        didSet { if shortensCommonTabPrefixes != oldValue { updateTitlePrefixes() } }
+    }
+    var showsCloseButtonOnActiveTab = false {
+        didSet {
+            if showsCloseButtonOnActiveTab != oldValue {
+                for tab in tabSizing { updateCloseButton(tab) }
+                layoutSubtreeIfNeeded()
+            }
+        }
     }
     /// Tighter tabs without the workspace name; the controls after the tabs appear from a handle at the end.
     var compactTabBar = false {
@@ -1193,11 +1206,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         if tabBarPosition.isVertical {
             setSecondRow(nil)
             let verticalContentWidth = verticalTabBarWidth - 10 - fixedGroupWidth
-            for tab in tabSizing where tab.constraint.constant != verticalContentWidth {
+            for tab in tabSizing {
                 tab.constraint.constant = verticalContentWidth
+                    + metrics.chromeWidth(showsClose: tabItems[tab.id]?.tabPinned != true)
             }
-            if let windowDropPreviewWidth, windowDropPreviewWidth.constant != verticalContentWidth {
-                windowDropPreviewWidth.constant = verticalContentWidth
+            if let windowDropPreviewWidth, windowDropPreviewWidth.constant != verticalContentWidth + fixedGroupWidth {
+                windowDropPreviewWidth.constant = verticalContentWidth + fixedGroupWidth
             }
             let count = tabSizing.count + (windowDropPreviewWidth == nil ? 0 : 1)
             let naturalHeight = CGFloat(count) * metrics.tabHeight + CGFloat(max(0, count - 1)) * tabs.spacing
@@ -1240,14 +1254,17 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             preferredTabWidth.constant = targetWidth
         }
         for tab in tabSizing {
-            let contentWidth = tabItems[tab.id]?.tabPinned == true
+            let pinned = tabItems[tab.id]?.tabPinned == true
+            let contentWidth = pinned
                 ? WindowGeometry.iconOnlyTabContentWidth : layout.contentWidth
-            if abs(tab.constraint.constant - contentWidth) > 0.01 {
-                tab.constraint.constant = contentWidth
+            let groupWidth = contentWidth + metrics.chromeWidth(showsClose: !pinned)
+            if abs(tab.constraint.constant - groupWidth) > 0.01 {
+                tab.constraint.constant = groupWidth
             }
         }
-        if let windowDropPreviewWidth, abs(windowDropPreviewWidth.constant - layout.contentWidth) > 0.01 {
-            windowDropPreviewWidth.constant = layout.contentWidth
+        if let windowDropPreviewWidth,
+           abs(windowDropPreviewWidth.constant - layout.contentWidth - fixedGroupWidth) > 0.01 {
+            windowDropPreviewWidth.constant = layout.contentWidth + fixedGroupWidth
         }
     }
 
@@ -1256,10 +1273,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         guard closeSizing != nil, !tabBarPosition.isVertical, !tabSizing.isEmpty else { return }
         let split = min(tabs.secondRow ?? tabSizing.count, tabSizing.count)
         func extent(_ row: ArraySlice<Tab>) -> CGFloat {
-            row.reduce(0) {
-                let chrome = metrics.chromeWidth(showsClose: !$1.close.isHidden)
-                return $0 + $1.constraint.constant + chrome
-            }
+            row.reduce(0) { $0 + $1.constraint.constant }
                 + CGFloat(max(0, row.count - 1)) * tabs.spacing
         }
         let content = max(extent(tabSizing[..<split]), extent(tabSizing[split...]))
@@ -1724,18 +1738,18 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                 button.imageHugsTitle = true
             }
             let preview = WorkspaceTabGroup(views: [button])
+            preview.distribution = .fill
             preview.isFloating = true
             preview.spacing = metrics.titleSpacing
             preview.edgeInsets = NSEdgeInsets(
-                top: 0, left: metrics.leadingInset, bottom: 0,
-                right: metrics.trailingInset + metrics.titleSpacing + TabBarMetrics.closeWidth
+                top: 0, left: metrics.leadingInset, bottom: 0, right: metrics.trailingInset
             )
             preview.wantsLayer = true
             preview.layer?.cornerRadius = 7
             preview.layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
             preview.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
             preview.alphaValue = 0.55
-            let width = button.widthAnchor.constraint(equalToConstant: 100)
+            let width = preview.widthAnchor.constraint(equalToConstant: 100)
             NSLayoutConstraint.activate([
                 width,
                 button.heightAnchor.constraint(equalToConstant: metrics.titleHeight),
@@ -2583,6 +2597,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             }
             return tab
         }
+        updateTitlePrefixes()
         tabScroll.isHidden = items.isEmpty
         if items.isEmpty {
             setSecondRow(nil)
@@ -2618,6 +2633,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     func updateTabs(_ items: [WorkspaceTabItem]) {
         guard items.map(\.id) == tabSizing.map(\.id) else { return }
         for (tab, item) in zip(tabSizing, items) { configure(tab, for: item) }
+        updateTitlePrefixes()
     }
 
     func updateSpringLoad(at screenPoint: NSPoint, pasteboard: NSPasteboard) {
@@ -2639,6 +2655,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                                              playingAudio: playingAudio))
         tabSizing.append(tab)
         tabs.addArrangedSubview(tab.view)
+        updateTitlePrefixes()
         tabScroll.isHidden = false
         updateTabWidths()
         needsLayout = true
@@ -2700,12 +2717,16 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             WorkspaceTabCloseButton(frame: .zero), symbol: "xmark", title: "×", width: TabBarMetrics.closeWidth
         )
         let group = WorkspaceTabGroup(views: [select, close])
+        group.distribution = .fill
         group.detachesHiddenViews = true
-        // Keep the slot even when the × is invisible, so adjacent tabs and repeated closes never move on hover.
         close.alphaValue = 0
         group.onHover = { [weak self] isHovering in
-            close.alphaValue = isHovering ? 1 : 0
-            self?.onTabHover?(id, isHovering)
+            guard let self else { return }
+            if let tab = self.tabSizing.first(where: { $0.id == id }) {
+                self.updateCloseButton(tab)
+                tab.view.layoutSubtreeIfNeeded()
+            }
+            self.onTabHover?(id, isHovering)
         }
         group.onSpringLoad = { [weak select] in
             guard let select, let action = select.action else { return }
@@ -2735,17 +2756,18 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         group.wantsLayer = true
         group.layer?.cornerRadius = 7
         group.layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        let selectWidth = select.widthAnchor.constraint(equalToConstant: 200)
+        // Fix the whole tab, letting its title use the hidden × slot without moving adjacent tabs.
+        let groupWidth = group.widthAnchor.constraint(equalToConstant: 200 + metrics.chromeWidth(showsClose: true))
         let titleHeight = select.heightAnchor.constraint(equalToConstant: metrics.titleHeight)
         let groupHeight = group.heightAnchor.constraint(equalToConstant: metrics.tabHeight)
         NSLayoutConstraint.activate([
             select.widthAnchor.constraint(greaterThanOrEqualToConstant: WindowGeometry.minimumTabContentWidth),
-            selectWidth,
+            groupWidth,
             titleHeight,
             groupHeight,
         ])
         return Tab(
-            id: id, view: group, select: select, close: close, pin: pin, constraint: selectWidth,
+            id: id, view: group, select: select, close: close, pin: pin, constraint: groupWidth,
             titleHeight: titleHeight, groupHeight: groupHeight
         )
     }
@@ -2772,6 +2794,33 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         for tab in tabSizing {
             if let item = tabItems[tab.id] { configure(tab, for: item) }
         }
+        updateTitlePrefixes()
+    }
+
+    private func updateTitlePrefixes() {
+        let names = tabSizing.compactMap { tabItems[$0.id] }.compactMap { item -> (app: String, title: String)? in
+            guard shortensCommonTabPrefixes, !showsTabIconsOnly, !item.tabPinned, !item.paneGroup,
+                  let app = item.applicationID else { return nil }
+            return (app, String(item.title.dropFirst(item.titleLeadingText.count)))
+        }
+        let prefixes = Dictionary(grouping: names, by: \.app)
+            .mapValues { TabTitlePrefix.sharedPrefix(in: $0.map(\.title)) }
+        for tab in tabSizing {
+            guard let item = tabItems[tab.id], let cell = tab.select.cell as? WorkspaceTabButtonCell else { continue }
+            let prefix = item.tabPinned || item.paneGroup ? ""
+                : item.applicationID.flatMap { prefixes[$0] } ?? ""
+            if cell.commonTitlePrefix != prefix {
+                cell.commonTitlePrefix = prefix
+                tab.select.needsDisplay = true
+            }
+        }
+    }
+
+    private func updateCloseButton(_ tab: Tab) {
+        guard let item = tabItems[tab.id] else { return }
+        let visible = !item.tabPinned && (showsCloseButtonOnActiveTab ? item.selected : tab.view.isHovered)
+        tab.close.alphaValue = visible ? 1 : 0
+        tab.close.isHidden = item.tabPinned || (!visible && !tab.select.title.isEmpty)
     }
 
     private func configure(_ tab: Tab, for item: WorkspaceTabItem) {
@@ -2780,7 +2829,10 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let iconOnly = showsTabIconsOnly || item.tabPinned
         select.title = iconOnly ? "" : item.title
         select.alignment = item.tabPinned ? .center : .left
-        (select.cell as? WorkspaceTabButtonCell)?.combinedWindows = iconOnly ? [] : item.combinedWindows
+        if let cell = select.cell as? WorkspaceTabButtonCell {
+            cell.combinedWindows = iconOnly ? [] : item.combinedWindows
+            cell.titleLeadingText = iconOnly ? "" : item.titleLeadingText
+        }
         let image = item.icon ?? (iconOnly ? Self.combinedIcon(item.combinedWindows.compactMap(\.icon)) : nil)
             ?? (iconOnly ? NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil) : nil)
         let icon = image?.copy() as? NSImage
@@ -2802,7 +2854,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         // Assigning NSButton.title again would switch its cell out of image-only mode.
         tab.close.toolTip = closeTitle
         tab.close.setAccessibilityLabel(closeTitle)
-        tab.close.isHidden = item.tabPinned
+        updateCloseButton(tab)
         let showsPin = item.pinned
         tab.pin.isHidden = !showsPin
         tab.pin.toolTip = L("固定中")

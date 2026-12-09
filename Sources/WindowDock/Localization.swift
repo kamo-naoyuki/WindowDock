@@ -357,6 +357,20 @@ private let translations: [String: [String]] = [
     "タブバーをコンパクトにする": [
         "Compact Tab Bar", "紧凑标签栏", "탭 막대를 간결하게 표시", "Barra de pestañas compacta",
     ],
+    "同じアプリのタブ名の共通部分を省略する": [
+        "Shorten Common Prefixes in Tab Names from the Same App", "省略同一应用标签名称的共同前缀",
+        "같은 앱의 탭 이름에서 공통 접두사 줄이기",
+        "Acortar prefijos comunes en nombres de pestañas de la misma app",
+    ],
+    "選択中のタブに「×」ボタンを表示する（ホバーの代わり）": [
+        "Show × on the Active Tab Instead of on Hover", "在当前标签页显示 ×（而非悬停时）",
+        "마우스를 올릴 때 대신 선택한 탭에 × 표시",
+        "Mostrar × en la pestaña activa en vez de al pasar el cursor",
+    ],
+    "同じアプリのタブを隣り合わせにする": [
+        "Keep Tabs from the Same App Together", "让同一应用的标签页相邻",
+        "같은 앱의 탭을 나란히 유지", "Mantener juntas las pestañas de la misma app",
+    ],
     "タブバーの不透明度": [
         "Tab Bar Opacity", "标签栏不透明度", "탭 막대 불투명도", "Opacidad de la barra de pestañas",
     ],

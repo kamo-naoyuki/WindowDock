@@ -150,6 +150,7 @@ enum WorkspaceBackgroundSmoke {
             let audioOnly = CommandLine.arguments.contains("--audio-indicator-only")
             let autoGroupOnly = CommandLine.arguments.contains("--auto-group-only")
             let paneGroupOnly = CommandLine.arguments.contains("--pane-group-only")
+            let tabOrderOnly = CommandLine.arguments.contains("--tab-order-only")
             let previousUsedTabOnly = CommandLine.arguments.contains("--previous-used-tab-only")
             let tabSearchOnly = CommandLine.arguments.contains("--tab-search-only")
             let tabWheelOnly = CommandLine.arguments.contains("--tab-wheel-only")
@@ -160,7 +161,12 @@ enum WorkspaceBackgroundSmoke {
             let languageSettingsOnly = CommandLine.arguments.contains("--language-settings-only")
             let paneDividerWidthOnly = CommandLine.arguments.contains("--pane-divider-width-only")
             let failures: [String]
-            if paneDividerWidthOnly {
+            if tabOrderOnly {
+                failures = WindowSessionSmoke.runSameAppTabOrderChecks()
+                    + WindowSessionSmoke.runWindowInsertionChecks() + WindowSessionSmoke.runTransferChecks()
+                    + WindowSessionSmoke.runWorkspaceMergeChecks() + WindowSessionSmoke.runPaneGroupChecks()
+                    + WindowSessionSmoke.runNewTabChecks()
+            } else if paneDividerWidthOnly {
                 failures = WindowSessionSmoke.runPaneDividerWidthChecks()
             } else if languageSettingsOnly {
                 failures = WindowSessionSmoke.runApplicationLanguageSettingsChecks()
@@ -263,7 +269,9 @@ enum WorkspaceBackgroundSmoke {
             }
             if failures.isEmpty {
                 print(
-                    paneDividerWidthOnly
+                    tabOrderOnly
+                        ? "PASS: stable same-app tab ordering, additions, moves, transfers, pins and combined tabs"
+                        : paneDividerWidthOnly
                         ? "PASS: pane divider width setting, range validation, applied gap and double-click target"
                         : languageSettingsOnly
                         ? "PASS: application language preference, persistence, and system fallback"
@@ -1579,11 +1587,29 @@ enum WorkspaceBackgroundSmoke {
             WorkspaceTabItem(id: UUID(), title: title, icon: icon, selected: false, playingAudio: true)
         })
         chrome.layoutSubtreeIfNeeded()
-        if let tab = crowded.first(where: {
-            $0.select.audioIndicator?.isHidden == false
-                || ($0.select.cell as? WorkspaceTabButtonCell)?.trailingInset != 0
-        }) {
-            failures.append("a crowded \(tab.select.frame.width)pt tab gave its app icon's place to a speaker")
+        guard let event = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                 timestamp: 0, windowNumber: host.windowNumber, context: nil,
+                                                 eventNumber: 1, trackingNumber: 0, userData: nil) else {
+            return failures + ["could not create an audio tab hover event"]
+        }
+        for tab in crowded.prefix(1) {
+            let frame = tab.view.frame
+            for hovered in [false, true, false] {
+                if hovered { tab.view.mouseEntered(with: event) } else { tab.view.clearHover() }
+                chrome.layoutSubtreeIfNeeded()
+                let button = tab.select
+                if (button.audioIndicator?.isHidden == false) != !hovered
+                    || ink(button, from: 0, to: 18) <= 0 || tab.view.frame != frame {
+                    failures.append("crowded tab lost its icon or failed to share the × slot with its speaker")
+                }
+                if hovered, (button.cell as? WorkspaceTabButtonCell)?.trailingInset != 0 {
+                    failures.append("a hovered crowded tab reserved space for a hidden speaker")
+                }
+                if let speaker = button.audioIndicator, !speaker.isHidden,
+                   ink(button, from: speaker.frame.minX, to: button.bounds.maxX) != 0 {
+                    failures.append("a crowded tab drew its title under the speaker in the reclaimed × slot")
+                }
+            }
         }
 
         // Narrow tabs have room for the speaker but not for legible text.

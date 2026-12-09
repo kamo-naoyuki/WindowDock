@@ -157,6 +157,7 @@ final class WorkspaceTabGroup: NSStackView {
     private var hovered = false {
         didSet { if oldValue != hovered { updateBackground() } }
     }
+    var isHovered: Bool { hovered }
     private var springLoadingHighlight: NSSpringLoadingHighlight = .none {
         didSet { if oldValue != springLoadingHighlight { updateBackground() } }
     }
@@ -360,6 +361,8 @@ final class WorkspaceTabButtonCell: NSButtonCell {
     )!
 
     var trailingInset: CGFloat = 0
+    var commonTitlePrefix = ""
+    var titleLeadingText = ""
     /// The windows of a combined tab, whose title is their names joined.
     var combinedWindows: [(name: String, icon: NSImage?)] = []
 
@@ -372,7 +375,7 @@ final class WorkspaceTabButtonCell: NSButtonCell {
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
         guard !combinedWindows.isEmpty, title.length > 0,
               title.string == CombinedTabTitle.joined(combinedWindows.map(\.name))
-        else { return drawName(title, in: frame, controlView: controlView) }
+        else { return drawSingleTitle(title, in: frame, controlView: controlView) }
 
         let attributes = title.attributes(at: 0, effectiveRange: nil)
         let names = combinedWindows.map { NSAttributedString(string: $0.name, attributes: attributes) }
@@ -404,13 +407,43 @@ final class WorkspaceTabButtonCell: NSButtonCell {
         return NSRect(x: frame.minX, y: frame.minY, width: min(frame.width, x - frame.minX), height: frame.height)
     }
 
-    private func drawName(_ name: NSAttributedString, in frame: NSRect, controlView: NSView) -> NSRect {
+    private func drawSingleTitle(_ title: NSAttributedString, in frame: NSRect, controlView: NSView) -> NSRect {
+        guard !commonTitlePrefix.isEmpty, title.string.hasPrefix(titleLeadingText) else {
+            return drawName(title, in: frame, controlView: controlView)
+        }
+        let leadingLength = titleLeadingText.utf16.count
+        let leading = title.attributedSubstring(from: NSRange(location: 0, length: leadingLength))
+        let name = title.attributedSubstring(from: NSRange(
+            location: leadingLength,
+            length: title.length - leadingLength
+        ))
+        guard name.length > 0 else { return drawName(title, in: frame, controlView: controlView) }
+        let attributes = name.attributes(at: 0, effectiveRange: nil)
+        let leadingWidth = leading.size().width
+        let available = frame.width - leadingWidth
+        let fitted = TabTitlePrefix.fittedTitle(name.string, prefix: commonTitlePrefix) {
+            NSAttributedString(string: String($0), attributes: attributes).size().width <= available
+        }
+        guard fitted != name.string else { return drawName(title, in: frame, controlView: controlView) }
+        let text = NSMutableAttributedString(attributedString: leading)
+        text.append(name.attributedSubstring(from: NSRange(fitted.startIndex..., in: name.string)))
+        let fadedWidth = NSAttributedString(string: String(fitted.prefix(2)), attributes: attributes).size().width
+        return drawName(text, in: frame, controlView: controlView,
+                        leadingFade: (offset: leadingWidth, width: fadedWidth))
+    }
+
+    private func drawName(
+        _ name: NSAttributedString, in frame: NSRect, controlView: NSView,
+        leadingFade: (offset: CGFloat, width: CGFloat)? = nil
+    ) -> NSRect {
         let width = name.size().width
-        guard width > frame.width else { return super.drawTitle(name, withFrame: frame, in: controlView) }
+        guard width > frame.width || leadingFade != nil else {
+            return super.drawTitle(name, withFrame: frame, in: controlView)
+        }
         guard frame.width > 0, frame.height > 0,
               let context = NSGraphicsContext.current?.cgContext else { return .zero }
         if trailingInset > 0, frame.width < 10 { return .zero }
-        // Mask only the overflowing text. The tab background, icons and overlaid indicators stay opaque.
+        // Mask only the text. The tab background, icons and overlaid indicators stay opaque.
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: frame)
@@ -419,8 +452,15 @@ final class WorkspaceTabButtonCell: NSButtonCell {
         fullFrame.size.width = ceil(width)
         _ = super.drawTitle(name, withFrame: fullFrame, in: controlView)
         context.setBlendMode(.destinationIn)
-        context.drawLinearGradient(Self.fade, start: CGPoint(x: frame.maxX - min(16, frame.width), y: frame.midY),
-                                   end: CGPoint(x: frame.maxX, y: frame.midY), options: [.drawsBeforeStartLocation])
+        if let leadingFade {
+            let x = frame.minX + leadingFade.offset
+            context.drawLinearGradient(Self.fade, start: CGPoint(x: x + leadingFade.width, y: frame.midY),
+                                       end: CGPoint(x: x, y: frame.midY), options: [.drawsBeforeStartLocation])
+        }
+        if width > frame.width {
+            context.drawLinearGradient(Self.fade, start: CGPoint(x: frame.maxX - min(6, frame.width), y: frame.midY),
+                                       end: CGPoint(x: frame.maxX, y: frame.midY), options: [.drawsBeforeStartLocation])
+        }
         context.endTransparencyLayer()
         return frame
     }

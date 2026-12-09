@@ -90,8 +90,11 @@ final class WindowSession {
     /// The panes of the tabs outside combined tabs, kept while a combined tab is shown.
     private var baseState: PaneState?
     var onChange: (() -> Void)?
+    var keepsSameAppTabsTogether = false {
+        didSet { if oldValue != keepsSameAppTabsTogether { notifyChange() } }
+    }
     var closesWindowsOnRelease = false {
-        didSet { if oldValue != closesWindowsOnRelease { onChange?() } }
+        didSet { if oldValue != closesWindowsOnRelease { notifyChange() } }
     }
     var onMessage: ((WorkspaceNotice) -> Void)?
     var onConstraintWarningCleared: ((String) -> Void)?
@@ -276,7 +279,7 @@ final class WindowSession {
         } else {
             return // The tab may have closed while its rename sheet was open.
         }
-        onChange?()
+        notifyChange()
     }
 
     func setTabPinned(_ pinned: Bool, for tabID: UUID) {
@@ -290,7 +293,7 @@ final class WindowSession {
         }
         let previousOrder = tabIDs
         reorderTabEntries(tabEntries)
-        if tabIDs == previousOrder { onChange?() }
+        if tabIDs == previousOrder { notifyChange() }
     }
     var primaryID: UUID? { cells.first ?? nil }
     var secondaryID: UUID? { cells.count > 1 ? cells[1] : nil }
@@ -416,7 +419,7 @@ final class WindowSession {
         configureGrid(size)
         dissolveSinglePaneGroup()
         clearPresentation()
-        onChange?()
+        notifyChange()
         presentVisibleWindows()
     }
 
@@ -545,7 +548,7 @@ final class WindowSession {
               equalized != customLayout
         else { return false }
         self.customLayout = equalized
-        onChange?()
+        notifyChange()
         realign(raiseWindows: false)
         return true
     }
@@ -558,7 +561,7 @@ final class WindowSession {
         normalizePaneSwitchState()
         dissolveSinglePaneGroup()
         clearPresentation()
-        onChange?()
+        notifyChange()
         presentVisibleWindows()
     }
 
@@ -580,7 +583,7 @@ final class WindowSession {
         activeCell = index
         recordSelectionChange(from: previousSelection)
         if !pinnedCells.contains(index) { lastUnpinnedCell = index }
-        onChange?()
+        notifyChange()
     }
 
     func activateAdjacentPane(_ direction: Int) -> UUID? {
@@ -612,13 +615,13 @@ final class WindowSession {
             pinnedCells.remove(index)
             lastUnpinnedCell = index
         }
-        onChange?()
+        notifyChange()
     }
 
     func setPinnedCells(_ indices: [Int]) {
         pinnedCells = Set(indices.filter { cells.indices.contains($0) })
         normalizePaneSwitchState()
-        onChange?()
+        notifyChange()
     }
 
     private func normalizePaneSwitchState() {
@@ -695,7 +698,7 @@ final class WindowSession {
             lastUnpinnedCell: 0, assignments: Dictionary(uniqueKeysWithValues: others.map { ($0, 0) })
         )
         activeGroupID = group
-        onChange?()
+        notifyChange()
         return group
     }
 
@@ -705,7 +708,7 @@ final class WindowSession {
         guard paneGroups[group] != nil else { return }
         guard activeGroupID == group else {
             paneGroups[group] = nil
-            onChange?()
+            notifyChange()
             return
         }
         let previousSelection = selectedID
@@ -717,7 +720,7 @@ final class WindowSession {
             if let id = cells[index] { assignments[id] = index }
         }
         recordSelectionChange(from: previousSelection)
-        onChange?()
+        notifyChange()
         if activate, let id = selectedID, managedByID[id] != nil { focus(id) }
         presentVisibleWindows()
         if activate, selectedID.map(isStartPage) == true { onFocusStartPage?() }
@@ -757,7 +760,7 @@ final class WindowSession {
         guard restored else { return }
         applyPaneState(excludingGroupedTabs(from: livePaneState))
         clearPresentation()
-        onChange?()
+        notifyChange()
         presentVisibleWindows()
     }
 
@@ -940,7 +943,7 @@ final class WindowSession {
         )
         onPresentedFrame?(selectedID.flatMap { presentedFrames[$0] })
         onPresentedFrames?(presentedFrames)
-        onChange?()
+        notifyChange()
         report(errors)
     }
 
@@ -1172,13 +1175,13 @@ final class WindowSession {
             if let empty {
                 cells[empty] = window.id
                 assignments[window.id] = empty
-                onChange?()
+                notifyChange()
                 synchronize(bringToFront: false, raiseWindows: false, showShortcutHint: false)
                 return window.id
             }
         }
         assignments[window.id] = preferred
-        onChange?()
+        notifyChange()
         refreshSpacePlacement()
         if !windowsOnOtherSpaces.contains(window.id), !access.isFullScreen(candidate.element),
            let target = currentTargets()[preferred] {
@@ -1229,7 +1232,7 @@ final class WindowSession {
         if let last = added.last, !windowsOnOtherSpaces.contains(last.id) {
             select(last.id)
         } else if !added.isEmpty || leavesGroup {
-            onChange?()
+            notifyChange()
             presentVisibleWindows()
         }
         report(errors)
@@ -1271,7 +1274,7 @@ final class WindowSession {
             if !pinnedCells.contains(index) { lastUnpinnedCell = index }
         } else {
             guard let cell = tabSwitchCell else {
-                onChange?()
+                notifyChange()
                 if switching { presentVisibleWindows() }
                 return
             }
@@ -1283,7 +1286,7 @@ final class WindowSession {
         }
         recordSelectionChange(from: previousSelection)
         if !switching { replacePresentation(of: displaced, with: id) }
-        onChange?()
+        notifyChange()
         if activate, managedByID[id] != nil { focus(id) }
         presentVisibleWindows()
         if activate, isStartPage(id) { onFocusStartPage?() }
@@ -1303,7 +1306,7 @@ final class WindowSession {
         let previousSelection = selectedID
         switchPaneState(to: group)
         recordSelectionChange(from: previousSelection)
-        onChange?()
+        notifyChange()
         if activate {
             let local = { (id: UUID) in self.managedByID[id] != nil && !self.windowsOnOtherSpaces.contains(id) }
             if let id = selectedID.flatMap({ local($0) ? $0 : nil }) ?? groupMembers(group).first(where: local) {
@@ -1325,7 +1328,7 @@ final class WindowSession {
                 return
             }
             managedByID[id]?.candidate = fresh
-            onChange?()
+            notifyChange()
             do {
                 try access.focus(fresh.element, fresh.application)
             } catch {
@@ -1353,7 +1356,7 @@ final class WindowSession {
         activeCell = destination
         if !pinnedCells.contains(destination) { lastUnpinnedCell = destination }
         clearPresentation()
-        onChange?()
+        notifyChange()
         presentVisibleWindows()
     }
 
@@ -1361,6 +1364,28 @@ final class WindowSession {
         guard orderedIDs.count == tabIDs.count, Set(orderedIDs) == Set(tabIDs), orderedIDs != tabIDs
         else { return }
         tabIDs = orderedIDs
+        notifyChange()
+    }
+
+    private func notifyChange() {
+        if keepsSameAppTabsTogether {
+            let entries = tabEntries
+            func grouped(_ entries: [UUID]) -> [UUID] {
+                let applications = entries.map { entry -> String? in
+                    let members = paneGroups[entry] == nil ? [entry] : groupMembers(entry)
+                    let apps = members.compactMap { managedByID[$0]?.candidate.applicationID }
+                    guard apps.count == members.count, let first = apps.first,
+                          apps.allSatisfy({ $0 == first }) else { return nil }
+                    return first
+                }
+                return TabApplicationOrder.indices(for: applications).map { entries[$0] }
+            }
+            // Pinned tabs stay at the front; combined tabs stay intact, including ones spanning different apps.
+            let ordered = grouped(entries.filter(isTabPinned)) + grouped(entries.filter { !isTabPinned($0) })
+            tabIDs = ordered.flatMap { entry in
+                paneGroups[entry] == nil ? [entry] : tabIDs.filter(groupMembers(entry).contains)
+            }
+        }
         onChange?()
     }
 
@@ -1432,8 +1457,8 @@ final class WindowSession {
         if !pinnedTabIDs.isEmpty { reorderTabEntries(tabEntries) }
         if !destination.pinnedTabIDs.isEmpty { destination.reorderTabEntries(destination.tabEntries) }
         // Both ownership lists are updated before observers run; never restore the transferred window here.
-        onChange?()
-        destination.onChange?()
+        notifyChange()
+        destination.notifyChange()
         presentVisibleWindows()
         destination.presentVisibleWindows()
         return true
@@ -1479,8 +1504,8 @@ final class WindowSession {
             reorderTabEntries(tabEntries)
         }
         // Both ownership lists are updated before observers run; never restore a moved window here.
-        source.onChange?()
-        onChange?()
+        source.notifyChange()
+        notifyChange()
         presentVisibleWindows()
         return ids.count
     }
@@ -1532,7 +1557,7 @@ final class WindowSession {
         reconcilePanes()
         refreshSpacePlacement(force: true)
         showLocalTabsInPanes(arrived: [])
-        onChange?()
+        notifyChange()
         presentVisibleWindows()
     }
 
@@ -1561,7 +1586,7 @@ final class WindowSession {
     /// an arrived window.
     func updatePanesAfterSpaceChange(arrived: Set<UUID>) {
         guard showLocalTabsInPanes(arrived: arrived) else { return }
-        onChange?()
+        notifyChange()
         presentVisibleWindows()
     }
 
@@ -1983,7 +2008,7 @@ final class WindowSession {
         dissolveSinglePaneGroup()
         requestedFrames.removeAll()
         clearPresentation()
-        onChange?()
+        notifyChange()
     }
 
     private func align(_ window: ManagedWindow, to frame: CGRect) throws {
@@ -2168,7 +2193,7 @@ final class WindowSession {
         constraintWarningIDs.remove(id)
         cancelConstraintRecovery(for: id)
         reconcilePanes()
-        onChange?()
+        notifyChange()
         presentVisibleWindows()
         return true
     }
@@ -2234,7 +2259,7 @@ final class WindowSession {
         let confirmed = closedIDs.intersection(pendingClosedIDs)
         pendingClosedIDs = closedIDs.subtracting(confirmed)
         guard !confirmed.isEmpty else {
-            if titleChanged { onChange?() }
+            if titleChanged { notifyChange() }
             return
         }
         WindowAccess.logger.notice("prune removing \(confirmed.count) windows")
@@ -2250,7 +2275,7 @@ final class WindowSession {
         constraintWarningIDs.subtract(ids)
         for id in ids { cancelConstraintRecovery(for: id) }
         reconcilePanes()
-        onChange?()
+        notifyChange()
         presentVisibleWindows()
     }
 

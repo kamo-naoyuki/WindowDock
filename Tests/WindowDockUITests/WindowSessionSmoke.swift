@@ -245,6 +245,128 @@ enum WindowSessionSmoke {
         return (session, model)
     }
 
+    static func runSameAppTabOrderChecks() -> [String] {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
+            return ["same-app ordering fixture needs the Dock as a second application"]
+        }
+        let model = Model(windowCount: 11)
+        let (session, _) = fixture(registering: [], sharedModel: model)
+        let candidates = model.windows.indices.map {
+            WindowCandidate(element: model.windows[$0].element,
+                            application: $0.isMultiple(of: 2) || $0 == 7 ? .current : dock, title: "Tab \($0)")
+        }
+        session.add(Array(candidates.prefix(5)))
+        let ids = session.tabIDs
+        let selected = session.selectedID
+        let cells = session.cells
+        var failures: [String] = []
+        if session.windows.map(\.candidate.title) != (0 ..< 5).map({ "Tab \($0)" }) {
+            failures.append("same-app ordering changed the default manual tab order")
+        }
+        var observed: [UUID] = []
+        session.onChange = { [weak session] in observed = session?.tabIDs ?? [] }
+        defer { session.onChange = nil }
+        session.keepsSameAppTabsTogether = true
+        if session.tabIDs != [ids[0], ids[2], ids[4], ids[1], ids[3]] || observed != session.tabIDs
+            || session.selectedID != selected || session.cells != cells {
+            failures.append("enabling same-app ordering did not normalize before notifying without changing selection")
+        }
+        session.reorderTabEntries([ids[1], ids[0], ids[3], ids[2], ids[4]])
+        if session.tabIDs != [ids[1], ids[3], ids[0], ids[2], ids[4]] {
+            failures.append("reordering did not collect tabs beside the new leftmost application tab")
+        }
+        session.reorderTabEntries([ids[4], ids[1], ids[3], ids[0], ids[2]])
+        if session.tabIDs != [ids[4], ids[0], ids[2], ids[1], ids[3]] {
+            failures.append("moving a tab ahead of its app did not make it the group's first tab")
+        }
+        session.keepsSameAppTabsTogether = false
+        session.reorderTabEntries(ids)
+        if session.tabIDs != ids { failures.append("disabling same-app ordering did not restore manual reordering") }
+        session.keepsSameAppTabsTogether = true
+        do {
+            guard let background = try session.addInBackground(candidates[5]) else {
+                return failures + ["could not add the background ordering fixture"]
+            }
+            if session.tabIDs != [ids[0], ids[2], ids[4], ids[1], ids[3], background]
+                || session.selectedID != selected {
+                failures.append("a background addition was not grouped without changing selection")
+            }
+            session.add(candidates[6], at: session.tabIDs.count)
+            guard let added = session.windows.first(where: { $0.candidate.isSameWindow(as: candidates[6]) })?.id else {
+                return failures + ["could not add the explicitly positioned ordering fixture"]
+            }
+            if session.tabIDs != [ids[0], ids[2], ids[4], added, ids[1], ids[3], background] {
+                failures.append("an explicitly positioned new tab was not collected beside its application")
+            }
+            let page = UUID()
+            session.newTab(id: page)
+            if session.tabIDs.last != page { failures.append("an empty tab was grouped with an application") }
+            if !session.fillStartPage(page, with: [candidates[7]])
+                || session.tabIDs != [ids[0], ids[2], ids[4], added, page, ids[1], ids[3], background] {
+                failures.append("filling a start page did not move it into its application's group")
+            }
+            let (destination, _) = fixture(registering: [], sharedModel: model)
+            destination.keepsSameAppTabsTogether = true
+            destination.add(Array(candidates[8...]))
+            let destinationIDs = [8, 9, 10].map { index in
+                destination.windows.first { $0.candidate.isSameWindow(as: candidates[index]) }!.id
+            }
+            if !session.transferWindow(ids[3], to: destination, at: 0)
+                || destination.tabIDs != [ids[3], destinationIDs[1], destinationIDs[0], destinationIDs[2]]
+                || session.tabIDs != [ids[0], ids[2], ids[4], added, page, ids[1], background] {
+                failures.append("a transferred tab did not regroup both workspaces around their leftmost tabs")
+            }
+            destination.setTabPinned(true, for: destinationIDs[2])
+            if destination.tabIDs != [destinationIDs[2], ids[3], destinationIDs[1], destinationIDs[0]] {
+                failures.append("same-app ordering pulled an unpinned tab into the pinned section")
+            }
+            if session.absorbWindows(from: destination) != 4 || !destination.tabIDs.isEmpty
+                || session.tabIDs != [
+                    destinationIDs[2], ids[0], ids[2], ids[4], added, page, destinationIDs[0],
+                    ids[1], background, ids[3], destinationIDs[1],
+                ] {
+                failures.append("merging workspaces did not preserve pinned tabs and stable application groups")
+            }
+        } catch {
+            failures.append("same-app ordering fixture failed: \(error)")
+        }
+        let groupModel = Model(windowCount: 5)
+        let (grouped, _) = fixture(registering: [], sharedModel: groupModel)
+        grouped.add(groupModel.windows.indices.map {
+            WindowCandidate(element: groupModel.windows[$0].element,
+                            application: $0.isMultiple(of: 2) ? .current : dock, title: "Grouped \($0)")
+        })
+        let members = grouped.tabIDs
+        grouped.keepsSameAppTabsTogether = true
+        grouped.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        grouped.moveWindow(members[0], toCell: 0)
+        grouped.moveWindow(members[2], toCell: 1)
+        guard let group = grouped.combineVisiblePanes() else {
+            return failures + ["could not combine the same-app ordering fixture"]
+        }
+        grouped.reorderTabEntries([members[1], group, members[3], members[4]])
+        if grouped.tabEntries != [members[1], members[3], group, members[4]]
+            || grouped.groupMembers(group) != [members[0], members[2]] {
+            failures.append("a single-app combined tab was split or not kept beside its application's tabs")
+        }
+        grouped.ungroup(group)
+        if grouped.tabIDs != [members[1], members[3], members[0], members[2], members[4]] {
+            failures.append("ungrouping did not keep the resulting window tabs with their application")
+        }
+        grouped.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        grouped.moveWindow(members[0], toCell: 0)
+        grouped.moveWindow(members[1], toCell: 1)
+        guard let mixed = grouped.combineVisiblePanes() else {
+            return failures + ["could not combine the mixed-app ordering fixture"]
+        }
+        grouped.reorderTabEntries([members[2], mixed, members[3], members[4]])
+        if grouped.tabEntries != [members[2], members[4], mixed, members[3]]
+            || grouped.groupMembers(mixed) != [members[0], members[1]] {
+            failures.append("same-app ordering split a combined tab containing different applications")
+        }
+        return failures
+    }
+
     static func runNestedPaneChecks() -> [String] {
         var failures: [String] = []
         let (session, model) = fixture(registering: [0, 1, 2, 3])
@@ -772,6 +894,14 @@ enum WindowSessionSmoke {
         }
         controller.session.add(candidates(model))
         chrome.layoutSubtreeIfNeeded()
+        if tabButtons().contains(where: { ($0.cell as? WorkspaceTabButtonCell)?.commonTitlePrefix != "Pane " }) {
+            failures.append("the controller did not identify same-app window titles for prefix shortening")
+        }
+        controller.setShortensCommonTabPrefixes(false)
+        if tabButtons().contains(where: { ($0.cell as? WorkspaceTabButtonCell)?.commonTitlePrefix != "" }) {
+            failures.append("the controller did not apply the prefix-shortening option")
+        }
+        controller.setShortensCommonTabPrefixes(true)
         if chrome.combineButton.isEnabled || combineItem()?.isEnabled != false {
             failures.append("combining was available with a single pane")
         }
@@ -8221,6 +8351,7 @@ enum WindowSessionSmoke {
 
     static func runChecks() -> [String] {
         var failures: [String] = []
+        failures += runSameAppTabOrderChecks()
         failures += runPreviousUsedTabChecks()
         failures += runTabSearchChecks()
         failures += runTabWheelChecks()

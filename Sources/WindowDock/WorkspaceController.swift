@@ -933,6 +933,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             pinned: pinned,
             tabPinned: tabPinned,
             tabSwitchTarget: session.activeGroupID == nil && cell != nil && cell == session.tabSwitchCell,
+            applicationID: candidate?.applicationID,
+            titleLeadingText: side,
             playingAudio: playingAudio,
             onOtherSpace: onOtherSpace
         )
@@ -2227,6 +2229,14 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     var tabBarPosition: TabBarPosition { workspace.tabBarPosition }
+
+    func setShortensCommonTabPrefixes(_ enabled: Bool) {
+        workspace.shortensCommonTabPrefixes = enabled
+    }
+
+    func setShowsCloseButtonOnActiveTab(_ enabled: Bool) {
+        workspace.showsCloseButtonOnActiveTab = enabled
+    }
 
     func setShowsTabIconsOnly(_ enabled: Bool) {
         guard workspace.showsTabIconsOnly != enabled else { return }

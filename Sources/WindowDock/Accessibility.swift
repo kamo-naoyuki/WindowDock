@@ -750,6 +750,10 @@ struct WindowCandidate {
     let application: NSRunningApplication
     var title: String
 
+    var applicationID: String {
+        application.bundleIdentifier ?? "pid:\(application.processIdentifier)"
+    }
+
     var label: String {
         "\(application.localizedName ?? "App") — \(title.isEmpty ? L("名称未設定") : title)"
     }

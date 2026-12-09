@@ -26,8 +26,16 @@ open dist/WindowDock.app
 - **Add a window:** Drag it onto the tab bar, or click **+** and pick a window.
 - **Rename a tab:** Right-click it and choose **Rename Tab…**. Choose **Use Window Title** to follow the window’s
   title again. Renaming a tab doesn’t change the original window’s title.
-- **Tab names and controls:** Long tab names fade at the edge; hover to see the full name. The **×** appears only
-  while the pointer is over an unpinned tab. You can still use the window’s own close button or the tab’s right-click menu.
+- **Tab names and controls:** Long tab names use the **×** button’s space while it is hidden, fading narrowly at the
+  right edge. By default, **×** appears on hover; enable **Settings → Show × on the Active Tab Instead of on Hover**
+  to show it only on the selected tab instead. Pinned tabs never show **×**, and tab widths stay unchanged.
+  Hover to see the full name. You can also use the window’s own close button or the tab’s right-click menu.
+- **Similar tab names:** Tabs from the same app shorten a shared prefix only when needed, keeping at least its last
+  two characters with a leading fade. Spare space shows more of the prefix. This is on by default; turn off
+  **Shorten Common Prefixes in Tab Names from the Same App** in Settings to keep the beginning of every name.
+- **Keep an app’s tabs together:** Enable **Settings → Keep Tabs from the Same App Together** to gather each app’s
+  tabs beside its leftmost tab after additions or moves, preserving their relative order. This is off by default.
+  Pinned tabs stay at the front and are grouped separately; combined tabs remain intact.
 - **Search from a new tab:** Type an app, window, or workspace name. Each result is labeled: select a **Registered Tab**
   to switch to it, an **Unregistered Window** to add it, or an **App Not Running** to launch it and add its window.
   A **Running App** result opens a new window, even if its last window was closed. Press Return for the first match.
