@@ -752,8 +752,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     private func tabItems() -> [WorkspaceTabItem] {
         let shortcutNumbers = Dictionary(
-            uniqueKeysWithValues: session.numberedTabTargets.prefix(9).enumerated().map { index, id in
-                (id, index + 1)
+            uniqueKeysWithValues: session.numberedTabTargets.enumerated().compactMap { index, id in
+                KeyboardShortcutAction.shortcutNumber(at: index).map { (id, $0) }
             }
         )
         return tabEntries.map { id in
@@ -817,8 +817,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                 .flatMap { session.managedByID[$0] }
                 .flatMap { session.access.windowID($0.candidate.element) }
             return TabOverviewItem(
-                number: index < 9 ? index + 1 : nil, title: tab.title, icon: tab.icon, windowID: windowID,
-                onOtherSpace: tab.onOtherSpace
+                number: KeyboardShortcutAction.shortcutNumber(at: index), title: tab.title, icon: tab.icon,
+                windowID: windowID, onOtherSpace: tab.onOtherSpace
             )
         }
         let start = session.selectedTabEntry.flatMap { session.tabEntries.firstIndex(of: $0) } ?? 0

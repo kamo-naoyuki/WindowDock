@@ -747,8 +747,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.indentationLevel = 1
                 item.representedObject = WorkspaceWindowRef(controller: controller, id: id)
                 item.state = controller.session.selectedID == id ? .mixed : .off
-                if controller === active, index < 9 {
-                    let action = KeyboardShortcutAction.allCases.first { $0.tabNumber == index + 1 }
+                if controller === active, let number = KeyboardShortcutAction.shortcutNumber(at: index) {
+                    let action = KeyboardShortcutAction.allCases.first { $0.tabNumber == number }
                     if let action { setKeyEquivalent(for: item, action: action) }
                 }
             }

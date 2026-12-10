@@ -18,6 +18,47 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertEqual(configuration.binding(for: .previousTab)?.modifiers, [.control, .shift])
     }
 
+    func testControlShiftZeroSelectsTheTenthTab() {
+        let configuration = KeyboardShortcutConfiguration.defaults
+
+        XCTAssertTrue(configuration.matches(.selectTab10, keyCode: 29, modifiers: [.control, .shift]))
+        XCTAssertFalse(configuration.matches(.previousUsedTab, keyCode: 29, modifiers: [.control, .shift]))
+        XCTAssertEqual(KeyboardShortcutAction.selectTab10.tabNumber, 10)
+        XCTAssertEqual(KeyboardShortcutAction.shortcutNumber(at: 0), 1)
+        XCTAssertEqual(KeyboardShortcutAction.shortcutNumber(at: 9), 10)
+        XCTAssertNil(KeyboardShortcutAction.shortcutNumber(at: 10))
+        XCTAssertEqual(KeyboardShortcutAction.shortcutKey(forTabNumber: 9), "9")
+        XCTAssertEqual(KeyboardShortcutAction.shortcutKey(forTabNumber: 10), "0")
+    }
+
+    func testSavedControlShiftZeroMovesFromPreviouslyUsedTabToTheTenthTab() throws {
+        let saved = try JSONDecoder().decode(
+            KeyboardShortcutConfiguration.self,
+            from: Data(#"{"bindings":{"previousUsedTab":{"keyCode":29,"modifiers":10,"characters":"0"}}}"#.utf8)
+        )
+
+        XCTAssertTrue(saved.matches(.selectTab10, keyCode: 29, modifiers: [.control, .shift]))
+        XCTAssertEqual(saved.binding(for: .previousUsedTab), KeyboardShortcutAction.defaults[.previousUsedTab])
+        for action in KeyboardShortcutAction.allCases {
+            let shortcut = try XCTUnwrap(saved.binding(for: action))
+            XCTAssertNil(saved.conflictingAction(for: shortcut, excluding: action))
+        }
+    }
+
+    func testTenthTabStaysOffWhenControlShiftZeroIsTakenByAnotherAction() throws {
+        let saved = try JSONDecoder().decode(
+            KeyboardShortcutConfiguration.self,
+            from: Data(#"""
+            {"bindings":{"previousUsedTab":{"keyCode":35,"modifiers":10,"characters":"p"},
+            "newTab":{"keyCode":29,"modifiers":10,"characters":"0"}}}
+            """#.utf8)
+        )
+
+        XCTAssertNil(saved.binding(for: .selectTab10))
+        XCTAssertTrue(saved.matches(.newTab, keyCode: 29, modifiers: [.control, .shift]))
+        XCTAssertTrue(saved.matches(.previousUsedTab, keyCode: 35, modifiers: [.control, .shift]))
+    }
+
     func testMatchingRequiresTheExactKeyAndModifiers() {
         let shortcut = KeyboardShortcut(keyCode: 48, modifiers: [.control, .shift], characters: "\t")
 

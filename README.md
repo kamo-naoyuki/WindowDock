@@ -66,10 +66,10 @@ open dist/WindowDock.app
   While dragging a file or text, hold it over a tab to switch to that window and drop it there, like Finder’s
   spring-loaded folders.
 - **See all tabs at once:** Hold **Control+Shift** for a moment to spread thumbnails of the workspace's other tabs
-  over it. Press the number shown on a thumbnail (still holding Control+Shift) or click it to switch; release the
-  keys to close. While holding Control+Shift you can also pick a thumbnail with the arrow keys, then press Return or
-  release the keys to switch to it; Esc closes the thumbnails without switching. Thumbnails of windows on another
-  desktop show the same overlapping-rectangles icon as their tabs.
+  over it. Press the number shown on a thumbnail (still holding Control+Shift) or click it to switch; the tenth is 0.
+  Release the keys to close. While holding Control+Shift you can also pick a thumbnail with the arrow keys, then press
+  Return or release the keys to switch to it; Esc closes the thumbnails without switching. Thumbnails of windows on
+  another desktop show the same overlapping-rectangles icon as their tabs.
   Turn the thumbnails off or change how long to hold in **Keyboard Shortcuts** settings.
 - **Mouse gestures:** Turn on **Use Mouse Gestures** in **Settings → Mouse Gestures…**, then hold the right button
   over a workspace or one of its windows, drag, and release. By default ← and → switch to the previous and next tab,
@@ -108,7 +108,8 @@ open dist/WindowDock.app
   background, turn off **Settings → Switch to tabs of automatically added windows**
 - **+** opens a new window of any installed app, launching it if needed, and adds it as a tab
 - **Find any window, tab, or workspace by name** (**⌘F**)
-- Customizable keyboard shortcuts for tabs, panes, and workspaces, including next tab, tab by number, and previously used tab
+- Customizable keyboard shortcuts for tabs, panes, and workspaces, including next tab, tab by number
+  (**Control+Shift+1–9** and **0**), and previously used tab (**Control+Shift+Delete**)
 - Hold **Control+Shift** to see thumbnails of the other tabs and pick one with the arrow keys
 - Optional right-button mouse gestures you can assign to actions
 - Hover a tab to preview its window or, optionally, to switch to it; turn previews off or adjust either hover delay

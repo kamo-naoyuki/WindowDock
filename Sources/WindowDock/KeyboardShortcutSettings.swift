@@ -296,7 +296,7 @@ final class KeyboardShortcutSettingsWindow: NSObject, NSWindowDelegate {
         case .previousTab: "前のタブ"
         case .previousUsedTab: "直前に使ったタブ"
         case .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
-             .selectTab6, .selectTab7, .selectTab8, .selectTab9:
+             .selectTab6, .selectTab7, .selectTab8, .selectTab9, .selectTab10:
             L("タブ%dを選択", action.tabNumber ?? 0)
         case .nextWorkspace: "次のワークスペース"
         case .previousWorkspace: "前のワークスペース"
@@ -405,6 +405,7 @@ final class ShortcutRecorderField: NSTextField {
         case 36: "\r"
         case 48: "\t"
         case 49: " "
+        case 51: "\u{8}"
         case 123: "\u{F702}"
         case 124: "\u{F703}"
         case 125: "\u{F701}"

@@ -8936,6 +8936,10 @@ enum WindowSessionSmoke {
                 visiblePIDs: [2], configuration: shortcuts
             ) != 9
             || WorkspaceShortcutContext.numberedTab(
+                for: key([.control, .shift], code: 29, characters: "0"), ownPID: 1, frontPID: 2,
+                visiblePIDs: [2], configuration: shortcuts
+            ) != 10
+            || WorkspaceShortcutContext.numberedTab(
                 for: key([.command, .shift], code: 18, characters: "1"), ownPID: 1, frontPID: 2,
                 visiblePIDs: [2], configuration: shortcuts
             ) != nil
@@ -8974,23 +8978,23 @@ enum WindowSessionSmoke {
             failures.append("pane shortcuts did not require the exact chord from a workspace window")
         }
         if !WorkspaceShortcutContext.previouslyUsedTab(
-            for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+            for: key([.control, .shift], code: 51, characters: "\u{7F}"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
             binding: shortcuts.binding(for: .previousUsedTab)
         )
             || WorkspaceShortcutContext.previouslyUsedTab(
-                for: key([.control, .shift], code: 18, characters: "!"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+                for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
                 binding: shortcuts.binding(for: .previousUsedTab)
             )
             || WorkspaceShortcutContext.previouslyUsedTab(
-                for: key([.command, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
+                for: key([.command, .shift], code: 51, characters: "\u{7F}"), ownPID: 1, frontPID: 2, visiblePIDs: [2],
                 binding: shortcuts.binding(for: .previousUsedTab)
             )
             || WorkspaceShortcutContext.previouslyUsedTab(
-                for: key([.control, .shift], code: 29, characters: ")"), ownPID: 1, frontPID: 9, visiblePIDs: [2],
+                for: key([.control, .shift], code: 51, characters: "\u{7F}"), ownPID: 1, frontPID: 9, visiblePIDs: [2],
                 binding: shortcuts.binding(for: .previousUsedTab)
             )
         {
-            failures.append("Control Shift 0 did not match only the previously-used-tab shortcut")
+            failures.append("Control Shift Delete did not match only the previously-used-tab shortcut")
         }
 
         let (session, model) = fixture(registering: [])

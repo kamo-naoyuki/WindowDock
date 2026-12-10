@@ -13,6 +13,7 @@ public enum KeyboardShortcutAction: String, CaseIterable, Codable, Hashable {
     case selectTab7
     case selectTab8
     case selectTab9
+    case selectTab10
     case nextWorkspace
     case previousWorkspace
     case previousPane
@@ -36,14 +37,28 @@ public enum KeyboardShortcutAction: String, CaseIterable, Codable, Hashable {
         case .selectTab7: 7
         case .selectTab8: 8
         case .selectTab9: 9
+        case .selectTab10: 10
         default: nil
         }
+    }
+
+    /// Control+Shift+1 to 9 and then 0 select the first numbered tabs.
+    public static let numberedTabCount = allCases.compactMap(\.tabNumber).count
+
+    /// The shortcut number of the numbered tab at `index`, or nil past the last one.
+    public static func shortcutNumber(at index: Int) -> Int? {
+        (0 ..< numberedTabCount).contains(index) ? index + 1 : nil
+    }
+
+    /// The digit key of a tab number: the tenth tab's key is 0.
+    public static func shortcutKey(forTabNumber number: Int) -> String {
+        String(number % 10)
     }
 
     public static let defaults: [Self: KeyboardShortcut] = [
         .nextTab: .init(keyCode: 48, modifiers: .control, characters: "\t"),
         .previousTab: .init(keyCode: 48, modifiers: [.control, .shift], characters: "\t"),
-        .previousUsedTab: .init(keyCode: 29, modifiers: [.control, .shift], characters: "0"),
+        .previousUsedTab: .init(keyCode: 51, modifiers: [.control, .shift], characters: "\u{8}"),
         .selectTab1: .init(keyCode: 18, modifiers: [.control, .shift], characters: "1"),
         .selectTab2: .init(keyCode: 19, modifiers: [.control, .shift], characters: "2"),
         .selectTab3: .init(keyCode: 20, modifiers: [.control, .shift], characters: "3"),
@@ -53,6 +68,7 @@ public enum KeyboardShortcutAction: String, CaseIterable, Codable, Hashable {
         .selectTab7: .init(keyCode: 26, modifiers: [.control, .shift], characters: "7"),
         .selectTab8: .init(keyCode: 28, modifiers: [.control, .shift], characters: "8"),
         .selectTab9: .init(keyCode: 25, modifiers: [.control, .shift], characters: "9"),
+        .selectTab10: .init(keyCode: 29, modifiers: [.control, .shift], characters: "0"),
         .nextWorkspace: .init(keyCode: 48, modifiers: [.control, .option], characters: "\t"),
         .previousWorkspace: .init(keyCode: 48, modifiers: [.control, .option, .shift], characters: "\t"),
         .previousPane: .init(keyCode: 123, modifiers: [.control, .option, .command, .shift], characters: "\u{F702}"),
@@ -201,8 +217,19 @@ public struct KeyboardShortcutConfiguration: Codable, Equatable {
         tabOverviewDelay = Self.clampedTabOverviewDelay(
             try container.decodeIfPresent(Double.self, forKey: .tabOverviewDelay) ?? Self.defaultTabOverviewDelay
         )
-        for (action, shortcut) in KeyboardShortcutAction.defaults where bindings[action.rawValue] == nil {
+        var added = Set(KeyboardShortcutAction.defaults.keys.filter { bindings[$0.rawValue] == nil })
+        // Control+Shift+0 selected the previously used tab before it became the tenth tab's shortcut.
+        let previousUsedTab = KeyboardShortcutAction.previousUsedTab.rawValue
+        if added.contains(.selectTab10),
+           bindings[previousUsedTab]?.matches(keyCode: 29, modifiers: [.control, .shift]) == true
+        {
+            bindings[previousUsedTab] = nil
+            added.insert(.previousUsedTab)
+        }
+        for action in KeyboardShortcutAction.allCases where added.contains(action) {
+            guard let shortcut = KeyboardShortcutAction.defaults[action] else { continue }
             bindings[action.rawValue] = shortcut
+            if conflictingAction(for: shortcut, excluding: action) != nil { disabledActions.insert(action.rawValue) }
         }
     }
 }

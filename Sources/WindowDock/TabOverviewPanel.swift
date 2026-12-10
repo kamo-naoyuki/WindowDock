@@ -324,7 +324,7 @@ final class TabOverviewItemView: NSView {
         addSubview(titleLabel)
 
         if let number = item.number {
-            badge.stringValue = "\(number)"
+            badge.stringValue = KeyboardShortcutAction.shortcutKey(forTabNumber: number)
             badge.font = .monospacedDigitSystemFont(ofSize: 22, weight: .bold)
             badge.textColor = .white
             badge.alignment = .center

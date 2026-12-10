@@ -522,7 +522,7 @@ final class WorkspaceTabNumberBadge: NSView {
         guard let number else { return }
         NSColor.controlAccentColor.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
-        let text = "\(number)" as NSString
+        let text = KeyboardShortcutAction.shortcutKey(forTabNumber: number) as NSString
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 9, weight: .bold),
             .foregroundColor: NSColor.white,
