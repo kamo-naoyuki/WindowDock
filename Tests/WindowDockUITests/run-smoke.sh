@@ -12,7 +12,8 @@
 # --mouse-gesture-only right-clicks and right-drags with the real pointer over windows it opens, so a full run skips it.
 # --tab-preview-capture-only captures real windows for tab hover previews after a resize and after opening a window, so
 # it needs Screen Recording permission; keep the pointer still while it moves tabs beneath it.
-# --tab-title-only checks title fades, adaptive same-app prefixes, hover/active close buttons and stable tab slots.
+# --tab-title-only checks title fades, adaptive same-app prefixes, hover/active close buttons, stable tab slots, icons
+# underlaid beneath or hidden from names, and per-app tab colors (from icons or a palette).
 # --tab-order-only checks optional same-app adjacency after reordering, additions, transfers and grouping.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

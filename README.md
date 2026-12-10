@@ -27,15 +27,29 @@ open dist/WindowDock.app
 - **Rename a tab:** Right-click it and choose **Rename Tab…**. Choose **Use Window Title** to follow the window’s
   title again. Renaming a tab doesn’t change the original window’s title.
 - **Tab names and controls:** Long tab names use the **×** button’s space while it is hidden, fading narrowly at the
-  right edge. By default, **×** appears on hover; enable **Settings → Show × on the Active Tab Instead of on Hover**
-  to show it only on the selected tab instead. Pinned tabs never show **×**, and tab widths stay unchanged.
-  Hover to see the full name. You can also use the window’s own close button or the tab’s right-click menu.
-- **Similar tab names:** Tabs from the same app shorten a shared prefix only when needed, keeping at least its last
-  two characters with a leading fade. Spare space shows more of the prefix. This is on by default; turn off
+  right edge. By default, **×** appears on the tab under the pointer. With **Settings → Show × Only on the Selected Tab**,
+  it stays on the selected tab even when the pointer moves away. Pinned tabs never show **×**, and tab widths stay unchanged.
+  Hover to see the full name, even when another app is active. The name disappears when the tab is no longer
+  under the pointer. You can also use the window’s own close button or the tab’s right-click menu.
+- **Similar tab names:** When a name doesn't fit, a tab shortens the longest prefix it shares with another tab
+  from the same app. The prefix ends between words, so letters or digits that just happen to match inside a word
+  don't count. Other tabs can have unrelated names. At least the last two characters of the prefix stay
+  visible with a leading fade. This is on by default; turn off
   **Shorten Common Prefixes in Tab Names from the Same App** in Settings to keep the beginning of every name.
+- **Longer tab names:** Enable **Settings → Fade Tab Icons Behind Window Names (Show Longer Names)** to draw each
+  tab's app icon faintly behind the start of its name, giving the name the icon's space. Choose how strongly the
+  icon shows under **Settings → Faded Icon Opacity** (35% by default). Pinned tabs and icon-only tabs keep their
+  regular icons. This is off by default.
+- **Names without icons:** Enable **Settings → Hide Icons in Tabs (Show Only Window Names)** to show only window
+  names in tabs. Pinned tabs keep their icons. Turning this on turns off icon-only tabs and faded icons. This is off
+  by default.
 - **Keep an app’s tabs together:** Enable **Settings → Keep Tabs from the Same App Together** to gather each app’s
   tabs beside its leftmost tab after additions or moves, preserving their relative order. This is off by default.
   Pinned tabs stay at the front and are grouped separately; combined tabs remain intact.
+- **Color tabs by app:** Enable **Settings → Color Tabs by App** to give each app's tabs their own color, close to
+  the app's icon. Apps with black, white or gray icons get other colors. To give different apps in a workspace
+  different colors instead, choose **Settings → Tab Colors → Easy to Tell Apart**. A combined tab of one app's
+  windows uses that app's color. This is off by default.
 - **Search from a new tab:** Type an app, window, or workspace name. Each result is labeled: select a **Registered Tab**
   to switch to it, an **Unregistered Window** to add it, or an **App Not Running** to launch it and add its window.
   A **Running App** result opens a new window, even if its last window was closed. Press Return for the first match.
@@ -108,8 +122,8 @@ open dist/WindowDock.app
   selected tab in **Settings**; automatically added windows stay at the end
 - Clicking a window or its app in the Dock selects its tab
 - **Works across Mac desktops** and with Stage Manager
-- Tab bar on any edge of the workspace, with auto-hide, icon-only or compact tabs, two rows when crowded, and
-  adjustable opacity
+- Tab bar on any edge of the workspace, with auto-hide, icon-only, name-only or compact tabs, per-app tab colors,
+  two rows when crowded, and adjustable opacity
 - Browser-style tab commands: sort by app or window name, and release or close tabs to the left, to the right, or
   all others
 - **Windows stay the apps' own windows** and return to their original positions when released or when you quit

@@ -60,6 +60,7 @@ Write development and improvement plans in Japanese as `development/<plan-name>.
   - `SpaceWorkspaceGroupLayout.swift` – which shown Spaces need a workspace sharing a workspace's tabs, and which of those workspaces should close.
   - `TabOverviewLayout.swift` – arranges the Control+Shift overview's tab thumbnails in rows (Mission Control style), and which thumbnail an arrow key moves to.
   - `MouseGesture.swift` – splits a held right button's path into strokes; one- or two-stroke gestures, their actions, and the saved per-action assignments (`MouseGestureConfiguration`).
+  - `TabAppColor.swift` / `IconColor.swift` – tab colors by app: stable palette colors that differ between a tab bar's apps, and an app icon's main color from its pixels (nil for black, white or gray icons, which fall back to the palette).
 - `WindowDock` (`Sources/WindowDock`): the app (depends on Core and Sparkle).
 
 ## Where things are (`Sources/WindowDock`)

@@ -79,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let tabHoverSwitchDelaySettings = TabHoverSwitchDelaySettings()
     private let newWorkspaceTabBarPositionSettings = NewWorkspaceTabBarPositionSettings()
     private let newTabInsertionSettings = NewTabInsertionSettings()
+    private let tabAppColorStyleSettings = TabAppColorStyleSettings()
     private let applicationLanguageSettings = ApplicationLanguageSettings()
     private var newWorkspaceTabBarPositionMenu: NSMenu?
     private var newTabInsertionPositionMenu: NSMenu?
@@ -87,6 +88,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = TabBarOpacitySettings()
         settings.onChange = { [weak self] opacity in
             for controller in self?.allControllers ?? [] { controller.setTabBarOpacity(opacity) }
+        }
+        return settings
+    }()
+    private lazy var underlaidTabIconOpacitySettings: UnderlaidTabIconOpacitySettings = {
+        let settings = UnderlaidTabIconOpacitySettings()
+        settings.onChange = { [weak self] opacity in
+            for controller in self?.allControllers ?? [] { controller.setUnderlaidTabIconOpacity(opacity) }
         }
         return settings
     }()
@@ -171,6 +179,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Setting.revealTabBarFromMenuBar.rawValue: true,
             Setting.wrapCrowdedTabs.rawValue: false,
             Setting.showTabIconsOnly.rawValue: false,
+            Setting.underlayTabIcons.rawValue: false,
+            Setting.hideTabIcons.rawValue: false,
+            Setting.colorTabsByApp.rawValue: false,
             Setting.shortenCommonTabPrefixes.rawValue: true,
             Setting.keepSameAppTabsTogether.rawValue: false,
             Setting.showCloseButtonOnActiveTab.rawValue: false,
@@ -351,6 +362,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case revealTabBarFromMenuBar
         case wrapCrowdedTabs
         case showTabIconsOnly
+        case underlayTabIcons
+        case hideTabIcons
+        case colorTabsByApp
         case shortenCommonTabPrefixes
         case keepSameAppTabsTogether
         case showCloseButtonOnActiveTab
@@ -369,11 +383,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var defaultValue: Bool {
             switch self {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
-                 .wrapCrowdedTabs, .showTabIconsOnly, .compactTabBar, .switchTabsOnHover,
+                 .wrapCrowdedTabs, .showTabIconsOnly, .underlayTabIcons, .hideTabIcons, .colorTabsByApp,
+                 .compactTabBar, .switchTabsOnHover,
                  .expandedWindowSearch, .showCloseButtonOnActiveTab, .keepSameAppTabsTogether: false
             case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs,
                  .switchTabsOnScroll, .tabHoverPreview, .snapWorkspaceToEdges, .equalizePanesOnDividerDoubleClick,
                  .showTabAudioIndicators, .shortenCommonTabPrefixes: true
+            }
+        }
+
+        /// Settings turned off when this one is turned on, since tab icons can't be hidden and shown at once.
+        var conflictingSettings: [Setting] {
+            switch self {
+            case .hideTabIcons: [.showTabIconsOnly, .underlayTabIcons]
+            case .showTabIconsOnly, .underlayTabIcons: [.hideTabIcons]
+            default: []
             }
         }
     }
@@ -480,8 +504,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let enabled = !isSettingEnabled(setting)
-        UserDefaults.standard.set(enabled, forKey: setting.rawValue)
+        setSetting(setting, enabled)
         sender.state = enabled ? .on : .off
+        if enabled {
+            for other in setting.conflictingSettings where isSettingEnabled(other) { setSetting(other, false) }
+        }
+    }
+
+    private func setSetting(_ setting: Setting, _ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: setting.rawValue)
         switch setting {
         case .closeOnRelease:
             for controller in allControllers { controller.session.closesWindowsOnRelease = enabled }
@@ -495,6 +526,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for controller in allControllers { controller.setWrapsCrowdedTabs(enabled) }
         case .showTabIconsOnly:
             for controller in allControllers { controller.setShowsTabIconsOnly(enabled) }
+        case .underlayTabIcons:
+            for controller in allControllers { controller.setUnderlaysTabIcons(enabled) }
+        case .hideTabIcons:
+            for controller in allControllers { controller.setHidesTabIcons(enabled) }
+        case .colorTabsByApp:
+            for controller in allControllers { controller.setColorsTabsByApp(enabled) }
         case .shortenCommonTabPrefixes:
             for controller in allControllers { controller.setShortensCommonTabPrefixes(enabled) }
         case .keepSameAppTabsTogether:
@@ -749,9 +786,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (.revealTabBarFromMenuBar, "メニューバーにカーソルを合わせると隠したタブバーを表示する"),
             (.wrapCrowdedTabs, "タブが収まらないときは2段にする"),
             (.showTabIconsOnly, "タブにアイコンだけを表示する（ウィンドウ名を隠す）"),
+            (.hideTabIcons, "タブにアイコンを表示しない（ウィンドウ名だけを表示する）"),
+            (.underlayTabIcons, "タブのアイコンを薄くしてウィンドウ名と重ねる（名前を長く表示する）"),
             (.shortenCommonTabPrefixes, "同じアプリのタブ名の共通部分を省略する"),
             (.keepSameAppTabsTogether, "同じアプリのタブを隣り合わせにする"),
-            (.showCloseButtonOnActiveTab, "選択中のタブに「×」ボタンを表示する（ホバーの代わり）"),
+            (.colorTabsByApp, "アプリごとにタブの色を変える"),
+            (.showCloseButtonOnActiveTab, "「×」ボタンを選択中のタブにだけ表示する"),
             (.compactTabBar, "タブバーをコンパクトにする"),
             (.switchTabsOnHover, "タブにカーソルを合わせると切り替える"),
             (.switchTabsOnScroll, "スクロールでタブを切り替える"),
@@ -766,6 +806,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             item.representedObject = setting.rawValue
             item.state = isSettingEnabled(setting) ? .on : .off
+            if setting == .underlayTabIcons {
+                let opacity = menu.addItem(withTitle: L("重ねたアイコンの不透明度"), action: nil, keyEquivalent: "")
+                opacity.indentationLevel = 1
+                opacity.submenu = underlaidTabIconOpacitySettings.menu()
+            }
+            if setting == .colorTabsByApp {
+                let colors = menu.addItem(withTitle: L("タブの色"), action: nil, keyEquivalent: "")
+                colors.indentationLevel = 1
+                let colorsMenu = NSMenu()
+                for style in TabAppColorStyle.allCases {
+                    let item = colorsMenu.addItem(withTitle: L(style.title),
+                                                  action: #selector(selectTabAppColorStyle(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = style.rawValue
+                    item.state = style == tabAppColorStyleSettings.style ? .on : .off
+                }
+                colors.submenu = colorsMenu
+            }
         }
         menu.addItem(.separator())
         let launchAtLogin = menu.addItem(
@@ -1014,6 +1072,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func selectTabAppColorStyle(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let style = TabAppColorStyle(rawValue: rawValue)
+        else { return }
+        tabAppColorStyleSettings.setStyle(style)
+        for controller in allControllers { controller.setTabAppColorStyle(style) }
+    }
+
     @objc private func selectNewTabInsertionPosition(_ sender: NSMenuItem) {
         guard let rawValue = sender.representedObject as? String,
               let position = NewTabInsertionPosition(rawValue: rawValue)
@@ -1176,6 +1242,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.setVerticalTabBarWidth(verticalTabBarWidthSettings.points)
         controller.setWrapsCrowdedTabs(isSettingEnabled(.wrapCrowdedTabs))
         controller.setShowsTabIconsOnly(isSettingEnabled(.showTabIconsOnly))
+        controller.setUnderlaysTabIcons(isSettingEnabled(.underlayTabIcons))
+        controller.setUnderlaidTabIconOpacity(underlaidTabIconOpacitySettings.opacity)
+        controller.setHidesTabIcons(isSettingEnabled(.hideTabIcons))
+        controller.setColorsTabsByApp(isSettingEnabled(.colorTabsByApp))
+        controller.setTabAppColorStyle(tabAppColorStyleSettings.style)
         controller.setShortensCommonTabPrefixes(isSettingEnabled(.shortenCommonTabPrefixes))
         controller.setShowsCloseButtonOnActiveTab(isSettingEnabled(.showCloseButtonOnActiveTab))
         controller.setCompactTabBar(isSettingEnabled(.compactTabBar))

@@ -232,7 +232,7 @@ enum TabLayoutSmoke {
             chrome.setAutoHideTabBar(false)
             host.orderOut(nil)
         }
-        let appAndTitle = "Fixture App — Hover document"
+        let appAndTitle = "Grouped windows · Fixture App — First document | Another App — Second document | Notes — Last document"
         let tab = chrome.appendTab(title: "Hover document", toolTip: appAndTitle, selected: true)
         func pump(for seconds: TimeInterval, until done: () -> Bool = { false }) {
             let deadline = Date().addingTimeInterval(seconds)
@@ -250,26 +250,63 @@ enum TabLayoutSmoke {
         let expected = workspaceName ? name : appAndTitle
         guard let window = view.window else { return "missing toolbar window" }
         window.contentView?.layoutSubtreeIfNeeded()
-        let center = window
-            .convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
-        let mouse = NSEvent.mouseLocation
-        host.setFrameOrigin(NSPoint(x: host.frame.minX + mouse.x - center.x, y: host.frame.minY + mouse.y - center.y))
-        chrome.updateToolbarPanelFrame()
-        chrome.setAutoHiddenToolbarVisible(detached)
-        var shown = false
-        var lastTip = ""
-        pump(for: 2.5) {
-            shown = NSApp.windows.contains { tip in
-                guard tip is NSPanel, tip !== window, tip.isVisible, let content = tip.contentView else { return false }
-                // Native tooltips draw text without a text field; read what the visible panel actually painted.
-                lastTip = PDFDocument(data: content.dataWithPDF(inside: content.bounds))?.string ?? ""
-                return lastTip.contains(expected)
-            }
-            return shown
+        func placeUnderPointer() {
+            let center = window.convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY),
+                                                                    to: nil))
+            let mouse = NSEvent.mouseLocation
+            host.setFrameOrigin(NSPoint(
+                x: host.frame.minX + mouse.x - center.x,
+                y: host.frame.minY + mouse.y - center.y
+            ))
+            chrome.updateToolbarPanelFrame()
         }
-        if shown, !NSApp.isActive, (tab.close.alphaValue > 0) == !workspaceName { return nil }
-        let hit = window.contentView?.superview?.hitTest(window.mouseLocationOutsideOfEventStream)
-        return "Expected inactive hover ‘\(expected)’ (detached=\(detached), hit=\((hit as? NSButton)?.title ?? "-"), displayed=\(lastTip), × opacity=\(tab.close.alphaValue))"
+        placeUnderPointer()
+        chrome.setAutoHiddenToolbarVisible(detached)
+        var lastTip = ""
+        func showsExpectedTip() -> Bool {
+            NSApp.windows.contains { tip in
+                guard tip is NSPanel, tip !== window, tip.isVisible, let content = tip.contentView else { return false }
+                // Read the painted text, including wrapped titles and the native workspace-name tooltip.
+                lastTip = PDFDocument(data: content.dataWithPDF(inside: content.bounds))?.string ?? ""
+                return lastTip.split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(expected)
+            }
+        }
+        pump(for: 2.5, until: showsExpectedTip)
+        guard showsExpectedTip(), !NSApp.isActive, (tab.close.alphaValue > 0) == !workspaceName else {
+            let hit = window.contentView?.superview?.hitTest(window.mouseLocationOutsideOfEventStream)
+            return "Expected inactive hover ‘\(expected)’ (detached=\(detached), hit=\((hit as? NSButton)?.title ?? "-"), displayed=\(lastTip), × opacity=\(tab.close.alphaValue))"
+        }
+        guard !workspaceName else { return nil }
+        // The tab can disappear beneath a stationary pointer without receiving a mouse exit.
+        if detached {
+            chrome.hideAutoHiddenToolbar()
+        } else {
+            host.orderOut(nil)
+        }
+        pump(for: 0.5) { !showsExpectedTip() }
+        if showsExpectedTip() { return "Tab title tip outlived its tab (detached=\(detached))" }
+        if detached {
+            chrome.setAutoHiddenToolbarVisible(true)
+        } else {
+            host.orderFrontRegardless()
+        }
+        placeUnderPointer()
+        pump(for: 0.15)
+        // The pointer hasn't moved. Deliver the next entry explicitly rather than relying on ordering in to send it.
+        tab.view.mouseEntered(with: TabBarTrackingEvent())
+        pump(for: 2.5, until: showsExpectedTip)
+        guard showsExpectedTip() else {
+            let hit = window.contentView?.superview?.hitTest(window.mouseLocationOutsideOfEventStream)
+            let front = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+            return "No tip on re-hover (detached=\(detached), hovered=\(tab.view.isHovered), front=\(front == window.windowNumber), hit=\(String(describing: hit)))"
+        }
+        let cover = NSPanel(contentRect: window.convertToScreen(view.convert(view.bounds, to: nil)),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        cover.level = .popUpMenu
+        cover.orderFrontRegardless()
+        defer { cover.orderOut(nil) }
+        pump(for: 0.5) { !showsExpectedTip() }
+        return showsExpectedTip() ? "Tab title tip outlived the covered tab (detached=\(detached))" : nil
     }
 
     /// Standalone smoke: like the hover-help check, moves each glowing item under the still pointer in turn.
@@ -1181,7 +1218,7 @@ enum TabLayoutSmoke {
             if !tab.select.title.isEmpty || tab.select.image == nil || tab.select.imagePosition != .imageOnly {
                 failures.append("icon-only tab ‘\(item.title)’ still showed its title or lost its icon")
             }
-            if tab.select.accessibilityLabel() != item.title || tab.select.toolTip != item.title {
+            if tab.select.accessibilityLabel() != item.title || tab.select.accessibilityHelp() != item.title {
                 failures.append("icon-only tab ‘\(item.title)’ lost its name for help or accessibility")
             }
             let width = tab.view.frame.width
@@ -2065,7 +2102,8 @@ enum TabLayoutSmoke {
         for vertical in [false, true] {
             chrome.setTabBarPosition(vertical ? .left : .top)
             let existing = chrome.setTabs([first, last])
-            if existing[0].select.toolTip != "Safari — First" || existing[0].view.toolTip != "Safari — First" {
+            if existing[0].select.accessibilityHelp() != "Safari — First"
+                || existing[0].view.accessibilityHelp() != "Safari — First" {
                 failures.append("hovering anywhere over the tab did not expose its app name and full title")
             }
             chrome.setWorkspaceName("Research workspace")
@@ -2198,7 +2236,7 @@ enum TabLayoutSmoke {
             }
             let fadedWidth = CGFloat(lastInk - lastOpaque) / scale
             if (count == 3 ? fadedWidth > 2 : !(3 ... 6).contains(fadedWidth))
-                || button.toolTip != name || button.title != name {
+                || button.accessibilityHelp() != name || button.title != name {
                 failures.append("expected only the overflowing title to fade: \(count) glyphs, \(fadedWidth)pt fade")
             }
             guard count == 80 else { continue }
@@ -2274,14 +2312,15 @@ enum TabLayoutSmoke {
             WorkspaceTabItem(id: UUID(), title: prefix + "A    Z", selected: true, applicationID: "app.one"),
             WorkspaceTabItem(id: UUID(), title: prefix + "B    Z", selected: false, applicationID: "app.one"),
             WorkspaceTabItem(id: UUID(), title: prefix + "Other", selected: false, applicationID: "app.two"),
+            WorkspaceTabItem(id: UUID(), title: "Settings", selected: false, applicationID: "app.one"),
         ]
         let tabs = chrome.setTabs(items)
         chrome.layoutSubtreeIfNeeded()
         let cells = tabs.compactMap { $0.select.cell as? WorkspaceTabButtonCell }
-        guard cells.count == 3 else { return ["missing tab title cells"] }
+        guard cells.count == items.count else { return ["missing tab title cells"] }
         var failures: [String] = []
-        if cells.map(\.commonTitlePrefix) != [prefix, prefix, ""] {
-            failures.append("default prefix shortening did not group only tabs of the same application")
+        if cells.map(\.commonTitlePrefix) != [prefix, prefix, "", ""] {
+            failures.append("an unrelated tab from the same app prevented a matching pair from shortening its titles")
         }
         let button = tabs[0].select
         func ink() -> (columns: [CGFloat], scale: CGFloat)? {
@@ -2320,7 +2359,7 @@ enum TabLayoutSmoke {
             || longestGap(full.columns, scale: full.scale) > 2
             || full.columns[Int(2 * full.scale)] <= shortened.columns[Int(2 * shortened.scale)] * 1.5
             || frames != tabs.map(\.view.frame) || button.title != items[0].title
-            || button.toolTip != items[0].title {
+            || button.accessibilityHelp() != items[0].title {
             failures.append("disabling prefix shortening did not restore the original name without resizing tabs")
         }
         chrome.shortensCommonTabPrefixes = true
@@ -2329,7 +2368,7 @@ enum TabLayoutSmoke {
         items[1].title = "2: " + prefix + "B    Z"
         items[1].titleLeadingText = "2: "
         chrome.updateTabs(items)
-        if cells.map(\.commonTitlePrefix) != [prefix, prefix, ""] || cells[0].titleLeadingText != "1: " {
+        if cells.map(\.commonTitlePrefix) != [prefix, prefix, "", ""] || cells[0].titleLeadingText != "1: " {
             failures.append("pane labels prevented matching the actual window names")
         }
         items[0].title = "Project A"
@@ -2364,6 +2403,272 @@ enum TabLayoutSmoke {
         return failures
     }
 
+    /// Faint icons under the start of titled tabs, or no icons, give their names the icon's width without resizing
+    /// tabs; pinned and icon-only tabs keep their opaque icons.
+    @MainActor
+    private static func checkTabIconStyles() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 1200, height: 600),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        defer { host.close() }
+        let icon = NSWorkspace.shared.icon(forFile: "/System/Applications/TextEdit.app")
+        // Takes the icon's place without drawing, so the first ink is where the name starts.
+        let clear = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }
+        let solid = String(repeating: "█", count: 80)
+        let half = String(repeating: "█", count: 30)
+        let items = [
+            WorkspaceTabItem(id: UUID(), title: "Pinned", icon: icon, selected: false, tabPinned: true),
+            WorkspaceTabItem(id: UUID(), title: solid, icon: clear, selected: true),
+            WorkspaceTabItem(id: UUID(), title: "    ", icon: icon, selected: false),
+            WorkspaceTabItem(id: UUID(), title: CombinedTabTitle.joined([half, half]), selected: false,
+                             paneGroup: true, combinedWindows: [(half, clear), (half, clear)]),
+        ]
+        let tabs = chrome.setTabs(items)
+        chrome.layoutSubtreeIfNeeded()
+        func columns(_ button: NSButton) -> [CGFloat]? {
+            guard let bitmap = button.bitmapImageRepForCachingDisplay(in: button.bounds) else { return nil }
+            button.cacheDisplay(in: button.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / button.bounds.width
+            // One value per point.
+            return (0 ..< Int(button.bounds.width)).map { point in
+                (Int(CGFloat(point) * scale) ..< Int(CGFloat(point + 1) * scale)).flatMap { x in
+                    (0 ..< bitmap.pixelsHigh).compactMap { bitmap.colorAt(x: x, y: $0)?.alphaComponent }
+                }.max() ?? 0
+            }
+        }
+        func nameStart(_ tab: WorkspaceChromeView.Tab) -> Int? {
+            columns(tab.select)?.firstIndex { $0 > 0.5 }
+        }
+        func iconAlpha() -> CGFloat? {
+            columns(tabs[2].select).map { $0.prefix(24).max() ?? 0 }
+        }
+        let frames = tabs.map(\.view.frame)
+        var failures: [String] = []
+        guard let besideStart = nameStart(tabs[1]), let besideCombined = nameStart(tabs[3]),
+              let opaque = iconAlpha() else { return ["could not render tabs with icons beside their names"] }
+        if besideStart < 16 || besideCombined < 14 || opaque < 0.9 {
+            failures.append("icons beside names: name starts \(besideStart)pt, combined \(besideCombined)pt, "
+                + "icon alpha \(opaque)")
+        }
+        chrome.underlaysTabIcons = true
+        chrome.layoutSubtreeIfNeeded()
+        guard let underStart = nameStart(tabs[1]), let underCombined = nameStart(tabs[3]),
+              let faint = iconAlpha() else { return ["could not render tabs with underlaid icons"] }
+        if underStart > 4 || underCombined > 4 || !(0.15 ... 0.5).contains(faint) {
+            failures.append("underlaid icons: name starts \(underStart)pt, combined \(underCombined)pt, "
+                + "icon alpha \(faint)")
+        }
+        var alphas: [CGFloat] = []
+        for level in UnderlaidTabIconOpacitySettings.levels {
+            chrome.underlaidTabIconOpacity = level
+            guard let alpha = iconAlpha() else { return ["could not render underlaid icons at \(level)"] }
+            alphas.append(alpha)
+            if abs(alpha - level) > 0.1 { failures.append("underlaid icon opacity \(level) drew alpha \(alpha)") }
+        }
+        if alphas != alphas.sorted() || Set(alphas).count != alphas.count {
+            failures.append("higher underlaid icon opacities did not draw stronger icons: \(alphas)")
+        }
+        chrome.underlaidTabIconOpacity = UnderlaidTabIconOpacitySettings.defaultLevel
+        if tabs[0].select.imagePosition != .imageOnly || tabs[2].select.image == nil
+            || tabs.map(\.view.frame) != frames {
+            failures.append("underlaid icons changed pinned tabs, dropped icons or resized tabs")
+        }
+        chrome.showsTabIconsOnly = true
+        chrome.layoutSubtreeIfNeeded()
+        if tabs.contains(where: { $0.select.imagePosition != .imageOnly }) {
+            failures.append("icon-only tabs did not keep opaque icons with underlaid icons enabled")
+        }
+        chrome.showsTabIconsOnly = false
+        chrome.underlaysTabIcons = false
+        chrome.layoutSubtreeIfNeeded()
+        if nameStart(tabs[1]) != besideStart || tabs[1].select.imagePosition != .imageLeading
+            || tabs.map(\.view.frame) != frames {
+            failures.append("turning underlaid icons off did not restore icons beside names")
+        }
+        // Hidden icons leave names their place, even when underlaid icons are also on, and keep tab sizes.
+        for underlaid in [false, true] {
+            chrome.underlaysTabIcons = underlaid
+            chrome.hidesTabIcons = true
+            chrome.layoutSubtreeIfNeeded()
+            guard let start = nameStart(tabs[1]), let combined = nameStart(tabs[3]), let alpha = iconAlpha() else {
+                return failures + ["could not render tabs with hidden icons"]
+            }
+            if start > 4 || combined > 4 || alpha > 0.02 || tabs.map(\.view.frame) != frames {
+                failures.append("hidden icons (underlaid \(underlaid)): name starts \(start)pt, combined "
+                    + "\(combined)pt, icon alpha \(alpha), frames kept \(tabs.map(\.view.frame) == frames)")
+            }
+            if tabs[0].select.imagePosition != .imageOnly {
+                failures.append("hiding icons removed the pinned tab's icon")
+            }
+            chrome.hidesTabIcons = false
+        }
+        chrome.underlaysTabIcons = false
+        chrome.hidesTabIcons = true
+        chrome.showsTabIconsOnly = true
+        chrome.layoutSubtreeIfNeeded()
+        if tabs.contains(where: { $0.select.imagePosition != .imageOnly }) {
+            failures.append("icon-only tabs lost their icons with hidden icons enabled")
+        }
+        chrome.showsTabIconsOnly = false
+        chrome.hidesTabIcons = false
+        chrome.layoutSubtreeIfNeeded()
+        if nameStart(tabs[1]) != besideStart || nameStart(tabs[3]) != besideCombined
+            || (iconAlpha() ?? 0) < 0.9 || tabs[1].select.imagePosition != .imageLeading {
+            failures.append("showing icons again did not restore icons beside names")
+        }
+        return failures
+    }
+
+    /// With app colors on, the tabs of one application, including a combined tab of only its windows, share a tint
+    /// that others don't; a tab without an application stays plain. Tabs keep their colors when reordered, and
+    /// turning the setting off restores the plain backgrounds.
+    @MainActor
+    private static func checkTabAppColors() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 1200, height: 600),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        defer { host.close() }
+        let items = [
+            WorkspaceTabItem(id: UUID(), title: "One A", selected: true, applicationID: "app.one"),
+            WorkspaceTabItem(id: UUID(), title: "One B", selected: false, applicationID: "app.one"),
+            WorkspaceTabItem(id: UUID(), title: "Two", selected: false, applicationID: "app.two"),
+            WorkspaceTabItem(id: UUID(), title: "Plain", selected: false),
+            WorkspaceTabItem(id: UUID(), title: CombinedTabTitle.joined(["One C", "One D"]), selected: false,
+                             applicationID: "app.one", paneGroup: true,
+                             combinedWindows: [("One C", nil), ("One D", nil)]),
+        ]
+        let tabs = chrome.setTabs(items)
+        chrome.layoutSubtreeIfNeeded()
+        func backgrounds() -> [CGColor?] { tabs.map { $0.view.layer?.backgroundColor } }
+        let plain = backgrounds()
+        var failures: [String] = []
+        if tabs.contains(where: { $0.view.appColor != nil }) {
+            failures.append("tabs were colored by app while the setting was off")
+        }
+        chrome.colorsTabsByApp = true
+        let colors = tabs.map(\.view.appColor)
+        let colored = backgrounds()
+        if colors[0] == nil || colors[1] != colors[0] || colors[4] != colors[0] || colors[2] == nil
+            || colors[2] == colors[0] || colors[3] != nil {
+            failures.append("app colors were not shared by one app's tabs and distinct from another app's: \(colors)")
+        }
+        if colored[1] == plain[1] || colored[2] == plain[2] || colored[0] == plain[0] || colored[3] != plain[3]
+            || colored[1] == colored[2] || colored[0] == colored[1] {
+            failures.append("app colors did not tint the tabs while keeping the selected tab distinct")
+        }
+        chrome.setTabs(Array(items.reversed()))
+        if tabs.map(\.view.appColor) != colors {
+            failures.append("reordering tabs changed their app colors")
+        }
+        chrome.setTabs(items)
+        chrome.colorsTabsByApp = false
+        if tabs.contains(where: { $0.view.appColor != nil }) || backgrounds() != plain {
+            failures.append("turning app colors off did not restore the plain tab backgrounds")
+        }
+        return failures + checkTabIconColors(chrome)
+    }
+
+    /// By default, app colors follow each application's icon, including for a combined tab and a tab without an
+    /// icon whose application has another; a colorless icon takes a palette color. The distinct style uses only the
+    /// palette.
+    @MainActor
+    private static func checkTabIconColors(_ chrome: WorkspaceChromeView) -> [String] {
+        func icon(_ color: NSColor) -> NSImage {
+            NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
+                color.setFill()
+                rect.fill()
+                return true
+            }
+        }
+        let green = NSColor(srgbRed: 0.2, green: 0.75, blue: 0.3, alpha: 1)
+        let orange = NSColor(srgbRed: 1, green: 0.55, blue: 0, alpha: 1)
+        let items = [
+            WorkspaceTabItem(id: UUID(), title: "Orange A", selected: false, applicationID: "icon.orange"),
+            WorkspaceTabItem(id: UUID(), title: "Green", icon: icon(green), selected: true,
+                             applicationID: "icon.green"),
+            WorkspaceTabItem(id: UUID(), title: "Orange B", icon: icon(orange), selected: false,
+                             applicationID: "icon.orange"),
+            WorkspaceTabItem(id: UUID(), title: "Gray", icon: icon(NSColor(white: 0.5, alpha: 1)), selected: false,
+                             applicationID: "icon.gray"),
+            WorkspaceTabItem(id: UUID(), title: CombinedTabTitle.joined(["Green C", "Green D"]), selected: false,
+                             applicationID: "icon.green", paneGroup: true,
+                             combinedWindows: [("Green C", icon(green)), ("Green D", icon(green))]),
+        ]
+        let tabs = chrome.setTabs(items)
+        chrome.colorsTabsByApp = true
+        defer { chrome.colorsTabsByApp = false }
+        var failures: [String] = []
+        if chrome.tabAppColorStyle != .icon {
+            failures.append("app colors did not follow the app icons by default")
+        }
+        func hue(_ color: NSColor?) -> CGFloat? { color?.usingColorSpace(.sRGB)?.hueComponent }
+        func near(_ color: NSColor?, _ expected: NSColor) -> Bool {
+            guard let actual = hue(color), let target = hue(expected) else { return false }
+            return min(abs(actual - target), 1 - abs(actual - target)) < 0.02
+        }
+        let colors = tabs.map(\.view.appColor)
+        if !near(colors[1], green) || !near(colors[2], orange) || colors[0] != colors[2] || colors[4] != colors[1] {
+            failures.append("app colors did not follow the app icons for every tab of each app: \(colors)")
+        }
+        if !WorkspaceChromeView.appColors.contains(where: { $0 == colors[3] }) {
+            failures.append("a colorless app icon did not take a palette color: \(String(describing: colors[3]))")
+        }
+        chrome.tabAppColorStyle = .distinct
+        let distinct = tabs.map(\.view.appColor)
+        if !distinct.allSatisfy({ color in WorkspaceChromeView.appColors.contains { $0 == color } })
+            || Set(distinct.compactMap { $0 }).count != 3 || distinct[0] != distinct[2] || distinct[4] != distinct[1] {
+            failures.append("the distinct app color style did not use distinct palette colors: \(distinct)")
+        }
+        chrome.tabAppColorStyle = .icon
+        if tabs.map(\.view.appColor) != colors {
+            failures.append("switching back to icon colors did not restore them")
+        }
+        return failures
+    }
+
+    /// The underlaid icon opacity menu checks the default, remembers and reports each choice, and falls back to the
+    /// default for an unknown stored value.
+    @MainActor
+    private static func checkUnderlaidTabIconOpacitySettings() -> [String] {
+        let suite = "WindowDockUnderlaidIconOpacitySmoke-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["could not create isolated settings"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var failures: [String] = []
+        let settings = UnderlaidTabIconOpacitySettings(defaults: defaults)
+        var reported: [CGFloat] = []
+        settings.onChange = { reported.append($0) }
+        let levels = UnderlaidTabIconOpacitySettings.levels
+        let defaultLevel = UnderlaidTabIconOpacitySettings.defaultLevel
+        if settings.opacity != defaultLevel {
+            failures.append("the underlaid icon opacity did not start at its default: \(settings.opacity)")
+        }
+        let menu = settings.menu()
+        if menu.items.count != levels.count || menu.items.map(\.state) != levels.map({
+            $0 == defaultLevel ? NSControl.StateValue.on : .off
+        }) {
+            failures.append("the underlaid icon opacity menu did not list every level with the default checked")
+        }
+        for (index, level) in levels.enumerated() where menu.items.indices.contains(index) {
+            let item = menu.items[index]
+            if let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+            let states = settings.menu().items.map(\.state)
+            if UnderlaidTabIconOpacitySettings(defaults: defaults).opacity != level || reported.last != level
+                || states != states.indices.map({ $0 == index ? NSControl.StateValue.on : .off })
+            {
+                failures.append("the underlaid icon opacity \(item.title) was not remembered, checked, or reported")
+            }
+        }
+        defaults.set(55, forKey: "underlaidTabIconOpacity")
+        if UnderlaidTabIconOpacitySettings(defaults: defaults).opacity != defaultLevel {
+            failures.append("an unknown stored underlaid icon opacity did not fall back to the default")
+        }
+        return failures
+    }
+
     @MainActor
     static func main() {
         if let index = CommandLine.arguments.firstIndex(of: "--file-drag-helper") {
@@ -2392,9 +2697,11 @@ enum TabLayoutSmoke {
         app.setActivationPolicy(hoverOnly ? .prohibited : .accessory)
         if CommandLine.arguments.contains("--tab-title-only") {
             let failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes() + checkCloseSlotsAndWrapping()
+                + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings() + checkTabAppColors()
             for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
             if failures.isEmpty {
-                print("PASS: adaptive title prefixes, fades, hover/active close modes and stable tab slots")
+                print("PASS: adaptive title prefixes, fades, hover/active close modes, stable tab slots, "
+                    + "underlaid icons with selectable opacity, hidden icons and app colors from icons or a palette")
             }
             exit(failures.isEmpty ? 0 : 1)
         }
@@ -2478,7 +2785,9 @@ enum TabLayoutSmoke {
         host.contentView = chrome
         chrome.workspaceButton.title = "Workspace"
         var failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes()
-            + checkCloseSlotsAndWrapping() + checkIconOnlyTabs()
+            + checkCloseSlotsAndWrapping() + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings()
+            + checkTabAppColors()
+            + checkIconOnlyTabs()
             + checkCompactTabBar() + checkAutoHiddenTabAppearance()
             + checkTabBarOpacitySettings() + checkTabBarOpacity() + checkSpringLoadedTabs(realDrag: false)
 

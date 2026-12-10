@@ -41,24 +41,28 @@ enum TabBarPosition: String, Codable, CaseIterable {
     }
 }
 
-/// How opaque the tab bar is; below opaque, it shows a blur of what is behind the workspace.
+/// An opacity chosen from a few levels and remembered as a whole percentage.
 @MainActor
-final class TabBarOpacitySettings: NSObject {
-    private static let key = "tabBarOpacity"
-    /// Opaque first, then the lower levels offered.
-    static let levels: [CGFloat] = [1, 0.8, 0.6, 0.4, 0.2]
+class OpacityLevelSettings: NSObject {
+    private let key: String
+    private let levels: [CGFloat]
+    private let defaultLevel: CGFloat
     private let defaults: UserDefaults
     var onChange: ((CGFloat) -> Void)?
 
-    init(defaults: UserDefaults = .standard) {
+    init(key: String, levels: [CGFloat], defaultLevel: CGFloat, defaults: UserDefaults) {
+        self.key = key
+        self.levels = levels
+        self.defaultLevel = defaultLevel
         self.defaults = defaults
     }
 
     var opacity: CGFloat {
-        guard let value = defaults.object(forKey: Self.key) else { return 1 }
-        guard let percent = value as? Int, let level = Self.level(percent: percent) else {
-            WindowAccess.logger.error("Invalid tab bar opacity: \(String(describing: value), privacy: .public)")
-            return 1
+        guard let value = defaults.object(forKey: key) else { return defaultLevel }
+        guard let percent = value as? Int, let level = level(percent: percent) else {
+            WindowAccess.logger
+                .error("Invalid \(self.key, privacy: .public): \(String(describing: value), privacy: .public)")
+            return defaultLevel
         }
         return level
     }
@@ -66,7 +70,7 @@ final class TabBarOpacitySettings: NSObject {
     func menu() -> NSMenu {
         let menu = NSMenu()
         let current = opacity
-        for level in Self.levels {
+        for level in levels {
             let title = level == 1 ? L("不透明") : "\(Self.percent(level))%"
             let item = menu.addItem(withTitle: title, action: #selector(selectOpacity(_:)), keyEquivalent: "")
             item.target = self
@@ -78,15 +82,36 @@ final class TabBarOpacitySettings: NSObject {
 
     private static func percent(_ level: CGFloat) -> Int { Int((level * 100).rounded()) }
 
-    private static func level(percent: Int) -> CGFloat? { levels.first { Self.percent($0) == percent } }
+    private func level(percent: Int) -> CGFloat? { levels.first { Self.percent($0) == percent } }
 
     @objc private func selectOpacity(_ sender: NSMenuItem) {
-        guard let percent = sender.representedObject as? Int, let level = Self.level(percent: percent) else {
-            WindowAccess.logger.error("Invalid tab bar opacity menu selection")
+        guard let percent = sender.representedObject as? Int, let level = level(percent: percent) else {
+            WindowAccess.logger.error("Invalid \(self.key, privacy: .public) menu selection")
             return
         }
-        defaults.set(percent, forKey: Self.key)
+        defaults.set(percent, forKey: key)
         onChange?(level)
+    }
+}
+
+/// How opaque the tab bar is; below opaque, it shows a blur of what is behind the workspace.
+final class TabBarOpacitySettings: OpacityLevelSettings {
+    /// Opaque first, then the lower levels offered.
+    static let levels: [CGFloat] = [1, 0.8, 0.6, 0.4, 0.2]
+
+    init(defaults: UserDefaults = .standard) {
+        super.init(key: "tabBarOpacity", levels: Self.levels, defaultLevel: 1, defaults: defaults)
+    }
+}
+
+/// How opaque the icons drawn behind tab names are.
+final class UnderlaidTabIconOpacitySettings: OpacityLevelSettings {
+    static let levels: [CGFloat] = [0.1, 0.2, 0.35, 0.5, 0.7]
+    static let defaultLevel: CGFloat = 0.35
+
+    init(defaults: UserDefaults = .standard) {
+        super.init(key: "underlaidTabIconOpacity", levels: Self.levels, defaultLevel: Self.defaultLevel,
+                   defaults: defaults)
     }
 }
 
@@ -505,6 +530,36 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     var shortensCommonTabPrefixes = true {
         didSet { if shortensCommonTabPrefixes != oldValue { updateTitlePrefixes() } }
     }
+    /// Draws each titled tab's icon faintly under the start of its name, leaving the name the icon's width.
+    var underlaysTabIcons = false {
+        didSet { if underlaysTabIcons != oldValue { reconfigureTabs() } }
+    }
+    var underlaidTabIconOpacity = UnderlaidTabIconOpacitySettings.defaultLevel {
+        didSet { if underlaidTabIconOpacity != oldValue { reconfigureTabs() } }
+    }
+    /// Shows titled tabs without icons, leaving the names the icons' room; pinned and icon-only tabs keep theirs.
+    var hidesTabIcons = false {
+        didSet {
+            guard hidesTabIcons != oldValue else { return }
+            reconfigureTabs()
+            // A combined tab draws its windows' icons itself, without changing the button.
+            for tab in tabSizing { tab.select.needsDisplay = true }
+        }
+    }
+    /// Tints each tab with a color of its application, shared by all of the application's tabs.
+    var colorsTabsByApp = false {
+        didSet { if colorsTabsByApp != oldValue { updateAppColors() } }
+    }
+    var tabAppColorStyle = TabAppColorStyle.icon {
+        didSet { if tabAppColorStyle != oldValue { updateAppColors() } }
+    }
+    static let appColors: [NSColor] = [
+        .systemBlue, .systemGreen, .systemPurple, .systemPink, .systemYellow, .systemRed, .systemTeal, .systemBrown,
+    ]
+    /// Palette colors of the applications colored from the palette.
+    private var appColorIndices: [String: Int] = [:]
+    /// Tints from application icons; nil for an icon without a main color.
+    private var appIconColors: [String: NSColor?] = [:]
     var showsCloseButtonOnActiveTab = false {
         didSet {
             if showsCloseButtonOnActiveTab != oldValue {
@@ -1731,11 +1786,15 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             button.isBordered = false
             button.font = .systemFont(ofSize: 12)
             button.lineBreakMode = .byClipping
-            if let icon = application?.icon?.copy() as? NSImage {
+            if !hidesTabIcons, let icon = application?.icon?.copy() as? NSImage {
                 icon.size = NSSize(width: 16, height: 16)
                 button.image = icon
-                button.imagePosition = .imageLeading
+                button.imagePosition = underlaysTabIcons ? .noImage : .imageLeading
                 button.imageHugsTitle = true
+                if let cell = button.cell as? WorkspaceTabButtonCell {
+                    cell.underlaysIcons = underlaysTabIcons
+                    cell.underlaidIconOpacity = underlaidTabIconOpacity
+                }
             }
             let preview = WorkspaceTabGroup(views: [button])
             preview.distribution = .fill
@@ -2597,7 +2656,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             }
             return tab
         }
-        updateTitlePrefixes()
+        updateSharedTabAppearance()
         tabScroll.isHidden = items.isEmpty
         if items.isEmpty {
             setSecondRow(nil)
@@ -2633,7 +2692,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     func updateTabs(_ items: [WorkspaceTabItem]) {
         guard items.map(\.id) == tabSizing.map(\.id) else { return }
         for (tab, item) in zip(tabSizing, items) { configure(tab, for: item) }
-        updateTitlePrefixes()
+        updateSharedTabAppearance()
     }
 
     func updateSpringLoad(at screenPoint: NSPoint, pasteboard: NSPasteboard) {
@@ -2655,7 +2714,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                                              playingAudio: playingAudio))
         tabSizing.append(tab)
         tabs.addArrangedSubview(tab.view)
-        updateTitlePrefixes()
+        updateSharedTabAppearance()
         tabScroll.isHidden = false
         updateTabWidths()
         needsLayout = true
@@ -2794,21 +2853,63 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         for tab in tabSizing {
             if let item = tabItems[tab.id] { configure(tab, for: item) }
         }
+        updateSharedTabAppearance()
+    }
+
+    /// Updates what depends on the other tabs as well: shared name prefixes and application colors.
+    private func updateSharedTabAppearance() {
         updateTitlePrefixes()
+        updateAppColors()
+    }
+
+    private func updateAppColors() {
+        guard colorsTabsByApp else {
+            appColorIndices = [:]
+            for tab in tabSizing { tab.view.appColor = nil }
+            return
+        }
+        var colors: [String: NSColor] = [:]
+        if tabAppColorStyle == .icon {
+            for tab in tabSizing {
+                guard let item = tabItems[tab.id], let app = item.applicationID, colors[app] == nil,
+                      let color = iconColor(of: item, app) else { continue }
+                colors[app] = color
+            }
+        }
+        let palette = Self.appColors
+        appColorIndices = TabAppColor.assign(
+            tabSizing.compactMap { tabItems[$0.id]?.applicationID }.filter { colors[$0] == nil },
+            keeping: appColorIndices, paletteCount: palette.count
+        )
+        for (app, index) in appColorIndices { colors[app] = palette[index] }
+        for tab in tabSizing {
+            tab.view.appColor = tabItems[tab.id]?.applicationID.flatMap { colors[$0] }
+        }
+    }
+
+    private func iconColor(of item: WorkspaceTabItem, _ app: String) -> NSColor? {
+        if let color = appIconColors[app] { return color }
+        // Without an icon, another tab of the application may still have one.
+        guard let icon = item.icon ?? item.combinedWindows.lazy.compactMap(\.icon).first else { return nil }
+        let color = IconColor.dominant(in: icon)?.tint.color
+        appIconColors.updateValue(color, forKey: app)
+        return color
     }
 
     private func updateTitlePrefixes() {
-        let names = tabSizing.compactMap { tabItems[$0.id] }.compactMap { item -> (app: String, title: String)? in
-            guard shortensCommonTabPrefixes, !showsTabIconsOnly, !item.tabPinned, !item.paneGroup,
-                  let app = item.applicationID else { return nil }
-            return (app, String(item.title.dropFirst(item.titleLeadingText.count)))
+        let names = tabSizing.compactMap { tab -> (id: UUID, app: String, title: String)? in
+            guard shortensCommonTabPrefixes, !showsTabIconsOnly, let item = tabItems[tab.id],
+                  !item.tabPinned, !item.paneGroup, let app = item.applicationID else { return nil }
+            return (item.id, app, String(item.title.dropFirst(item.titleLeadingText.count)))
         }
-        let prefixes = Dictionary(grouping: names, by: \.app)
-            .mapValues { TabTitlePrefix.sharedPrefix(in: $0.map(\.title)) }
+        var prefixes: [UUID: String] = [:]
+        for group in Dictionary(grouping: names, by: \.app).values {
+            let matches = TabTitlePrefix.sharedPrefixes(in: group.map(\.title))
+            for name in group { prefixes[name.id] = matches[name.title] }
+        }
         for tab in tabSizing {
-            guard let item = tabItems[tab.id], let cell = tab.select.cell as? WorkspaceTabButtonCell else { continue }
-            let prefix = item.tabPinned || item.paneGroup ? ""
-                : item.applicationID.flatMap { prefixes[$0] } ?? ""
+            guard let cell = tab.select.cell as? WorkspaceTabButtonCell else { continue }
+            let prefix = prefixes[tab.id] ?? ""
             if cell.commonTitlePrefix != prefix {
                 cell.commonTitlePrefix = prefix
                 tab.select.needsDisplay = true
@@ -2827,11 +2928,19 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         tabItems[tab.id] = item
         let select = tab.select
         let iconOnly = showsTabIconsOnly || item.tabPinned
+        let hidesIcon = hidesTabIcons && !iconOnly
+        let underlaysIcon = underlaysTabIcons && !iconOnly && !hidesIcon
         select.title = iconOnly ? "" : item.title
         select.alignment = item.tabPinned ? .center : .left
         if let cell = select.cell as? WorkspaceTabButtonCell {
-            cell.combinedWindows = iconOnly ? [] : item.combinedWindows
+            cell.combinedWindows = iconOnly ? []
+                : hidesIcon ? item.combinedWindows.map { (name: $0.name, icon: NSImage?.none) } : item.combinedWindows
             cell.titleLeadingText = iconOnly ? "" : item.titleLeadingText
+            if cell.underlaysIcons != underlaysIcon || cell.underlaidIconOpacity != underlaidTabIconOpacity {
+                cell.underlaysIcons = underlaysIcon
+                cell.underlaidIconOpacity = underlaidTabIconOpacity
+                select.needsDisplay = true
+            }
         }
         let image = item.icon ?? (iconOnly ? Self.combinedIcon(item.combinedWindows.compactMap(\.icon)) : nil)
             ?? (iconOnly ? NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil) : nil)
@@ -2839,12 +2948,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         icon?.size = NSSize(width: 16, height: 16)
         select.image = icon
         // A vertical bar keeps its width, so its icons stay where the titles start.
-        select.imagePosition = icon == nil ? .noImage
+        select.imagePosition = icon == nil || underlaysIcon || hidesIcon ? .noImage
             : item.tabPinned || iconOnly && !tabBarPosition.isVertical ? .imageOnly : .imageLeading
         select.setAccessibilityLabel(iconOnly ? item.title : nil)
         let tabToolTip = item.toolTip ?? item.title
-        select.toolTip = tabToolTip
-        tab.view.toolTip = tabToolTip
+        select.setAccessibilityHelp(tabToolTip)
+        tab.view.setAccessibilityHelp(tabToolTip)
         select.font = .systemFont(ofSize: 12, weight: item.selected ? .semibold : .regular)
         select.setAccessibilityValue(
             (item.selected ? L("操作対象") : (item.displayed ? L("分割表示中") : L("未選択")))

@@ -354,6 +354,18 @@ private let translations: [String: [String]] = [
         "Show Only Icons in Tabs (Hide Window Names)", "标签页仅显示图标（隐藏窗口名称）",
         "탭에 아이콘만 표시(창 이름 숨기기)", "Mostrar solo iconos en las pestañas (ocultar nombres de ventana)",
     ],
+    "タブにアイコンを表示しない（ウィンドウ名だけを表示する）": [
+        "Hide Icons in Tabs (Show Only Window Names)", "标签页不显示图标（仅显示窗口名称）",
+        "탭에 아이콘 숨기기(창 이름만 표시)", "Ocultar los iconos de las pestañas (mostrar solo nombres de ventana)",
+    ],
+    "タブのアイコンを薄くしてウィンドウ名と重ねる（名前を長く表示する）": [
+        "Fade Tab Icons Behind Window Names (Show Longer Names)", "将标签页图标淡化并叠在窗口名称下（显示更长的名称）",
+        "탭 아이콘을 흐리게 창 이름 뒤에 겹치기(이름을 더 길게 표시)",
+        "Atenuar los iconos detrás de los nombres de ventana (mostrar nombres más largos)",
+    ],
+    "重ねたアイコンの不透明度": [
+        "Faded Icon Opacity", "叠放图标的不透明度", "겹친 아이콘 불투명도", "Opacidad de los iconos atenuados",
+    ],
     "タブバーをコンパクトにする": [
         "Compact Tab Bar", "紧凑标签栏", "탭 막대를 간결하게 표시", "Barra de pestañas compacta",
     ],
@@ -362,14 +374,23 @@ private let translations: [String: [String]] = [
         "같은 앱의 탭 이름에서 공통 접두사 줄이기",
         "Acortar prefijos comunes en nombres de pestañas de la misma app",
     ],
-    "選択中のタブに「×」ボタンを表示する（ホバーの代わり）": [
-        "Show × on the Active Tab Instead of on Hover", "在当前标签页显示 ×（而非悬停时）",
-        "마우스를 올릴 때 대신 선택한 탭에 × 표시",
-        "Mostrar × en la pestaña activa en vez de al pasar el cursor",
+    "「×」ボタンを選択中のタブにだけ表示する": [
+        "Show × Only on the Selected Tab", "仅在选中的标签页上显示 × 按钮",
+        "선택한 탭에만 × 버튼 표시", "Mostrar el botón × solo en la pestaña seleccionada",
     ],
     "同じアプリのタブを隣り合わせにする": [
         "Keep Tabs from the Same App Together", "让同一应用的标签页相邻",
         "같은 앱의 탭을 나란히 유지", "Mantener juntas las pestañas de la misma app",
+    ],
+    "アプリごとにタブの色を変える": [
+        "Color Tabs by App", "按应用为标签页着色", "앱별로 탭 색상 구분", "Colorear las pestañas según la app",
+    ],
+    "タブの色": ["Tab Colors", "标签页颜色", "탭 색상", "Colores de las pestañas"],
+    "アプリのアイコンに近い色": [
+        "Close to the App Icon", "接近应用图标的颜色", "앱 아이콘과 비슷한 색상", "Parecidos al icono de la app",
+    ],
+    "アプリごとに区別しやすい色": [
+        "Easy to Tell Apart", "便于区分各应用的颜色", "앱끼리 구별하기 쉬운 색상", "Fáciles de distinguir entre apps",
     ],
     "タブバーの不透明度": [
         "Tab Bar Opacity", "标签栏不透明度", "탭 막대 불투명도", "Opacidad de la barra de pestañas",

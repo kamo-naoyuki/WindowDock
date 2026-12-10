@@ -885,6 +885,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             session.managedByID[id].map { isPlayingAudio($0.candidate) } ?? false
         }
         let active = session.activeGroupID == group
+        let applications = Set(members.compactMap { session.managedByID[$0]?.candidate.applicationID })
         return WorkspaceTabItem(
             id: group,
             title: title,
@@ -895,6 +896,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             selected: active,
             displayed: active,
             tabPinned: session.isTabPinned(group),
+            // Windows of one application color the combined tab like their own tabs.
+            applicationID: applications.count == 1 ? applications.first : nil,
             playingAudio: playingAudio,
             onOtherSpace: members.contains(where: session.windowsOnOtherSpaces.contains),
             paneGroup: true,
@@ -2232,6 +2235,26 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     func setShortensCommonTabPrefixes(_ enabled: Bool) {
         workspace.shortensCommonTabPrefixes = enabled
+    }
+
+    func setUnderlaysTabIcons(_ enabled: Bool) {
+        workspace.underlaysTabIcons = enabled
+    }
+
+    func setUnderlaidTabIconOpacity(_ opacity: CGFloat) {
+        workspace.underlaidTabIconOpacity = opacity
+    }
+
+    func setHidesTabIcons(_ enabled: Bool) {
+        workspace.hidesTabIcons = enabled
+    }
+
+    func setColorsTabsByApp(_ enabled: Bool) {
+        workspace.colorsTabsByApp = enabled
+    }
+
+    func setTabAppColorStyle(_ style: TabAppColorStyle) {
+        workspace.tabAppColorStyle = style
     }
 
     func setShowsCloseButtonOnActiveTab(_ enabled: Bool) {

@@ -148,10 +148,14 @@ final class WorkspaceTabCloseButton: NSButton {
 
 final class WorkspaceTabGroup: NSStackView {
     var isFloating = false {
-        didSet { if isFloating { hovered = false } }
+        didSet { if isFloating, hovered { clearHover() } }
     }
     var isTabPinned = false {
         didSet { if oldValue != isTabPinned { updateBackground() } }
+    }
+    /// The color of the tab's application; a pinned tab keeps only its orange border with it.
+    var appColor: NSColor? {
+        didSet { if oldValue != appColor { updateBackground() } }
     }
     private var selected: Bool?
     private var hovered = false {
@@ -194,6 +198,7 @@ final class WorkspaceTabGroup: NSStackView {
     }
 
     func clearHover() {
+        TabTitleHelp.shared.end(for: self)
         hovered = false
         onHover?(false)
     }
@@ -201,13 +206,18 @@ final class WorkspaceTabGroup: NSStackView {
     override func mouseEntered(with event: NSEvent) {
         if !isFloating {
             hovered = true
+            TabTitleHelp.shared.begin(for: self)
             onHover?(true)
         }
     }
 
     override func mouseExited(with event: NSEvent) {
-        hovered = false
-        onHover?(false)
+        clearHover()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if hovered, window !== newWindow { TabTitleHelp.shared.end(for: self) }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -223,9 +233,16 @@ final class WorkspaceTabGroup: NSStackView {
     private func updateBackground() {
         guard let selected else { return } // Drop previews have their own appearance.
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let unpinned = selected ? NSColor.controlBackgroundColor
-                : NSColor.unemphasizedSelectedContentBackgroundColor.withAlphaComponent(0.35)
-            let base = isTabPinned ? unpinned.blended(withFraction: 0.16, of: .systemOrange) ?? unpinned : unpinned
+            let base: NSColor
+            if let appColor {
+                // The selected tab takes more of the color so it stands out among its application's tabs.
+                base = selected ? NSColor.controlBackgroundColor.blended(withFraction: 0.4, of: appColor) ?? appColor
+                    : appColor.withAlphaComponent(0.18)
+            } else {
+                let unpinned = selected ? NSColor.controlBackgroundColor
+                    : NSColor.unemphasizedSelectedContentBackgroundColor.withAlphaComponent(0.35)
+                base = isTabPinned ? unpinned.blended(withFraction: 0.16, of: .systemOrange) ?? unpinned : unpinned
+            }
             let accent: CGFloat = switch springLoadingHighlight {
             case .emphasized: 0.35
             case .standard: 0.13
@@ -356,6 +373,7 @@ final class WorkspaceTabGroup: NSStackView {
 final class WorkspaceTabButtonCell: NSButtonCell {
     private static let combinedIconSide: CGFloat = 14
     private static let combinedIconGap: CGFloat = 3
+    private static let underlaidIconSide: CGFloat = 20
     private static let fade = CGGradient(
         colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: [1, 1, 1, 0], locations: [0, 1], count: 2
     )!
@@ -365,11 +383,24 @@ final class WorkspaceTabButtonCell: NSButtonCell {
     var titleLeadingText = ""
     /// The windows of a combined tab, whose title is their names joined.
     var combinedWindows: [(name: String, icon: NSImage?)] = []
+    /// Draws the icons faintly under the start of the names instead of beside them, leaving the names more room.
+    /// The button's own image is drawn here only while its `imagePosition` is `.noImage`.
+    var underlaysIcons = false
+    var underlaidIconOpacity = UnderlaidTabIconOpacitySettings.defaultLevel
 
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
         var frame = cellFrame
         frame.size.width = max(0, frame.width - trailingInset)
+        if underlaysIcons, imagePosition == .noImage, let image {
+            drawUnderlaidIcon(image, at: frame.minX + 1, in: frame)
+        }
         super.drawInterior(withFrame: frame, in: controlView)
+    }
+
+    private func drawUnderlaidIcon(_ icon: NSImage, at x: CGFloat, in frame: NSRect) {
+        let side = min(Self.underlaidIconSide, frame.height)
+        icon.draw(in: NSRect(x: x, y: frame.midY - side / 2, width: side, height: side), from: .zero,
+                  operation: .sourceOver, fraction: underlaidIconOpacity, respectFlipped: true, hints: nil)
     }
 
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
@@ -382,12 +413,16 @@ final class WorkspaceTabButtonCell: NSButtonCell {
         let separator = NSAttributedString(string: CombinedTabTitle.separator, attributes: attributes)
         let separatorWidth = ceil(separator.size().width)
         let side = Self.combinedIconSide
-        let iconsWidth = CGFloat(combinedWindows.filter { $0.icon != nil }.count) * (side + Self.combinedIconGap)
+        let iconsWidth = underlaysIcons ? 0
+            : CGFloat(combinedWindows.filter { $0.icon != nil }.count) * (side + Self.combinedIconGap)
         let textWidth = frame.width - iconsWidth - CGFloat(names.count - 1) * separatorWidth
         let widths = CombinedTabTitle.fittedWidths(names.map { ceil($0.size().width) }, available: textWidth)
+        let bounds = controlView.bounds
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
-        NSBezierPath(rect: frame).addClip()
+        // Underlaid icons are taller than the text.
+        NSBezierPath(rect: underlaysIcons
+            ? NSRect(x: frame.minX, y: bounds.minY, width: frame.width, height: bounds.height) : frame).addClip()
         var x = frame.minX
         func slot(_ width: CGFloat) -> NSRect {
             defer { x += width }
@@ -397,7 +432,12 @@ final class WorkspaceTabButtonCell: NSButtonCell {
             if index > 0 {
                 _ = super.drawTitle(separator, withFrame: slot(separatorWidth), in: controlView)
             }
-            if let icon = window.icon {
+            if let icon = window.icon, underlaysIcons {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(rect: NSRect(x: x, y: bounds.minY, width: widths[index], height: bounds.height)).addClip()
+                drawUnderlaidIcon(icon, at: x, in: bounds)
+                NSGraphicsContext.restoreGraphicsState()
+            } else if let icon = window.icon {
                 icon.draw(in: NSRect(x: x, y: frame.midY - side / 2, width: side, height: side), from: .zero,
                           operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 x += side + Self.combinedIconGap

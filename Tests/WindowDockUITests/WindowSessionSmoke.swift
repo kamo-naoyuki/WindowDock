@@ -1194,7 +1194,7 @@ enum WindowSessionSmoke {
         guard buttons.count == 3 else { return ["audio indicator fixture expected 3 tabs, found \(buttons.count)"] }
         let described = L("音声を再生中")
         func states() -> [Bool] {
-            buttons.map { $0.audioIndicator?.isHidden == false && $0.toolTip?.contains(described) == true }
+            buttons.map { $0.audioIndicator?.isHidden == false && $0.accessibilityHelp()?.contains(described) == true }
         }
         func expect(_ expected: [Bool], _ step: String, wait: Bool = true) {
             let deadline = Date().addingTimeInterval(wait ? 2 : 0)
@@ -1202,7 +1202,7 @@ enum WindowSessionSmoke {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.02))
             }
             let speakers = buttons.map { $0.audioIndicator?.isHidden == false }
-            let toolTips = buttons.map { $0.toolTip?.contains(described) == true }
+            let toolTips = buttons.map { $0.accessibilityHelp()?.contains(described) == true }
             if speakers != expected || toolTips != expected {
                 failures.append("\(step): speakers \(speakers), tooltips \(toolTips), expected \(expected)")
             }
@@ -4416,7 +4416,7 @@ enum WindowSessionSmoke {
             guard let view = controller.window.contentView else { return false }
             view.layoutSubtreeIfNeeded()
             return buttons(view).contains {
-                $0.toolTip?.contains(L("別のデスクトップにあります")) == true
+                $0.accessibilityHelp()?.contains(L("別のデスクトップにあります")) == true
                     && $0.otherSpaceIndicator?.isHidden == false && $0.otherSpaceIndicator?.image != nil
                     && $0.otherSpaceIndicator.map { $0.superview?.bounds.contains($0.frame) == true } == true
             }
