@@ -161,7 +161,9 @@ enum WorkspaceBackgroundSmoke {
             let languageSettingsOnly = CommandLine.arguments.contains("--language-settings-only")
             let paneDividerWidthOnly = CommandLine.arguments.contains("--pane-divider-width-only")
             let failures: [String]
-            if tabOrderOnly {
+            if CommandLine.arguments.contains("--workspace-resize-sync-only") {
+                failures = WindowSessionSmoke.runWorkspaceFrameInteractionSyncChecks()
+            } else if tabOrderOnly {
                 failures = WindowSessionSmoke.runSameAppTabOrderChecks()
                     + WindowSessionSmoke.runWindowInsertionChecks() + WindowSessionSmoke.runTransferChecks()
                     + WindowSessionSmoke.runWorkspaceMergeChecks() + WindowSessionSmoke.runPaneGroupChecks()
@@ -271,6 +273,8 @@ enum WorkspaceBackgroundSmoke {
                 print(
                     tabOrderOnly
                         ? "PASS: stable same-app tab ordering, additions, moves, transfers, pins and combined tabs"
+                        : CommandLine.arguments.contains("--workspace-resize-sync-only")
+                        ? "PASS: interactive workspace resize sync and settled tab alignment"
                         : paneDividerWidthOnly
                         ? "PASS: pane divider width setting, range validation, applied gap and double-click target"
                         : languageSettingsOnly

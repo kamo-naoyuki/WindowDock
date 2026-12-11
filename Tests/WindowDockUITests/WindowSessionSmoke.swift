@@ -26,6 +26,80 @@ enum WindowSessionSmoke {
         return []
     }
 
+    static func runWorkspaceFrameInteractionSyncChecks() -> [String] {
+        let (session, model) = fixture(registering: [0, 1, 2], windowCount: 3)
+        let visible = Set(session.visibleWindows.compactMap { window in
+            model.windows.firstIndex { CFEqual($0.element, window.candidate.element) }
+        })
+        guard visible.count == 1 else { return ["workspace frame sync fixture did not have one visible window"] }
+
+        model.target.size.width += 40
+        model.operations.removeAll()
+        session.syncDuringWorkspaceFrameInteraction()
+        let resized = model.operations.compactMap { operation -> Int? in
+            guard case let .resize(index) = operation else { return nil }
+            return index
+        }
+        guard Set(resized) == visible else {
+            return ["workspace frame interaction resized hidden tabs: \(resized), visible: \(visible)"]
+        }
+        guard !model.operations.contains(where: {
+            if case .raise = $0 { return true }
+            return false
+        }) else { return ["workspace frame interaction repeatedly raised managed windows"] }
+
+        model.operations.removeAll()
+        session.realign()
+        let settledResizes = model.operations.compactMap { operation -> Int? in
+            guard case let .resize(index) = operation else { return nil }
+            return index
+        }
+        guard Set(model.windows.indices).subtracting(visible).isSubset(of: Set(settledResizes)),
+              model.windows.allSatisfy({ $0.frame.size == model.target.size })
+        else {
+            return ["settled workspace frame sync did not realign all tabs: \(settledResizes)"]
+        }
+
+        model.target.origin.x += 30
+        model.operations.removeAll()
+        session.syncDuringWorkspaceFrameInteraction()
+        let hidden = Set(model.windows.indices).subtracting(visible)
+        let moved = Set(model.operations.compactMap { operation -> Int? in
+            guard case let .move(index) = operation else { return nil }
+            return index
+        })
+        guard hidden.isSubset(of: moved), model.windows.allSatisfy({ $0.frame == model.target }) else {
+            return ["workspace frame move left hidden tabs behind: moved \(moved.sorted()), hidden \(hidden.sorted())"]
+        }
+        guard !model.operations.contains(where: {
+            if case .resize = $0 { return true }
+            return false
+        }) else { return ["workspace frame move resized tabs: \(model.operations)"] }
+
+        let (slowSession, slowModel) = fixture(registering: [0], windowCount: 1)
+        guard let visibleIndex = slowModel.windows.firstIndex(where: {
+            CFEqual($0.element, slowSession.visibleWindows[0].candidate.element)
+        }) else { return ["slow resize fixture could not find its visible window"] }
+        var minimumFitCalls = 0
+        slowSession.fitMinimumSizes = { _ in
+            minimumFitCalls += 1
+            return false
+        }
+        let requestedWidth = slowModel.target.width + 40
+        slowModel.windows[visibleIndex].minimumSize.width = requestedWidth + 100
+        slowModel.target.size.width = requestedWidth
+        let start = ProcessInfo.processInfo.systemUptime
+        slowSession.syncDuringWorkspaceFrameInteraction()
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        guard elapsed < 0.05 else {
+            return ["workspace frame interaction sync waited \(Int(elapsed * 1000)) ms for a slow resize"]
+        }
+        guard minimumFitCalls == 0 else {
+            return ["workspace frame interaction performed a blocking minimum-size fit"]
+        }
+        return []
+    }
+
     static func runNewWorkspaceTabBarPositionSettingsChecks() -> [String] {
         let suite = "WindowDock.NewWorkspaceTabBarPositionSmoke.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {

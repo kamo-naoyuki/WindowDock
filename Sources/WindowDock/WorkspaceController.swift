@@ -69,6 +69,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private static let windowResizeMargin: CGFloat = 8
     /// Set while the user moves, resizes or maximizes the workspace itself, which its windows follow.
     private var workspaceFrameInteractionActive = false
+    private var workspaceFrameInteractionStartFrame: CGRect?
     /// Until then, managed windows' frames can still be busy apps catching up with the workspace's own change.
     private var workspaceFrameSettleDeadline: TimeInterval = 0
     private static let workspaceFrameSettleInterval: TimeInterval = 1.5
@@ -446,8 +447,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspace.onFrameInteractionBegin = { [weak self] in self?.beginWorkspaceFrameInteraction() }
         workspace.onFrameInteractionEnd = { [weak self] handsFocusBack in
             guard let self else { return }
+            let frameChanged = self.workspaceFrameInteractionStartFrame.map { $0 != self.window.frame } ?? false
+            self.workspaceFrameInteractionStartFrame = nil
             self.workspaceFrameInteractionActive = false
             self.extendWorkspaceFrameSettling()
+            if frameChanged { self.scheduleSettledSync() }
             self.scheduleSelectedWindowRaise(activate: handsFocusBack)
         }
         session.targetFrames = { [weak self] in self?.targetFrames() ?? [:] }
@@ -1133,6 +1137,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// The user moves, resizes or maximizes the workspace, and its windows follow it rather than the other way round.
     private func beginWorkspaceFrameInteraction() {
         pendingSpaceTransferRollback = nil
+        workspaceFrameInteractionStartFrame = window.frame
         workspaceFrameInteractionActive = true
         // A window left out of syncing, e.g. one whose late frame was taken for a resize, follows the workspace again.
         guard let id = managedWindowDrag?.id ?? settlingManagedWindowID else { return }
@@ -1635,6 +1640,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         releasedManagedWindowMove = nil
         tiledManagedWindows[drag.id] = nil
         workspaceFrameInteractionActive = false
+        workspaceFrameInteractionStartFrame = nil
         // Raising the windows left behind would switch back to their desktop, taking the carried window along.
         deferringWorkspaceSync = true
         window.setWorkspaceFrame(drag.workspaceFrame)
@@ -3052,6 +3058,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// The window server can resize the workspace from just outside its edges.
     func windowDidEndLiveResize(_ notification: Notification) {
         extendWorkspaceFrameSettling()
+        scheduleSettledSync()
     }
 
     private var settledSyncGeneration = 0
@@ -3079,6 +3086,13 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     /// Leaves out the window the user is moving or resizing; setting its frame would fight the user or its app.
     private func syncManagedWindows(showShortcutHint: Bool = true) {
+        if workspaceFrameInteractionActive || window.inLiveResize {
+            let id = managedWindowDrag?.id ?? settlingManagedWindowID ?? zoomLeaderID.flatMap {
+                isSettlingWorkspaceFrame ? $0 : nil
+            }
+            session.syncDuringWorkspaceFrameInteraction(showShortcutHint: showShortcutHint, excluding: id)
+            return
+        }
         if let id = managedWindowDrag?.id ?? settlingManagedWindowID ?? zoomLeaderID {
             session.sync(excluding: id, showShortcutHint: showShortcutHint)
         } else {

@@ -145,6 +145,7 @@ final class WindowSession {
     private var isSynchronizing = false
     private var resyncRequested = false
     private var resyncExcluding: UUID?
+    private var resyncDuringWorkspaceFrameInteraction = false
     private var pendingWindowLaunches: [UUID: (page: UUID, pid: pid_t)] = [:]
     /// Apps a start page is opening a window for; automatic grouping must leave their new windows to it.
     private var pendingLaunchBundleIDs: [UUID: String] = [:]
@@ -1659,6 +1660,13 @@ final class WindowSession {
         synchronize(bringToFront: false, showShortcutHint: showShortcutHint)
     }
 
+    func syncDuringWorkspaceFrameInteraction(showShortcutHint: Bool = false, excluding id: UUID? = nil) {
+        synchronize(
+            bringToFront: false, raiseWindows: false, showShortcutHint: showShortcutHint, excluding: id,
+            duringWorkspaceFrameInteraction: true
+        )
+    }
+
     func sync(excluding id: UUID, showShortcutHint: Bool = true) {
         synchronize(bringToFront: false, raiseWindows: false, showShortcutHint: showShortcutHint, excluding: id)
     }
@@ -1830,7 +1838,8 @@ final class WindowSession {
     }
 
     private func synchronize(
-        bringToFront: Bool, raiseWindows: Bool = true, showShortcutHint: Bool = true, excluding: UUID? = nil
+        bringToFront: Bool, raiseWindows: Bool = true, showShortcutHint: Bool = true, excluding: UUID? = nil,
+        duringWorkspaceFrameInteraction: Bool = false
     ) {
         guard !windows.isEmpty else { return }
         refreshSpacePlacement()
@@ -1838,6 +1847,7 @@ final class WindowSession {
         guard !isSynchronizing else {
             resyncRequested = true
             resyncExcluding = excluding
+            resyncDuringWorkspaceFrameInteraction = duringWorkspaceFrameInteraction
             return
         }
         isSynchronizing = true
@@ -1846,9 +1856,14 @@ final class WindowSession {
             if resyncRequested {
                 resyncRequested = false
                 let excluding = resyncExcluding
+                let duringWorkspaceFrameInteraction = resyncDuringWorkspaceFrameInteraction
                 resyncExcluding = nil
+                resyncDuringWorkspaceFrameInteraction = false
                 DispatchQueue.main.async { [weak self] in
-                    self?.synchronize(bringToFront: false, excluding: excluding)
+                    self?.synchronize(
+                        bringToFront: false, excluding: excluding,
+                        duringWorkspaceFrameInteraction: duringWorkspaceFrameInteraction
+                    )
                 }
             }
         }
@@ -1856,7 +1871,7 @@ final class WindowSession {
         var rejectedWindows: Set<UUID>?
         while true {
             let minima = minimums(for: assignments)
-            if fitMinimumSizes?(minima) == false, isSplit {
+            if !duringWorkspaceFrameInteraction, fitMinimumSizes?(minima) == false, isSplit {
                 let blockers = paneLayout.minimumSizeBlockers(
                     in: currentTargets().values.reduce(.null) { $0.union($1) },
                     paneMinimums: minima, windowMinimums: minimumSizes, assignments: assignments,
@@ -1877,7 +1892,17 @@ final class WindowSession {
                 onMessage?(.attention(L("分割表示の領域を取得できませんでした。")))
                 return
             }
-            let changed = windows.contains {
+            let visibleIDs = Set(visibleWindows.map(\.id))
+            let hiddenWindows = windows.filter { !visibleIDs.contains($0.id) }
+            // While the workspace is moved or resized, the tabs waiting behind follow only a move, by position:
+            // resizing them makes their apps lay them out again, so they catch up once the interaction ends.
+            let followingHiddenWindows = duringWorkspaceFrameInteraction
+                ? hiddenWindows.filter { window in
+                    guard let previous = requestedFrames[window.id] else { return false }
+                    return target(for: window.id, in: targets, area: area)?.size == previous.size
+                }
+                : hiddenWindows
+            let changed = (visibleWindows + followingHiddenWindows).contains {
                 $0.id != excluding && !windowsOnOtherSpaces.contains($0.id)
                     && requestedFrames[$0.id] != target(for: $0.id, in: targets, area: area)
             }
@@ -1885,9 +1910,11 @@ final class WindowSession {
             var errors: [Error] = []
             var actualFrames: [UUID: CGRect] = [:]
             var mismatches: Set<UUID> = []
-            let visibleIDs = Set(visibleWindows.map(\.id))
-            let order = windows.filter { $0.id != excluding && !visibleIDs.contains($0.id) }
-                + presentationOrder.filter { $0.id != excluding }
+            let order = (
+                duringWorkspaceFrameInteraction
+                    ? presentationOrder + followingHiddenWindows
+                    : followingHiddenWindows + presentationOrder
+            ).filter { $0.id != excluding }
             for window in order {
                 guard !windowsOnOtherSpaces.contains(window.id), !access.isFullScreen(window.candidate.element) else {
                     requestedFrames.removeValue(forKey: window.id)
@@ -1896,13 +1923,21 @@ final class WindowSession {
                 }
                 guard let requested = target(for: window.id, in: targets, area: area) else { continue }
                 do {
-                    try align(window, to: requested)
+                    if duringWorkspaceFrameInteraction, !visibleIDs.contains(window.id) {
+                        try move(window, to: requested)
+                    } else {
+                        try align(window, to: requested)
+                    }
                     // A parked window isn't shown; fitting it into its pane is checked once it is.
                     if parked.contains(window.id) {
                         alignedFrames[window.id] = try access.frame(window.candidate.element)
                         continue
                     }
                     var actual = try access.frame(window.candidate.element)
+                    if duringWorkspaceFrameInteraction {
+                        actualFrames[window.id] = actual
+                        continue
+                    }
                     // Apps animate resizes (e.g. un-maximizing); wait for them to settle before treating the size as a minimum.
                     // Expect a known minimum size so constrained windows don't stall every step of a workspace drag.
                     let expected =
@@ -2026,6 +2061,15 @@ final class WindowSession {
         } else {
             try access.setPosition(window.candidate.element, frame.origin)
         }
+        requestedFrames[window.id] = frame
+    }
+
+    /// Moves a window to a frame of the size last requested for it, leaving the size its app chose for that request.
+    private func move(_ window: ManagedWindow, to frame: CGRect) throws {
+        guard let previous = requestedFrames[window.id], previous != frame else { return }
+        recordFrameRequest(previous, for: window.id)
+        recordFrameRequest(frame, for: window.id)
+        try access.setPosition(window.candidate.element, frame.origin)
         requestedFrames[window.id] = frame
     }
 
