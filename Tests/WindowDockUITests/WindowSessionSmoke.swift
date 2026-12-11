@@ -6537,6 +6537,45 @@ enum WindowSessionSmoke {
             + followZoomChecks(press: .releasedBeforeZoom, displacedScreenSized: true)
     }
 
+    /// Records whether a zoomed window shrank back towards its pane after it had grown.
+    private final class ZoomedWidthSampler: @unchecked Sendable {
+        private let element: AXUIElement
+        private let fittedWidth: CGFloat
+        private let lock = NSLock()
+        private var running = true
+        private var peakWidth: CGFloat = 0
+        private var shrunk: CGRect?
+        private let done = DispatchSemaphore(value: 0)
+
+        init(element: AXUIElement, fittedWidth: CGFloat) {
+            self.element = element
+            self.fittedWidth = fittedWidth
+        }
+
+        func start() {
+            Thread.detachNewThread { [self] in
+                while lock.withLock({ running }) {
+                    if let current = try? WindowAccess.frame(element) {
+                        lock.withLock {
+                            peakWidth = max(peakWidth, current.width)
+                            if shrunk == nil, peakWidth > fittedWidth + 200,
+                               current.width < (fittedWidth + peakWidth) / 2
+                            { shrunk = current }
+                        }
+                    }
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                done.signal()
+            }
+        }
+
+        func stop() -> (CGFloat, CGRect?) {
+            lock.withLock { running = false }
+            done.wait()
+            return lock.withLock { (peakWidth, shrunk) }
+        }
+    }
+
     private enum FollowZoomPress: String {
         case releasedBeforeZoom = "released before the zoom"
         case releasedDuringZoom = "released during the zoom"
@@ -6648,6 +6687,10 @@ enum WindowSessionSmoke {
                 controller.finishManagedWindowDrag()
             }
         }
+        // The zoomed window must not be put back into its old pane while the workspace grows to the screen. The
+        // workspace's zoom animation blocks the main thread, so its frames are sampled on another one.
+        let sampler = ZoomedWidthSampler(element: element, fittedWidth: fitted.width)
+        sampler.start()
         helper.send("zoom 0")
         if press == .releasedDuringZoom {
             settle(0.08)
@@ -6655,7 +6698,14 @@ enum WindowSessionSmoke {
         }
         settle(4) { maximized() }
         settle(1.5)
+        let (peakWidth, shrunk) = sampler.stop()
         var failures: [String] = []
+        if let shrunk {
+            failures.append(
+                "zooming a window in follow mode \(label) put it back to \(shrunk) after it reached width "
+                    + "\(peakWidth) before maximizing its workspace"
+            )
+        }
         let frame = try? WindowAccess.frame(element)
         if !maximized() {
             failures.append(

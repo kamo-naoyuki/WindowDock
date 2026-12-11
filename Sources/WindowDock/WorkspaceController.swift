@@ -54,6 +54,9 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
     /// A window that was resized with the mouse, left out of syncing until its app finishes resizing it.
     private var settlingManagedWindowID: UUID?
+    /// A zoomed window that is maximizing its workspace: it already fills the screen, so it is left out of syncing
+    /// during the workspace's zoom animation, which would otherwise shrink it back into its old pane first.
+    private var zoomLeaderID: UUID?
     /// Shown windows that macOS tiled, e.g. after they were dropped on a screen edge, and whose workspace took the tile.
     private var tiledManagedWindows: [UUID: UntiledShape] = [:]
     /// A shown window just released after a move: macOS tiles a window dropped on a screen edge after the release.
@@ -1921,7 +1924,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             if window.isZoomed {
                 session.realign(raiseWindows: false)
             } else {
+                // The zoom animates synchronously; the window is fitted into its new pane once it ends.
+                zoomLeaderID = id
                 window.toggleMaximize()
+                zoomLeaderID = nil
+                session.realign(raiseWindows: false)
             }
         case .move(let offset):
             window.setWorkspaceFrame(workspaceFrame.offsetBy(dx: offset.dx, dy: -offset.dy))
@@ -3072,7 +3079,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     /// Leaves out the window the user is moving or resizing; setting its frame would fight the user or its app.
     private func syncManagedWindows(showShortcutHint: Bool = true) {
-        if let id = managedWindowDrag?.id ?? settlingManagedWindowID {
+        if let id = managedWindowDrag?.id ?? settlingManagedWindowID ?? zoomLeaderID {
             session.sync(excluding: id, showShortcutHint: showShortcutHint)
         } else {
             session.sync(showShortcutHint: showShortcutHint)
