@@ -38,11 +38,22 @@ open dist/WindowDock.app
   **Shorten Common Prefixes in Tab Names from the Same App** in Settings to keep the beginning of every name.
 - **Longer tab names:** Enable **Settings → Fade Tab Icons Behind Window Names (Show Longer Names)** to draw each
   tab's app icon faintly behind the start of its name, giving the name the icon's space. Choose how strongly the
-  icon shows under **Settings → Faded Icon Opacity** (35% by default). Pinned tabs and icon-only tabs keep their
-  regular icons. This is off by default.
+  icon shows under **Settings → Faded Icon Opacity** (35% by default). This also applies to window names shown
+  when you hover over a grouped app icon. Pinned and icon-only tabs keep their regular icons. This is off by default.
 - **Names without icons:** Enable **Settings → Hide Icons in Tabs (Show Only Window Names)** to show only window
   names in tabs. Pinned tabs keep their icons. Turning this on turns off icon-only tabs and faded icons. This is off
   by default.
+- **Group tabs by app:** Enable **Settings → Group Tabs by App Icon; Hover to Choose a Window** to give each app
+  one tab. Click the icon once to bring its window forward (the selected or displayed window, otherwise the first).
+  Hover over the icon to see its windows, even for a single window. Tabs are only as wide as their full
+  names need (with a minimum clickable width), and wrap onto more rows instead of scrolling. Rows are centered,
+  and the chooser fits its contents without leaving an unused blank area. A name longer than
+  the screen also wraps within its tab rather than being shortened. If the rows cannot all fit on screen, use
+  **‹ / ›** to change pages. Hover over a name to highlight it and preview that window; the icon itself shows no thumbnail.
+  Click the name to switch, or use **×** at the tab's right edge just like on a regular tab. Grouping is off by default.
+  Expanded tabs keep the normal speaker and status indicators and right-click commands. An app's collapsed icon
+  also shows a speaker when any of its windows plays audio. Combined-layout tabs share a separate stack icon:
+  hover to choose a layout, then select or release that whole layout without separating its windows by app.
 - **Keep an app’s tabs together:** Enable **Settings → Keep Tabs from the Same App Together** to gather each app’s
   tabs beside its leftmost tab after additions or moves, preserving their relative order. This is off by default.
   Pinned tabs stay at the front and are grouped separately; combined tabs remain intact.

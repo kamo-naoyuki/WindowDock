@@ -364,6 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case showTabIconsOnly
         case underlayTabIcons
         case hideTabIcons
+        case groupTabsByApp
         case colorTabsByApp
         case shortenCommonTabPrefixes
         case keepSameAppTabsTogether
@@ -383,7 +384,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var defaultValue: Bool {
             switch self {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
-                 .wrapCrowdedTabs, .showTabIconsOnly, .underlayTabIcons, .hideTabIcons, .colorTabsByApp,
+                 .wrapCrowdedTabs, .showTabIconsOnly, .underlayTabIcons, .hideTabIcons, .groupTabsByApp,
+                 .colorTabsByApp,
                  .compactTabBar, .switchTabsOnHover,
                  .expandedWindowSearch, .showCloseButtonOnActiveTab, .keepSameAppTabsTogether: false
             case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs,
@@ -395,8 +397,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         /// Settings turned off when this one is turned on, since tab icons can't be hidden and shown at once.
         var conflictingSettings: [Setting] {
             switch self {
-            case .hideTabIcons: [.showTabIconsOnly, .underlayTabIcons]
+            case .hideTabIcons: [.showTabIconsOnly, .underlayTabIcons, .groupTabsByApp]
             case .showTabIconsOnly, .underlayTabIcons: [.hideTabIcons]
+            case .groupTabsByApp: [.hideTabIcons]
             default: []
             }
         }
@@ -530,6 +533,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for controller in allControllers { controller.setUnderlaysTabIcons(enabled) }
         case .hideTabIcons:
             for controller in allControllers { controller.setHidesTabIcons(enabled) }
+        case .groupTabsByApp:
+            for controller in allControllers { controller.setGroupsTabsByApp(enabled) }
         case .colorTabsByApp:
             for controller in allControllers { controller.setColorsTabsByApp(enabled) }
         case .shortenCommonTabPrefixes:
@@ -787,6 +792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (.wrapCrowdedTabs, "タブが収まらないときは2段にする"),
             (.showTabIconsOnly, "タブにアイコンだけを表示する（ウィンドウ名を隠す）"),
             (.hideTabIcons, "タブにアイコンを表示しない（ウィンドウ名だけを表示する）"),
+            (.groupTabsByApp, "同じアプリのタブをアイコン1つにまとめ、ホバーしてウィンドウを選ぶ"),
             (.underlayTabIcons, "タブのアイコンを薄くしてウィンドウ名と重ねる（名前を長く表示する）"),
             (.shortenCommonTabPrefixes, "同じアプリのタブ名の共通部分を省略する"),
             (.keepSameAppTabsTogether, "同じアプリのタブを隣り合わせにする"),
@@ -1245,6 +1251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.setUnderlaysTabIcons(isSettingEnabled(.underlayTabIcons))
         controller.setUnderlaidTabIconOpacity(underlaidTabIconOpacitySettings.opacity)
         controller.setHidesTabIcons(isSettingEnabled(.hideTabIcons))
+        controller.setGroupsTabsByApp(isSettingEnabled(.groupTabsByApp))
         controller.setColorsTabsByApp(isSettingEnabled(.colorTabsByApp))
         controller.setTabAppColorStyle(tabAppColorStyleSettings.style)
         controller.setShortensCommonTabPrefixes(isSettingEnabled(.shortenCommonTabPrefixes))

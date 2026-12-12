@@ -147,6 +147,7 @@ final class WorkspaceTabCloseButton: NSButton {
 }
 
 final class WorkspaceTabGroup: NSStackView {
+    var showsTitleHelp = true
     var isFloating = false {
         didSet { if isFloating, hovered { clearHover() } }
     }
@@ -197,6 +198,18 @@ final class WorkspaceTabGroup: NSStackView {
         updateBackground()
     }
 
+    func configureStatus(for item: WorkspaceTabItem) {
+        setSelectedAppearance(item.selected)
+        isTabPinned = item.tabPinned
+        layer?.borderWidth = item.tabSwitchTarget ? 2 : (item.tabPinned ? 1.5 : item.displayed ? 1 : 0)
+        layer?.borderColor = (item.tabPinned ? NSColor.systemOrange : NSColor.controlAccentColor)
+            .withAlphaComponent(item.tabSwitchTarget ? 0.9 : 0.6).cgColor
+    }
+
+    func setHoveredAppearance(_ value: Bool) {
+        hovered = value
+    }
+
     func clearHover() {
         TabTitleHelp.shared.end(for: self)
         hovered = false
@@ -206,7 +219,7 @@ final class WorkspaceTabGroup: NSStackView {
     override func mouseEntered(with event: NSEvent) {
         if !isFloating {
             hovered = true
-            TabTitleHelp.shared.begin(for: self)
+            if showsTitleHelp { TabTitleHelp.shared.begin(for: self) }
             onHover?(true)
         }
     }
@@ -397,6 +410,17 @@ final class WorkspaceTabButtonCell: NSButtonCell {
         super.drawInterior(withFrame: frame, in: controlView)
     }
 
+    func titleForDrawing(_ title: NSAttributedString) -> NSAttributedString {
+        guard title.length > 0 else { return title }
+        let styledTitle = NSMutableAttributedString(attributedString: title)
+        styledTitle.addAttribute(
+            .foregroundColor,
+            value: isEnabled ? NSColor.labelColor : NSColor.disabledControlTextColor,
+            range: NSRange(location: 0, length: title.length)
+        )
+        return styledTitle
+    }
+
     private func drawUnderlaidIcon(_ icon: NSImage, at x: CGFloat, in frame: NSRect) {
         let side = min(Self.underlaidIconSide, frame.height)
         icon.draw(in: NSRect(x: x, y: frame.midY - side / 2, width: side, height: side), from: .zero,
@@ -404,6 +428,10 @@ final class WorkspaceTabButtonCell: NSButtonCell {
     }
 
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        let title = titleForDrawing(title)
+        if lineBreakMode == .byWordWrapping || lineBreakMode == .byCharWrapping {
+            return super.drawTitle(title, withFrame: frame, in: controlView)
+        }
         guard !combinedWindows.isEmpty, title.length > 0,
               title.string == CombinedTabTitle.joined(combinedWindows.map(\.name))
         else { return drawSingleTitle(title, in: frame, controlView: controlView) }
@@ -563,6 +591,30 @@ final class WorkspaceTabButton: NSButton {
         didSet { if shortcutNumber != oldValue { updateIndicators() } }
     }
 
+    var preferredIndicatorInset: CGFloat {
+        indicatorInset(
+            audioOrNumber: showsAudioIndicator || shortcutNumber != nil,
+            otherSpace: showsOtherSpaceIndicator
+        )
+    }
+
+    func configureStatus(for item: WorkspaceTabItem) {
+        font = .systemFont(ofSize: 12, weight: item.selected ? .semibold : .regular)
+        setAccessibilityValue(
+            (item.selected ? L("操作対象") : (item.displayed ? L("分割表示中") : L("未選択")))
+                + (item.onOtherSpace ? " · " + L("別のデスクトップにあります") : "")
+        )
+        hasPinBadge = item.pinned
+        showsAudioIndicator = item.playingAudio
+        showsOtherSpaceIndicator = item.onOtherSpace
+        shortcutNumber = item.shortcutNumber
+    }
+
+    private func indicatorInset(audioOrNumber: Bool, otherSpace: Bool) -> CGFloat {
+        let pinWidth: CGFloat = hasPinBadge ? 14 : 0
+        return audioOrNumber ? pinWidth + (otherSpace ? 18 : 0) + 20 : (otherSpace ? pinWidth + 20 : 0)
+    }
+
     override class var cellClass: AnyClass? {
         get { WorkspaceTabButtonCell.self }
         set {}
@@ -624,7 +676,7 @@ final class WorkspaceTabButton: NSButton {
         shortcutNumberBadge?.isHidden = !showsNumber
         shortcutNumberBadge?.frame = NSRect(x: bounds.maxX - pinWidth - spaceWidth - 17, y: bounds.maxY - 14,
                                             width: 14, height: 14)
-        let inset = (visible || showsNumber) ? pinWidth + spaceWidth + 20 : (showsSpace ? pinWidth + 20 : 0)
+        let inset = indicatorInset(audioOrNumber: visible || showsNumber, otherSpace: showsSpace)
         if let cell = cell as? WorkspaceTabButtonCell, cell.trailingInset != inset {
             cell.trailingInset = inset
             needsDisplay = true

@@ -14,7 +14,7 @@ final class WorkspaceTabStrip: NSView {
     private var arrangementDirty = true
 
     func row(at y: CGFloat) -> ArraySlice<NSView> {
-        let views = arrangedSubviews
+        let views = arrangedSubviews.filter { !$0.isHidden }
         guard let split = secondRow, split > 0, split < views.count else { return views[...] }
         let middle = (views[split - 1].frame.midY + views[split].frame.midY) / 2
         return y < middle ? views[split...] : views[..<split]
@@ -34,7 +34,7 @@ final class WorkspaceTabStrip: NSView {
         invalidateArrangement()
     }
 
-    private func invalidateArrangement() {
+    func invalidateArrangement() {
         arrangementDirty = true
         needsUpdateConstraints = true
     }
@@ -44,7 +44,7 @@ final class WorkspaceTabStrip: NSView {
             arrangementDirty = false
             NSLayoutConstraint.deactivate(arrangement)
             arrangement = []
-            let views = arrangedSubviews
+            let views = arrangedSubviews.filter { !$0.isHidden }
             if orientation == .vertical {
                 for (i, view) in views.enumerated() {
                     arrangement += [

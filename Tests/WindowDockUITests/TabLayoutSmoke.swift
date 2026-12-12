@@ -1530,6 +1530,20 @@ enum TabLayoutSmoke {
         if !controller.isAutoHiddenToolbarVisible {
             failures.append("auto-hidden tab bar did not appear at its configured reveal delay")
         }
+        if let chrome = controller.window.contentView as? WorkspaceChromeView {
+            chrome.groupsTabsByApp = true
+            let item = WorkspaceTabItem(id: UUID(), title: "Chooser on auto-hidden bar", selected: true,
+                                        hasManagedWindow: true, applicationID: "app.one")
+            let tabs = chrome.setTabs([item])
+            chrome.autoHiddenToolbarPanel?.contentView?.layoutSubtreeIfNeeded()
+            tabs[0].view.mouseEntered(with: TabBarTrackingEvent())
+            controller.updateAutoHiddenTabBar(at: outside, now: revealStart + 5)
+            if !controller.isAutoHiddenToolbarVisible || !chrome.isAppTabChooserShown {
+                failures.append("the auto-hidden tab bar closed under the open app window chooser")
+            }
+            chrome.clearTabs()
+            chrome.groupsTabsByApp = false
+        }
         defaults.set(3.01, forKey: "autoHiddenTabBarRevealDelay")
         if revealSettings.seconds != TabBarRevealDelaySettings.defaultDelay {
             failures.append("auto-hidden tab bar reveal delay did not reject values above three seconds")
@@ -2572,6 +2586,598 @@ enum TabLayoutSmoke {
         return failures + checkTabIconColors(chrome)
     }
 
+    @MainActor
+    private static func checkAppTabGrouping() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 900, height: 500),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        var pointerLocation = NSPoint.zero
+        chrome.tabPointerLocation = { pointerLocation }
+        host.contentView = chrome
+        defer { host.close() }
+        let icon = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            NSColor.red.setFill()
+            rect.fill()
+            return true
+        }
+        let items = [
+            WorkspaceTabItem(id: UUID(), title: "A", selected: false, hasManagedWindow: true,
+                             applicationID: "app.one"),
+            WorkspaceTabItem(id: UUID(), title: "Selected window", selected: true, hasManagedWindow: true,
+                             applicationID: "app.one"),
+            WorkspaceTabItem(id: UUID(), title: "Single window", icon: icon, selected: false, hasManagedWindow: true,
+                             applicationID: "app.two"),
+            WorkspaceTabItem(id: UUID(), title: "Pane group", selected: false, applicationID: "app.one",
+                             paneGroup: true, combinedWindows: [("Pane group", nil)]),
+            WorkspaceTabItem(id: UUID(), title: "Pinned", selected: false, tabPinned: true,
+                             hasManagedWindow: true, applicationID: "app.one"),
+        ]
+        let tabs = chrome.setTabs(items)
+        var failures: [String] = []
+        func titleColorFailure(_ button: NSButton) -> String? {
+            guard button.attributedTitle.length > 0 else { return "title was empty" }
+            guard let cell = button.cell as? WorkspaceTabButtonCell else { return "tab button did not use its cell" }
+            let title = cell.titleForDrawing(button.attributedTitle)
+            let color = title.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            return color == .labelColor ? nil : "\(String(describing: color)) instead of labelColor"
+        }
+        if let failure = titleColorFailure(tabs[0].select) {
+            failures.append("regular tab text did not use the primary label color: \(failure)")
+        }
+        chrome.groupsTabsByApp = true
+        chrome.layoutSubtreeIfNeeded()
+        if tabs.map(\.id) != items.map(\.id) {
+            failures.append("grouping apps changed the underlying tab order")
+        }
+        if !tabs[0].view.isHidden || tabs[1].view.isHidden || tabs[2].view.isHidden
+            || tabs[3].view.isHidden || tabs[4].view.isHidden {
+            failures.append("grouping apps did not keep one visible representative per app")
+        }
+        if tabs.filter({ !$0.view.isHidden }).count != 4 {
+            failures.append("grouped tabs still occupied space in the strip")
+        }
+        if tabs.contains(where: { $0.select.title != "" }) {
+            failures.append("grouped app mode still showed window names on tabs")
+        }
+        let targetWidth = tabs[2].select.frame.width
+        let pinnedWidth = tabs[4].view.frame.width
+        host.setContentSize(NSSize(width: 1200, height: 500))
+        chrome.layoutSubtreeIfNeeded()
+        if abs(tabs[2].select.frame.width - targetWidth - 100) > 1 || tabs[4].view.frame.width != pinnedWidth {
+            failures.append("three regular app-icon slots did not share the extra 300 points of bar width")
+        }
+        host.orderFrontRegardless()
+        var selectedTab: UUID?
+        chrome.onSelectTab = { selectedTab = $0 }
+        var previewRequests: [UUID] = []
+        chrome.onTabHover = { id, entered in if entered { previewRequests.append(id) } }
+        func buttons(in view: NSView) -> [NSButton] {
+            let children = view.subviews.flatMap(buttons(in:))
+            return (view as? NSButton).map { [$0] + children } ?? children
+        }
+        func choice(_ title: String) -> NSButton? {
+            NSApp.windows.filter { $0 !== host && $0.isVisible }.compactMap(\.contentView)
+                .flatMap(buttons(in:)).first { $0.title == title }
+        }
+        func hover(_ button: NSButton, in window: NSWindow) {
+            window.contentView?.layoutSubtreeIfNeeded()
+            let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+            pointerLocation = NSPoint(x: frame.midX, y: frame.midY)
+        }
+        /// A choice is as wide as its whole name (and close button), but no wider unless the name is very short.
+        func sizingFailure(_ title: String) -> String? {
+            guard let named = choice(title), let tab = named.superview else { return "\(title) was not offered" }
+            named.window?.contentView?.layoutSubtreeIfNeeded()
+            let whole = named.intrinsicContentSize.width
+            if named.frame.width + 0.5 < whole || tab.frame.width > max(116, whole + 34) + 1 {
+                return "\(title) was not sized to its whole name: \(named.frame.width) of \(whole) "
+                    + "in \(tab.frame.width)"
+            }
+            return nil
+        }
+        func compactLayoutFailure(_ items: [WorkspaceTabItem]) -> String? {
+            let tabs = items.compactMap { choice($0.title)?.superview }
+            guard tabs.count == items.count, let content = tabs.first?.superview else {
+                return "missing expanded tabs"
+            }
+            content.window?.contentView?.layoutSubtreeIfNeeded()
+            var rows: [[NSRect]] = []
+            for tab in tabs {
+                if let row = rows.firstIndex(where: { abs($0[0].midY - tab.frame.midY) < 1 }) {
+                    rows[row].append(tab.frame)
+                } else {
+                    rows.append([tab.frame])
+                }
+            }
+            let spans = rows.map { row in row.dropFirst().reduce(row[0]) { $0.union($1) } }
+            if let row = spans.first(where: { abs($0.midX - content.bounds.midX) > 1 }) {
+                return "a short row was not centered: \(row) in \(content.bounds)"
+            }
+            let footer = buttons(in: content).first { $0.accessibilityLabel() == L("次のページ") }?.superview
+            let width = max(spans.map(\.width).max() ?? 0, footer?.fittingSize.width ?? 0) + 16
+            let height = (spans.map(\.maxY).max() ?? 0) + 8 + (footer?.frame.height ?? 0)
+            if content.bounds.width > width + 1 || content.bounds.height > height + 1 {
+                return "unused space remained: \(content.bounds.size), needed \(width) × \(height)"
+            }
+            return nil
+        }
+        func closePositionFailure(_ close: NSButton) -> String? {
+            guard let tab = close.superview,
+                  let select = buttons(in: tab).first(where: { $0 !== close }) else {
+                return "missing expanded tab controls"
+            }
+            tab.layoutSubtreeIfNeeded()
+            if abs(close.frame.maxX - (tab.bounds.maxX - 7)) > 1 || close.frame.minX < select.frame.maxX {
+                return "close \(close.frame), title \(select.frame), tab \(tab.bounds)"
+            }
+            return nil
+        }
+        let event = TabBarTrackingEvent()
+        tabs[1].view.mouseEntered(with: event)
+        if !previewRequests.isEmpty {
+            failures.append("hovering an app chooser icon requested a window hover preview")
+        }
+        if let button = choice(items[0].title), let popoverWindow = button.window {
+            if let failure = titleColorFailure(button) {
+                failures.append("expanded tab text did not use the primary label color: \(failure)")
+            }
+            failures += [items[0].title, items[1].title].compactMap(sizingFailure)
+            if let failure = compactLayoutFailure(Array(items.prefix(2))) {
+                failures.append("a small app chooser was not compact: \(failure)")
+            }
+            let firstChoice = button.superview
+            let initialColor = firstChoice?.layer?.backgroundColor
+            hover(button, in: popoverWindow)
+            let placed = popoverWindow.convertToScreen(button.convert(button.bounds, to: nil))
+            tabs[1].view.mouseExited(with: event)
+            chrome.updateTabs(items)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+            if choice(items[0].title) == nil {
+                failures.append("the chooser disappeared after leaving the icon for a choice during a tab refresh: "
+                    + "button \(placed), pointer \(pointerLocation), popover \(popoverWindow.frame)")
+            }
+            if previewRequests != [items[0].id] || !chrome.isPointerOverTab(items[0].id) {
+                failures.append("hovering a named choice did not target its window for preview: "
+                    + "button \(placed), pointer \(pointerLocation), requests \(previewRequests)")
+            }
+            if firstChoice?.layer?.backgroundColor == initialColor {
+                failures.append("the expanded tab did not highlight under the pointer")
+            }
+            var released: TabReleaseRequest?
+            chrome.onReleaseTabs = { released = $0 }
+            if let close = firstChoice.flatMap({ buttons(in: $0).first { $0.title == "×" && !$0.isHidden } }) {
+                if let failure = closePositionFailure(close) {
+                    failures.append("the hovered expanded tab's close button was not on its right edge: \(failure)")
+                }
+                hover(close, in: popoverWindow)
+                let closePointer = pointerLocation
+                let closeFrame = popoverWindow.convertToScreen(close.convert(close.bounds, to: nil))
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                if close.isHidden {
+                    failures.append("the expanded tab's close button vanished under the pointer: "
+                        + "\(closePointer) -> \(pointerLocation), close \(closeFrame), "
+                        + "popover \(popoverWindow.frame)")
+                }
+                close.performClick(nil)
+                if released != TabReleaseRequest(ids: [items[0].id], closeWindows: false) || selectedTab != nil {
+                    failures.append("the expanded tab's close button did not release just its own window")
+                }
+                chrome.closesWindowsOnRelease = true
+                chrome.updateTabs(items)
+                if let updatedChoice = choice(items[0].title)?.superview {
+                    buttons(in: updatedChoice).first { $0.title == "×" }?.performClick(nil)
+                }
+                if released != TabReleaseRequest(ids: [items[0].id], closeWindows: true) {
+                    failures.append("the expanded tab's close button ignored the close-window setting")
+                }
+                chrome.showsCloseButtonOnActiveTab = true
+                if let row = choice(items[0].title)?.window?.contentView {
+                    let shownCloseButtons = buttons(in: row).filter { $0.title == "×" && !$0.isHidden }
+                    if shownCloseButtons.count != 1
+                        || shownCloseButtons.first?.cell?.representedObject as? UUID != items[1].id {
+                        failures.append("the expanded tabs ignored the selected-tab-only close button setting")
+                    }
+                    for close in shownCloseButtons {
+                        if let failure = closePositionFailure(close) {
+                            failures
+                                .append(
+                                    "the selected expanded tab's close button was not on its right edge: \(failure)"
+                                )
+                        }
+                    }
+                }
+                chrome.showsCloseButtonOnActiveTab = false
+                chrome.closesWindowsOnRelease = false
+                if !chrome.isAppTabChooserShown { tabs[1].view.mouseEntered(with: event) }
+            } else {
+                failures.append("the hovered expanded tab did not show a close button")
+            }
+            choice(items[0].title)?.performClick(nil)
+            if selectedTab != items[0].id {
+                failures.append("choosing a window from the app popover did not select its tab")
+            }
+        } else {
+            failures.append("hovering a grouped app did not show its window choices")
+        }
+        previewRequests.removeAll()
+        tabs[2].view.mouseEntered(with: event)
+        if let failure = compactLayoutFailure([items[2]]) {
+            failures.append("a single-window chooser was not compact: \(failure)")
+        }
+        func checkExpandedIcon(opacity: CGFloat, underlaid: Bool) {
+            guard let button = choice(items[2].title) else {
+                failures.append("changing icon style dismissed the chooser")
+                return
+            }
+            button.window?.contentView?.layoutSubtreeIfNeeded()
+            let image = NSImage(size: button.bounds.size, flipped: button.isFlipped) { rect in
+                button.cell?.draw(withFrame: rect, in: button)
+                return true
+            }
+            guard let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) else {
+                failures.append("could not render the expanded tab's icon")
+                return
+            }
+            let scale = CGFloat(bitmap.pixelsWide) / button.bounds.width
+            var iconAlpha: CGFloat = 0
+            var nameStart = button.bounds.width
+            for x in 0 ..< bitmap.pixelsWide {
+                for y in 0 ..< bitmap.pixelsHigh {
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if pixel.redComponent - pixel.greenComponent > 0.8 {
+                        iconAlpha = max(iconAlpha, pixel.alphaComponent)
+                    } else if abs(pixel.redComponent - pixel.greenComponent) < 0.2, pixel.alphaComponent > 0.35 {
+                        nameStart = min(nameStart, CGFloat(x) / scale)
+                    }
+                }
+            }
+            if abs(iconAlpha - opacity) > 0.04 || nameStart >= button.bounds.width
+                || (underlaid ? nameStart > 5 : nameStart < 16) {
+                failures.append("expanded icon at \(opacity) (underlaid \(underlaid)): "
+                    + "rendered alpha \(iconAlpha), name starts at \(nameStart)pt")
+            }
+        }
+        chrome.underlaysTabIcons = true
+        chrome.underlaidTabIconOpacity = 0.2
+        checkExpandedIcon(opacity: 0.2, underlaid: true)
+        chrome.underlaidTabIconOpacity = 0.7
+        checkExpandedIcon(opacity: 0.7, underlaid: true)
+        chrome.dismissAppTabChooser()
+        tabs[2].view.mouseEntered(with: event)
+        checkExpandedIcon(opacity: 0.7, underlaid: true)
+        if tabs[2].select.imagePosition != .imageOnly {
+            failures.append("underlaying expanded icons changed the collapsed app icon")
+        }
+        chrome.underlaysTabIcons = false
+        checkExpandedIcon(opacity: 1, underlaid: false)
+        choice("Single window")?.performClick(nil)
+        if selectedTab != items[2].id {
+            failures.append("hovering a single-window app did not offer its window by name")
+        }
+        if !previewRequests.isEmpty {
+            failures.append("hovering an app chooser icon requested a window hover preview")
+        }
+        chrome.groupsTabsByApp = false
+        chrome.layoutSubtreeIfNeeded()
+        if tabs.contains(where: { $0.view.isHidden }) || tabs[0].select.title != items[0].title {
+            failures.append("turning app grouping off did not restore individual tabs and names")
+        }
+        previewRequests.removeAll()
+        tabs[2].view.mouseExited(with: event)
+        tabs[2].view.mouseEntered(with: event)
+        if previewRequests != [items[2].id] {
+            failures.append("turning app grouping off did not restore normal preview requests")
+        }
+        tabs[2].view.mouseExited(with: event)
+
+        guard let screen = host.screen?.visibleFrame else { return failures + ["no screen for right-edge chooser"] }
+        host.setFrameOrigin(NSPoint(x: screen.maxX - host.frame.width, y: screen.midY - host.frame.height / 2))
+        chrome.groupsTabsByApp = true
+        let neighbors = (1 ... 5).map {
+            WorkspaceTabItem(id: UUID(), title: "Neighbor \($0)", selected: false, hasManagedWindow: true,
+                             applicationID: "neighbor.\($0)")
+        }
+        let longTitle = "A long window name that a fixed tab width used to cut off — report.txt"
+        let choices = (1 ... 7).map {
+            WorkspaceTabItem(id: UUID(), title: $0 == 4 ? longTitle : "Choice \($0)", selected: $0 == 1,
+                             hasManagedWindow: true, applicationID: "rightmost")
+        }
+        let edgeTabs = chrome.setTabs(neighbors + choices)
+        chrome.layoutSubtreeIfNeeded()
+        edgeTabs[neighbors.count].view.mouseEntered(with: event)
+        /// Every choice lies wholly on screen in tab order, reading rows from the top, with none scrolled away.
+        func wrapFailure(_ items: [WorkspaceTabItem], rows expectedRows: ClosedRange<Int>) -> String? {
+            let buttons = items.compactMap { choice($0.title) }
+            guard buttons.count == items.count, let popover = buttons.first?.window else {
+                return "\(items.count - buttons.count) of \(items.count) choices were not offered"
+            }
+            popover.contentView?.layoutSubtreeIfNeeded()
+            let frames = buttons.map { popover.convertToScreen($0.convert($0.bounds, to: nil)) }
+            if let hidden = zip(buttons, frames).first(where: { button, frame in
+                !screen.contains(frame) || !button.visibleRect.contains(button.bounds)
+                    || !chrome.isPointerOverTab(button.cell?.representedObject as? UUID ?? UUID(),
+                                                at: NSPoint(x: frame.midX, y: frame.midY))
+            }) {
+                return "\(hidden.0.title) was clipped at \(hidden.1) (visible \(hidden.0.visibleRect)) "
+                    + "in \(popover.frame) on \(screen)"
+            }
+            let rows = frames.reduce(into: [CGFloat]()) { rows, frame in
+                if !rows.contains(where: { abs($0 - frame.midY) < 1 }) { rows.append(frame.midY) }
+            }
+            let order = zip(buttons, frames).sorted { lhs, rhs in
+                abs(lhs.1.midY - rhs.1.midY) >= 1 ? lhs.1.midY > rhs.1.midY : lhs.1.minX < rhs.1.minX
+            }.map(\.0.title)
+            if !expectedRows.contains(rows.count) || order != items.map(\.title) {
+                return "\(rows.count) rows in order \(order)"
+            }
+            return compactLayoutFailure(items)
+        }
+        if let failure = wrapFailure(choices, rows: 1 ... 1) ?? sizingFailure(longTitle) {
+            failures.append("the rightmost app did not show all its window names: \(failure)")
+        }
+        chrome.dismissAppTabChooser()
+        let manyChoices = (1 ... 25).map {
+            WorkspaceTabItem(id: UUID(), title: "Overflow \($0)", selected: $0 == 1, hasManagedWindow: true,
+                             applicationID: "rightmost")
+        }
+        let overflowTabs = chrome.setTabs(neighbors + manyChoices)
+        chrome.layoutSubtreeIfNeeded()
+        overflowTabs[neighbors.count].view.mouseEntered(with: event)
+        if let failure = wrapFailure(manyChoices, rows: 2 ... 25) {
+            failures.append("a crowded app's window names did not wrap onto more rows: \(failure)")
+        }
+        chrome.dismissAppTabChooser()
+        let wrappedNames = [
+            String(repeating: "長いウィンドウ名の全文を表示する ", count: 25) + "END",
+            String(repeating: "UnbrokenWindowTitle", count: 35) + "END",
+        ].map {
+            WorkspaceTabItem(
+                id: UUID(),
+                title: $0,
+                icon: NSImage(systemSymbolName: "doc", accessibilityDescription: nil),
+                selected: false,
+                hasManagedWindow: true,
+                applicationID: "rightmost"
+            )
+        }
+        let wrappedTabs = chrome.setTabs(neighbors + wrappedNames)
+        chrome.layoutSubtreeIfNeeded()
+        wrappedTabs[neighbors.count].view.mouseEntered(with: event)
+        if let failure = wrapFailure(wrappedNames, rows: 2 ... 2) {
+            failures.append("multiline window names did not remain on screen: \(failure)")
+        }
+        for item in wrappedNames {
+            guard let button = choice(item.title), let cell = button.cell else {
+                failures.append("a multiline window name was not offered")
+                continue
+            }
+            let textRect = cell.titleRect(forBounds: button.bounds)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byWordWrapping
+            let required = (item.title as NSString).boundingRect(
+                with: NSSize(width: textRect.width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: button.font!, .paragraphStyle: paragraph]
+            )
+            if !cell.wraps || cell.usesSingleLineMode
+                || ![NSLineBreakMode.byWordWrapping, .byCharWrapping].contains(button.lineBreakMode)
+                || textRect.height + 1 < ceil(required.height) || button.frame.height <= 30 {
+                failures.append("a screen-wide title was truncated instead of wrapped: "
+                    + "text \(textRect), required \(required.size), button \(button.frame)")
+            }
+            if let bitmap = button.bitmapImageRepForCachingDisplay(in: button.bounds) {
+                button.cacheDisplay(in: button.bounds, to: bitmap)
+                let quarter = bitmap.pixelsHigh / 4
+                for band in [0 ..< quarter, bitmap.pixelsHigh - quarter ..< bitmap.pixelsHigh] {
+                    let hasText = band.contains { y in
+                        (0 ..< bitmap.pixelsWide).contains { x in
+                            (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1
+                        }
+                    }
+                    if !hasText {
+                        failures.append("a wrapped title drew only one line instead of its full name")
+                    }
+                }
+            } else {
+                failures.append("could not inspect the wrapped title's drawn text")
+            }
+        }
+        chrome.dismissAppTabChooser()
+        let columns = max(1, Int((screen.width - 44) / 120))
+        let rows = max(2, Int((screen.height * 0.75 - 16) / 34))
+        let tallChoices = (1 ... columns * rows).map {
+            WorkspaceTabItem(id: UUID(), title: "Tab \($0)", selected: $0 == 1, hasManagedWindow: true,
+                             applicationID: "rightmost")
+        }
+        let tallTabs = chrome.setTabs(neighbors + tallChoices)
+        chrome.layoutSubtreeIfNeeded()
+        let anchor = tallTabs[neighbors.count].view
+        let anchorFrame = host.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        host.setFrameOrigin(NSPoint(x: host.frame.minX, y: host.frame.minY + screen.midY - anchorFrame.midY))
+        anchor.mouseEntered(with: event)
+        if let failure = wrapFailure(tallChoices, rows: rows ... rows) {
+            failures.append("the chooser scrolled instead of using the screen's available height: \(failure)")
+        }
+        chrome.dismissAppTabChooser()
+        let pageRows = max(1, Int((screen.height - 82) / 34))
+        var pagedChoices = (1 ... columns * pageRows * 2 + 1).map {
+            WorkspaceTabItem(id: UUID(), title: "Page tab \($0)", selected: $0 == 1, hasManagedWindow: true,
+                             applicationID: "rightmost")
+        }
+        let pagedTabs = chrome.setTabs(neighbors + pagedChoices)
+        chrome.layoutSubtreeIfNeeded()
+        pagedTabs[neighbors.count].view.mouseEntered(with: event)
+        var visited: [UUID] = []
+        var lastPage: [WorkspaceTabItem] = []
+        for page in 0 ..< pagedChoices.count {
+            let shown = pagedChoices.filter { choice($0.title) != nil }
+            guard let first = shown.first, let root = choice(first.title)?.window?.contentView else {
+                failures.append("a crowded chooser page offered no windows")
+                break
+            }
+            if let failure = wrapFailure(shown, rows: 1 ... shown.count) {
+                failures.append("a chooser page clipped its windows: \(failure)")
+                break
+            }
+            visited += shown.map(\.id)
+            if page == 1 {
+                pagedChoices[0].title = "Changed title"
+                chrome.updateTabs(neighbors + pagedChoices)
+                if choice(first.title) == nil {
+                    failures.append("refreshing tabs reset the chooser to another page")
+                }
+            }
+            guard let next = buttons(in: root).first(where: { $0.accessibilityLabel() == L("次のページ") }) else {
+                failures.append("a chooser taller than the screen did not offer page navigation")
+                break
+            }
+            if !next.isEnabled {
+                lastPage = shown
+                break
+            }
+            next.performClick(nil)
+        }
+        if visited != pagedChoices.map(\.id) {
+            failures
+                .append(
+                    "paging through the chooser lost or duplicated windows: \(visited.count) of \(pagedChoices.count)"
+                )
+        }
+        if let last = lastPage.last, let root = choice(last.title)?.window?.contentView,
+           let previous = buttons(in: root).first(where: { $0.accessibilityLabel() == L("前のページ") }) {
+            previous.performClick(nil)
+            if let next = buttons(in: root).first(where: { $0.accessibilityLabel() == L("次のページ") }),
+               let popover = next.window {
+                popover.contentView?.layoutSubtreeIfNeeded()
+                let navigationFrame = popover.convertToScreen(next.convert(next.bounds, to: nil))
+                next.performClick(nil)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                popover.contentView?.layoutSubtreeIfNeeded()
+                if let next = buttons(in: root).first(where: { $0.accessibilityLabel() == L("次のページ") }) {
+                    let resized = popover.convertToScreen(next.convert(next.bounds, to: nil))
+                    if abs(resized.midX - navigationFrame.midX) > 1 || abs(resized.midY - navigationFrame.midY) > 1
+                        || !screen.contains(popover.frame) {
+                        failures.append("shrinking a chooser page moved the clicked navigation control: "
+                            + "\(navigationFrame) -> \(resized), popover \(popover.frame)")
+                    }
+                } else {
+                    failures.append("the last chooser page lost its navigation controls")
+                }
+            }
+        }
+        if let last = lastPage.last, let button = choice(last.title), let popover = button.window {
+            let frame = popover.convertToScreen(button.convert(button.bounds, to: nil))
+            if !chrome.isPointerOverTab(last.id, at: NSPoint(x: frame.midX, y: frame.midY)) {
+                failures.append("a later page did not target its own window for hover")
+            }
+            button.performClick(nil)
+            if selectedTab != last.id || chrome.isAppTabChooserShown {
+                failures.append("selecting a window on the last page did not activate it and close the chooser")
+            }
+        }
+        chrome.dismissAppTabChooser()
+        var statusItems = [
+            WorkspaceTabItem(id: UUID(), title: "Audio window", selected: false, hasManagedWindow: true,
+                             applicationID: "status"),
+            WorkspaceTabItem(id: UUID(), title: "Silent selected window", selected: true, hasManagedWindow: true,
+                             applicationID: "status"),
+        ]
+        let statusTabs = chrome.setTabs(statusItems)
+        for (index, tab) in statusTabs.enumerated() { tab.select.tag = index }
+        chrome.layoutSubtreeIfNeeded()
+        statusTabs[1].view.mouseEntered(with: event)
+        if !(choice(statusItems[0].title) is WorkspaceTabButton) {
+            failures.append("expanded choices did not use the standard tab control")
+        }
+        statusItems[0].playingAudio = true
+        statusItems[0].onOtherSpace = true
+        statusItems[0].shortcutNumber = 1
+        chrome.updateTabs(statusItems)
+        if let button = choice(statusItems[0].title) as? WorkspaceTabButton {
+            button.window?.contentView?.layoutSubtreeIfNeeded()
+            if button.audioIndicator?.isHidden != false || button.otherSpaceIndicator?.isHidden != false
+                || button.shortcutNumberBadge?.isHidden != false {
+                failures.append("expanded tabs did not update their speaker, Space and shortcut indicators")
+            }
+            var renamed: UUID?
+            chrome.onRenameTab = { renamed = $0 }
+            let menu = button.menu(for: event)
+            menu?.update()
+            if let rename = menu?.items.first(where: { $0.title == L("タブ名を変更…") }), let action = rename.action {
+                NSApp.sendAction(action, to: rename.target, from: rename)
+            }
+            if renamed != statusItems[0].id
+                || menu?.items.contains(where: { $0.title == L("配置を入れ替え") }) != true
+                || menu?.items.contains(where: { $0.title == L("タブを固定") }) != true {
+                failures.append("an expanded tab did not offer its normal window commands")
+            }
+            if let menu {
+                let savedPointer = pointerLocation
+                pointerLocation = NSPoint(x: 4, y: 4)
+                chrome.menuWillOpen(menu)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+                if !chrome.isAppTabChooserShown {
+                    failures.append("the expanded chooser closed while its context menu was being used")
+                }
+                chrome.menuDidClose(menu)
+                pointerLocation = savedPointer
+            }
+        } else {
+            failures.append("the playing expanded tab had no speaker control")
+        }
+        if !statusTabs[1].select.showsAudioIndicator {
+            failures.append("a collapsed app icon hid playback in a non-representative window")
+        }
+        statusItems[0].playingAudio = false
+        statusItems[0].onOtherSpace = false
+        statusItems[0].shortcutNumber = nil
+        chrome.updateTabs(statusItems)
+        if let button = choice(statusItems[0].title) as? WorkspaceTabButton {
+            if button.audioIndicator?.isHidden == false || button.otherSpaceIndicator?.isHidden == false
+                || button.shortcutNumberBadge?.isHidden == false || statusTabs[1].select.showsAudioIndicator {
+                failures.append("expanded or collapsed tab indicators remained after their state cleared")
+            }
+        }
+        chrome.dismissAppTabChooser()
+        let combinedItems = [
+            WorkspaceTabItem(id: UUID(), title: "Ordinary app window", selected: false, hasManagedWindow: true,
+                             applicationID: "app.one"),
+            WorkspaceTabItem(id: UUID(), title: "Layout A", selected: false, applicationID: "app.one",
+                             paneGroup: true, combinedWindows: [("Editor", nil), ("Browser", nil)]),
+            WorkspaceTabItem(id: UUID(), title: "Layout B", selected: true, applicationID: "app.two",
+                             paneGroup: true, combinedWindows: [("Terminal", nil), ("Notes", nil)]),
+        ]
+        let combinedTabs = chrome.setTabs(combinedItems)
+        for (index, tab) in combinedTabs.enumerated() { tab.select.tag = index }
+        chrome.layoutSubtreeIfNeeded()
+        if combinedTabs[0].view.isHidden || !combinedTabs[1].view.isHidden || combinedTabs[2].view.isHidden {
+            failures.append("combined layouts did not share their own icon, separate from app icons")
+        }
+        combinedTabs[2].view.mouseEntered(with: event)
+        if let button = choice(combinedItems[1].title) as? WorkspaceTabButton {
+            if button.menu(for: event)?.items.contains(where: { $0.title == L("タブのまとめを解除") }) != true {
+                failures.append("an expanded combined layout lost its ungroup command")
+            }
+            var removed: TabReleaseRequest?
+            chrome.onReleaseTabs = { removed = $0 }
+            if let tab = button.superview {
+                buttons(in: tab).first { $0.title == "×" }?.performClick(nil)
+            }
+            if removed?.ids != [combinedItems[1].id] {
+                failures.append("the combined choice's close button did not target the whole layout")
+            }
+            button.performClick(nil)
+            if selectedTab != combinedItems[1].id {
+                failures.append("the combined chooser did not select the whole layout")
+            }
+        } else {
+            failures.append("the combined icon did not expand its layouts as individual choices")
+        }
+        chrome.clearTabs()
+        return failures
+    }
+
     /// By default, app colors follow each application's icon, including for a combined tab and a tab without an
     /// icon whose application has another; a colorless icon takes a palette color. The distinct style uses only the
     /// palette.
@@ -2698,9 +3304,11 @@ enum TabLayoutSmoke {
         if CommandLine.arguments.contains("--tab-title-only") {
             let failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes() + checkCloseSlotsAndWrapping()
                 + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings() + checkTabAppColors()
+                + checkAppTabGrouping()
             for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
             if failures.isEmpty {
                 print("PASS: adaptive title prefixes, fades, hover/active close modes, stable tab slots, "
+                    + "app icon grouping and tab restoration, "
                     + "underlaid icons with selectable opacity, hidden icons and app colors from icons or a palette")
             }
             exit(failures.isEmpty ? 0 : 1)

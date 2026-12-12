@@ -91,7 +91,7 @@ enum WorkspaceBackgroundSmoke {
                 let failures = await WindowSessionSmoke.runTabPreviewCaptureChecks()
                 for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
                 if failures.isEmpty {
-                    print("PASS: tab previews show resized windows and windows opened after earlier previews")
+                    print("PASS: tab previews show resized, newly opened and expanded app windows")
                 }
                 exit(failures.isEmpty ? 0 : 1)
             }

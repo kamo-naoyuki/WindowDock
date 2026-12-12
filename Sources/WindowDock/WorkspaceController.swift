@@ -584,7 +584,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     private func renderTabs() {
-        cancelTabPreview()
+        if workspace.hoveredAppChoiceID == nil { cancelTabPreview() }
         refreshWindowObservers()
         updateSpacePlacementTimer()
         workspace.closesWindowsOnRelease = session.closesWindowsOnRelease
@@ -633,6 +633,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     private func scheduleTabHoverSwitch(for id: UUID) {
+        guard workspace.hoveredAppChoiceID != id else { return }
         let delay = UInt64(tabHoverSwitchDelay * 1_000_000_000)
         tabHoverSwitchTask = Task { @MainActor [weak self] in
             do {
@@ -2263,6 +2264,15 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspace.hidesTabIcons = enabled
     }
 
+    func setGroupsTabsByApp(_ enabled: Bool) {
+        guard workspace.groupsTabsByApp != enabled else { return }
+        cancelTabPreview()
+        tabHoverSwitchPolicy = TabHoverSwitchPolicy()
+        workspace.groupsTabsByApp = enabled
+        workspace.layoutSubtreeIfNeeded()
+        syncIfVisible()
+    }
+
     func setColorsTabsByApp(_ enabled: Bool) {
         workspace.colorsTabsByApp = enabled
     }
@@ -2416,6 +2426,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             return
         }
         if isToolbarMenuOpen { return }
+        if workspace.isAppTabChooserShown {
+            tabBarLastActive = now
+            return
+        }
         if showsNumberedTabHints {
             tabBarLastActive = now
             workspace.setAutoHiddenToolbarVisible(true)
@@ -2569,6 +2583,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     @objc private func selectTab(_ sender: NSButton) {
         guard tabEntries.indices.contains(sender.tag) else { return }
+        workspace.dismissAppTabChooser()
         session.select(tabEntries[sender.tag], activate: true)
     }
 

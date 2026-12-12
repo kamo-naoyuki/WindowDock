@@ -10,8 +10,8 @@
 # --space-transfer-only carries a window to the next desktop with Control-Arrow keys and the real pointer, so a full run skips it.
 # --spring-load-only drags a temporary file over a tab with the real pointer, so a full run skips that drag.
 # --mouse-gesture-only right-clicks and right-drags with the real pointer over windows it opens, so a full run skips it.
-# --tab-preview-capture-only captures real windows for tab hover previews after a resize and after opening a window, so
-# it needs Screen Recording permission; keep the pointer still while it moves tabs beneath it.
+# --tab-preview-capture-only captures real windows for tab hover previews after a resize, after opening a window and
+# from an app's expanded tabs, so it needs Screen Recording permission; its tab pointer input is injected.
 # --tab-title-only checks title fades, adaptive same-app prefixes, hover/active close buttons, stable tab slots, icons
 # underlaid beneath or hidden from names, and per-app tab colors (from icons or a palette).
 # --tab-order-only checks optional same-app adjacency after reordering, additions, transfers and grouping.

@@ -41,6 +41,8 @@ private let translations: [String: [String]] = [
     "タブを固定": ["Pin Tab", "固定标签页", "탭 고정", "Fijar pestaña"],
     "タブ名を変更…": ["Rename Tab…", "重命名标签页…", "탭 이름 변경…", "Renombrar pestaña…"],
     "このタブを選択": ["Select This Tab", "选择此标签页", "이 탭 선택", "Seleccionar esta pestaña"],
+    "前のページ": ["Previous Page", "上一页", "이전 페이지", "Página anterior"],
+    "次のページ": ["Next Page", "下一页", "다음 페이지", "Página siguiente"],
     "タブ名を変更": ["Rename Tab", "重命名标签页", "탭 이름 변경", "Renombrar pestaña"],
     "ウィンドウ名に戻す": ["Use Window Title", "使用窗口标题", "창 제목 사용", "Usar el título de la ventana"],
     "空欄で保存するとウィンドウ名に戻ります。": [
@@ -357,6 +359,17 @@ private let translations: [String: [String]] = [
     "タブにアイコンを表示しない（ウィンドウ名だけを表示する）": [
         "Hide Icons in Tabs (Show Only Window Names)", "标签页不显示图标（仅显示窗口名称）",
         "탭에 아이콘 숨기기(창 이름만 표시)", "Ocultar los iconos de las pestañas (mostrar solo nombres de ventana)",
+    ],
+    "同じアプリのタブをアイコン1つにまとめ、ホバーしてウィンドウを選ぶ": [
+        "Group Tabs by App Icon; Hover to Choose a Window", "按应用图标合并标签页；悬停后选择窗口",
+        "앱 아이콘 하나로 탭을 모으고 마우스를 올려 창 선택",
+        "Agrupar pestañas por icono de app y elegir una ventana al pasar el cursor",
+    ],
+    "%@、%d個のウィンドウ": [
+        "%@, %d windows", "%@，%d 个窗口", "%@: 창 %d개", "%@: %d ventanas",
+    ],
+    "まとめタブ、%d個": [
+        "%d combined tabs", "%d 个组合标签页", "결합된 탭 %d개", "%d pestañas combinadas",
     ],
     "タブのアイコンを薄くしてウィンドウ名と重ねる（名前を長く表示する）": [
         "Fade Tab Icons Behind Window Names (Show Longer Names)", "将标签页图标淡化并叠在窗口名称下（显示更长的名称）",

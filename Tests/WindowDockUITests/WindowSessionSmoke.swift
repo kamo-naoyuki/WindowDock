@@ -7781,8 +7781,9 @@ enum WindowSessionSmoke {
     }
 
     /// Hovering a tab previews its window as it is now, also after earlier previews: a resized window and a window
-    /// opened later. Captures real windows, so it needs Screen Recording permission, and keeps the pointer still while
-    /// moving tabs beneath it.
+    /// opened later. With tabs grouped by app, one click on the icon focuses its window, and each expanded name
+    /// previews its own window. Captures real windows, so it needs Screen Recording permission. Tab pointer input is
+    /// injected so this check neither moves the desktop pointer nor depends on where the user leaves it.
     static func runTabPreviewCaptureChecks() async -> [String] {
         guard CGPreflightScreenCaptureAccess() else { return ["the tab preview capture check needs Screen Recording"] }
         let model = Model(windowCount: 2)
@@ -7798,6 +7799,8 @@ enum WindowSessionSmoke {
             for fixture in fixtures { fixture.close() }
         }
         guard let chrome = window.contentView as? WorkspaceChromeView else { return ["preview fixture has no chrome"] }
+        var pointerLocation = NSPoint.zero
+        chrome.tabPointerLocation = { pointerLocation }
         func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
         func open(_ index: Int, size: NSSize, color: NSColor) {
             let fixture = NSWindow(
@@ -7815,7 +7818,7 @@ enum WindowSessionSmoke {
         }
         var unplacedTabs: [Int] = []
         /// The size of the preview shown while the pointer is over the window's tab, or nil without one. Hovers up to
-        /// three times, since the pointer or the tabs' tracking areas can end a hover before its preview appears.
+        /// three times, since the tabs' native tracking areas can end a hover before its preview appears.
         func previewSize(_ index: Int) async -> NSSize? {
             guard let id = controller.session.windows.first(where: {
                 CFEqual($0.candidate.element, model.windows[index].element)
@@ -7826,18 +7829,15 @@ enum WindowSessionSmoke {
             var placed = false
             for _ in 0 ..< 3 {
                 chrome.layoutSubtreeIfNeeded()
-                let mouse = NSEvent.mouseLocation
                 for view in chrome.tabs.arrangedSubviews {
                     let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
                     guard chrome.isPointerOverTab(id, at: NSPoint(x: frame.midX, y: frame.midY)) else { continue }
-                    window.setFrameOrigin(NSPoint(
-                        x: window.frame.minX + mouse.x - frame.midX, y: window.frame.minY + mouse.y - frame.midY
-                    ))
+                    pointerLocation = NSPoint(x: frame.midX, y: frame.midY)
                     break
                 }
                 guard chrome.isPointerOverTab(id) else { continue }
                 placed = true
-                // Let the tracking areas report the move first, so their hover changes don't cancel this preview.
+                // Let the native tracking areas settle before requesting the preview.
                 await pause(0.3)
                 chrome.onTabHover?(id, true)
                 for _ in 0 ..< 60 where !chrome.isTabPreviewVisible { await pause(0.05) }
@@ -7864,7 +7864,7 @@ enum WindowSessionSmoke {
         guard matches(first, NSSize(width: 240, height: 160)) else {
             return unplacedTabs.isEmpty
                 ? ["hovering a tab did not preview its window: \(String(describing: first))"]
-                : ["the preview fixture could not move its tab under the pointer"]
+                : ["the preview fixture could not target its tab"]
         }
         fixtures[0].setContentSize(NSSize(width: 260, height: 150))
         await pause(0.4)
@@ -7879,8 +7879,78 @@ enum WindowSessionSmoke {
             failures.append("a window opened after an earlier preview had no preview: \(String(describing: opened))")
         }
         if !unplacedTabs.isEmpty {
-            failures.append("the preview fixture could not move tabs \(unplacedTabs) under the pointer")
+            failures.append("the preview fixture could not target tabs \(unplacedTabs)")
         }
+        controller.setGroupsTabsByApp(true)
+        controller.setSwitchesTabsOnHover(true)
+        controller.setTabHoverSwitchDelay(0)
+        chrome.layoutSubtreeIfNeeded()
+        guard let icon = chrome.tabs.arrangedSubviews.first(where: { !$0.isHidden }) as? WorkspaceTabGroup,
+              let event = NSEvent.mouseEvent(
+                  with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0,
+                  windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0
+              )
+        else { return failures + ["could not locate the grouped preview fixture's icon"] }
+        let iconFrame = window.convertToScreen(icon.convert(icon.bounds, to: nil))
+        pointerLocation = NSPoint(x: iconFrame.midX, y: iconFrame.midY)
+        icon.mouseEntered(with: event)
+        let selected = controller.session.selectedID
+        let location = window.convertPoint(fromScreen: pointerLocation)
+        func clickEvent(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        model.focusedWindows.removeAll()
+        NSApp.postEvent(clickEvent(.leftMouseUp), atStart: true)
+        NSApp.sendEvent(clickEvent(.leftMouseDown))
+        let expectedFocus = selected.flatMap { controller.session.managedByID[$0] }
+            .flatMap { try? model.index(of: $0.candidate.element) }
+        let chooserShown = chrome.isAppTabChooserShown
+        if expectedFocus == nil || model.focusedWindows != [expectedFocus].compactMap({ $0 }) || chooserShown {
+            failures.append("a single click on the expanded app icon did not dismiss the chooser and focus its "
+                + "representative: focused \(model.focusedWindows), chooser shown \(chooserShown)")
+        }
+        icon.mouseEntered(with: event)
+        let choices = NSApp.windows.filter { $0 !== window && $0.isVisible }
+            .flatMap { descendants(of: $0.contentView) }.compactMap { $0 as? NSButton }
+        for (index, size) in [NSSize(width: 260, height: 150), NSSize(width: 200, height: 180)].enumerated() {
+            let element = model.windows[index].element
+            let id = controller.session.windows.first { CFEqual($0.candidate.element, element) }?.id
+            guard let id, let button = choices.first(where: {
+                $0.cell?.representedObject as? UUID == id && !$0.title.isEmpty && $0.title != "×"
+            }), let popover = button.window else { return failures + ["no expanded tab for preview \(index)"] }
+            popover.contentView?.layoutSubtreeIfNeeded()
+            let frame = popover.convertToScreen(button.convert(button.bounds, to: nil))
+            pointerLocation = NSPoint(x: frame.midX, y: frame.midY)
+            for _ in 0 ..< 60 {
+                await pause(0.05)
+                if chrome.isTabPreviewVisible, matches(chrome.tabPreviewFrame?.size, size) { break }
+            }
+            if !chrome.isTabPreviewVisible || !matches(chrome.tabPreviewFrame?.size, size) {
+                let placed = popover.convertToScreen(button.convert(button.bounds, to: nil))
+                failures.append("expanded tab \(index) did not show its \(size) thumbnail: "
+                    + "pointer \(pointerLocation), button \(placed), "
+                    + "hovered \(String(describing: chrome.hoveredAppChoiceID)), expected \(id)")
+            }
+            if chrome.tabPreviewFrame?.intersects(popover.frame) == true {
+                failures.append("the thumbnail obscured the expanded bar")
+            }
+            if controller.session.selectedID != selected { failures.append("previewing an expanded tab selected it") }
+            if index == 0 {
+                controller.setShowsTabHoverPreview(false)
+                await pause(0.15)
+                if chrome.isTabPreviewVisible { failures.append("expanded tabs ignored disabled hover previews") }
+                controller.setShowsTabHoverPreview(true)
+            }
+            if index == 1 {
+                pointerLocation = NSPoint(x: 4, y: 4)
+                await pause(0.15)
+                if chrome.isTabPreviewVisible { failures.append("the expanded preview remained after pointer exit") }
+            }
+        }
+        controller.setGroupsTabsByApp(false)
+        if chrome.isTabPreviewVisible { failures.append("the thumbnail outlived its expanded tab") }
         return failures
     }
 
