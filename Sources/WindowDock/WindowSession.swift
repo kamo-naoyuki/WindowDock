@@ -62,6 +62,13 @@ final class WindowSession {
     private static let framePositionTolerance: CGFloat = 1
     private static let lateFrameRequestInterval: TimeInterval = 3
     private static let constraintRecoveryDelay: TimeInterval = 3
+    /// An app that takes this long to fail a frame change is treated as not answering.
+    private static let unresponsiveInterval: TimeInterval = 0.2
+    private static let unresponsiveRetryDelays: [TimeInterval] = [0.5, 1, 2, 4]
+    /// How long a sync waits for frames being written in the background before leaving their apps to the writer.
+    private static let frameWriteSettleTimeout: TimeInterval = 0.05
+    /// How long putting a window back or handing it over waits for a frame being written to it.
+    private static let frameWriteDrainTimeout: TimeInterval = 0.35
 
     // Every tab has a position and a pane assignment. Start pages don't own an AX window.
     private(set) var tabIDs: [UUID] = []
@@ -146,12 +153,31 @@ final class WindowSession {
     private var resyncRequested = false
     private var resyncExcluding: UUID?
     private var resyncDuringWorkspaceFrameInteraction = false
+    /// Sets frames off the main thread: every frame while the workspace is moved or resized, and the frames of apps
+    /// that are busy or don't answer in time, so WindowDock never waits for them.
+    let frameWriter: WindowFrameWriter
+    /// Windows whose app didn't answer a request for them in time. Their apps' windows are written in the background
+    /// until a request for those windows is answered again: another window of the app taking a frame doesn't mean the
+    /// app takes theirs.
+    private var unresponsiveWindowIDs: Set<UUID> = []
+    private var unresponsiveApplications: Set<pid_t> {
+        Set(unresponsiveWindowIDs.compactMap { managedByID[$0]?.candidate.application.processIdentifier })
+    }
+    private var reportedUnresponsiveApplications: Set<pid_t> = []
+    /// Discards the results of frame writes made before windows were put back or the workspace was put away.
+    private var frameWriteGeneration = 0
+    private var frameCheckTimer: Timer?
+    private var unresponsiveRetryTimer: Timer?
+    private var unresponsiveRetries = 0
+    /// Asked to sync again once frames written in the background need checking; the session syncs itself when unset.
+    var onFrameCheckNeeded: (() -> Void)?
     private var pendingWindowLaunches: [UUID: (page: UUID, pid: pid_t)] = [:]
     /// Apps a start page is opening a window for; automatic grouping must leave their new windows to it.
     private var pendingLaunchBundleIDs: [UUID: String] = [:]
 
     init(access: WindowAccessClient = WindowAccessClient()) {
         self.access = access
+        frameWriter = WindowFrameWriter(access: access)
     }
 
     @discardableResult
@@ -1428,6 +1454,7 @@ final class WindowSession {
             return false
         }
         if pinnedTabIDs.remove(id) != nil { destination.pinnedTabIDs.insert(id) }
+        finishFrameWrites(for: [id])
         if cell == nil { destination.switchPaneState(to: nil) }
         // A window on another desktop can't be shown in a pane, so it only joins the tab bar.
         let elsewhere = windowsOnOtherSpaces.remove(id) != nil
@@ -1474,6 +1501,7 @@ final class WindowSession {
             source.managedByID[id].map { !contains($0.candidate) } ?? false
         }
         guard !ids.isEmpty else { return 0 }
+        source.finishFrameWrites(for: Set(ids))
         var movedPinnedTabs = false
         switchPaneState(to: nil)
         for id in ids {
@@ -1565,6 +1593,7 @@ final class WindowSession {
     /// Drops a window that a workspace sharing the tabs released or passed on, without putting it back.
     private func forgetSharedWindow(_ id: UUID) {
         guard let index = tabIDs.firstIndex(of: id) else { return }
+        finishFrameWrites(for: [id])
         withdrawPresentation(of: id)
         managedByID.removeValue(forKey: id)
         windowsOnOtherSpaces.remove(id)
@@ -1692,7 +1721,15 @@ final class WindowSession {
         refreshSpacePlacement()
         var displaced = false
         var errors: [Error] = []
+        // The windows of apps being written to or not answering aren't read here: their frames are written again in the
+        // background, and checked once their app has taken them.
+        let deferred = frameWriter.busyProcessIDs.union(unresponsiveApplications)
         for window in windows where !suspendedWindowIDs.contains(window.id) {
+            guard !deferred.contains(window.candidate.application.processIdentifier) else {
+                requestedFrames.removeValue(forKey: window.id)
+                displaced = true
+                continue
+            }
             guard !windowsOnOtherSpaces.contains(window.id), !access.isFullScreen(window.candidate.element) else {
                 requestedFrames.removeValue(forKey: window.id)
                 alignedFrames.removeValue(forKey: window.id)
@@ -1721,7 +1758,7 @@ final class WindowSession {
     }
 
     var hasFullScreenWindow: Bool {
-        windows.contains { access.isFullScreen($0.candidate.element) }
+        windows.contains { answersInTime($0) && access.isFullScreen($0.candidate.element) }
     }
 
     /// Takes windows out of native full screen, where they can't be fitted into their panes.
@@ -1729,7 +1766,7 @@ final class WindowSession {
     func leaveFullScreen() -> Bool {
         var fullScreen = false
         var errors: [Error] = []
-        for window in windows where access.isFullScreen(window.candidate.element) {
+        for window in windows where answersInTime(window) && access.isFullScreen(window.candidate.element) {
             fullScreen = true
             do {
                 try access.setFullScreen(window.candidate.element, false)
@@ -1764,7 +1801,7 @@ final class WindowSession {
     func raiseSelected(activate: Bool = false) {
         refreshSpacePlacement()
         let order = presentationOrder.filter {
-            !windowsOnOtherSpaces.contains($0.id) && !access.isFullScreen($0.candidate.element)
+            !windowsOnOtherSpaces.contains($0.id) && (!answersInTime($0) || !access.isFullScreen($0.candidate.element))
         }
         let selectingStartPage = selectedID.map(isStartPage) == true
         guard !activate || selectingStartPage else {
@@ -1774,7 +1811,7 @@ final class WindowSession {
             return
         }
         var errors: [Error] = []
-        for window in order {
+        for window in order where answersInTime(window) {
             do {
                 try access.raise(window.candidate.element)
             } catch {
@@ -1869,9 +1906,18 @@ final class WindowSession {
         }
         var retryingWindows: Set<UUID> = []
         var rejectedWindows: Set<UUID>?
+        if duringWorkspaceFrameInteraction {
+            writeFramesDuringWorkspaceFrameInteraction(showShortcutHint: showShortcutHint, excluding: excluding)
+            return
+        }
+        // Frames still waiting to be written in the background would land after the ones set here.
+        for (id, frame) in frameWriter.cancelPending() where requestedFrames[id] == frame {
+            requestedFrames.removeValue(forKey: id)
+        }
+        frameWriter.waitUntilIdle(timeout: Self.frameWriteSettleTimeout)
         while true {
             let minima = minimums(for: assignments)
-            if !duringWorkspaceFrameInteraction, fitMinimumSizes?(minima) == false, isSplit {
+            if fitMinimumSizes?(minima) == false, isSplit {
                 let blockers = paneLayout.minimumSizeBlockers(
                     in: currentTargets().values.reduce(.null) { $0.union($1) },
                     paneMinimums: minima, windowMinimums: minimumSizes, assignments: assignments,
@@ -1894,15 +1940,7 @@ final class WindowSession {
             }
             let visibleIDs = Set(visibleWindows.map(\.id))
             let hiddenWindows = windows.filter { !visibleIDs.contains($0.id) }
-            // While the workspace is moved or resized, the tabs waiting behind follow only a move, by position:
-            // resizing them makes their apps lay them out again, so they catch up once the interaction ends.
-            let followingHiddenWindows = duringWorkspaceFrameInteraction
-                ? hiddenWindows.filter { window in
-                    guard let previous = requestedFrames[window.id] else { return false }
-                    return target(for: window.id, in: targets, area: area)?.size == previous.size
-                }
-                : hiddenWindows
-            let changed = (visibleWindows + followingHiddenWindows).contains {
+            let changed = windows.contains {
                 $0.id != excluding && !windowsOnOtherSpaces.contains($0.id)
                     && requestedFrames[$0.id] != target(for: $0.id, in: targets, area: area)
             }
@@ -1910,34 +1948,52 @@ final class WindowSession {
             var errors: [Error] = []
             var actualFrames: [UUID: CGRect] = [:]
             var mismatches: Set<UUID> = []
-            let order = (
-                duringWorkspaceFrameInteraction
-                    ? presentationOrder + followingHiddenWindows
-                    : followingHiddenWindows + presentationOrder
-            ).filter { $0.id != excluding }
-            for window in order {
-                guard !windowsOnOtherSpaces.contains(window.id), !access.isFullScreen(window.candidate.element) else {
+            // The windows of apps still being written to or not answering are written in the background, and checked
+            // once their app has taken the frame; the panes show where they go meanwhile.
+            let busyApplications = frameWriter.busyProcessIDs
+            let isDeferred = { (window: ManagedWindow) in
+                let processID = window.candidate.application.processIdentifier
+                return busyApplications.contains(processID) || self.unresponsiveApplications.contains(processID)
+            }
+            var deferredFrames: [UUID: CGRect] = [:]
+            func writeInBackground(_ window: ManagedWindow, to frame: CGRect) {
+                deferredFrames[window.id] = frame
+                if requestedFrames[window.id] != frame { submitFrame(frame, for: window, verifies: true) }
+            }
+            for window in hiddenWindows + presentationOrder where window.id != excluding {
+                guard !windowsOnOtherSpaces.contains(window.id) else {
                     requestedFrames.removeValue(forKey: window.id)
                     alignedFrames.removeValue(forKey: window.id)
                     continue
                 }
                 guard let requested = target(for: window.id, in: targets, area: area) else { continue }
+                if isDeferred(window) {
+                    writeInBackground(window, to: requested)
+                    continue
+                }
+                let start = ProcessInfo.processInfo.systemUptime
+                var waited: TimeInterval = 0
+                guard !access.isFullScreen(window.candidate.element) else {
+                    requestedFrames.removeValue(forKey: window.id)
+                    alignedFrames.removeValue(forKey: window.id)
+                    continue
+                }
+                // Reading full screen fails only once its app has kept WindowDock waiting.
+                if ProcessInfo.processInfo.systemUptime - start >= Self.unresponsiveInterval {
+                    markUnresponsive(window)
+                    // Write the frame again even if it was set before, so the app is tried again in the background.
+                    requestedFrames.removeValue(forKey: window.id)
+                    writeInBackground(window, to: requested)
+                    continue
+                }
                 do {
-                    if duringWorkspaceFrameInteraction, !visibleIDs.contains(window.id) {
-                        try move(window, to: requested)
-                    } else {
-                        try align(window, to: requested)
-                    }
+                    try align(window, to: requested)
                     // A parked window isn't shown; fitting it into its pane is checked once it is.
                     if parked.contains(window.id) {
                         alignedFrames[window.id] = try access.frame(window.candidate.element)
                         continue
                     }
                     var actual = try access.frame(window.candidate.element)
-                    if duringWorkspaceFrameInteraction {
-                        actualFrames[window.id] = actual
-                        continue
-                    }
                     // Apps animate resizes (e.g. un-maximizing); wait for them to settle before treating the size as a minimum.
                     // Expect a known minimum size so constrained windows don't stall every step of a workspace drag.
                     let expected =
@@ -1955,6 +2011,7 @@ final class WindowSession {
                     {
                         attempts += 1
                         Thread.sleep(forTimeInterval: 0.05)
+                        waited += 0.05
                         actual = try access.frame(window.candidate.element)
                     }
                     actualFrames[window.id] = actual
@@ -1974,14 +2031,24 @@ final class WindowSession {
                 } catch {
                     cancelConstraintRecovery(for: window.id)
                     requestedFrames.removeValue(forKey: window.id)
-                    errors.append(error)
+                    // A request that timed out means its app doesn't answer: stop waiting for it here.
+                    if ProcessInfo.processInfo.systemUptime - start - waited >= Self.unresponsiveInterval {
+                        markUnresponsive(window)
+                        writeInBackground(window, to: requested)
+                    } else {
+                        errors.append(error)
+                    }
                 }
             }
             if let excluding, !windowsOnOtherSpaces.contains(excluding), let leader = managedByID[excluding] {
-                do {
-                    actualFrames[excluding] = try access.frame(leader.candidate.element)
-                } catch {
-                    errors.append(error)
+                if isDeferred(leader) {
+                    deferredFrames[excluding] = target(for: excluding, in: targets, area: area)
+                } else {
+                    do {
+                        actualFrames[excluding] = try access.frame(leader.candidate.element)
+                    } catch {
+                        errors.append(error)
+                    }
                 }
             }
             alignedFrames.merge(actualFrames) { $1 }
@@ -1998,6 +2065,10 @@ final class WindowSession {
             var frames: [UUID: CGRect] = [:]
             let raisesWindows = raiseWindows && isWorkspaceOnShownSpace
             for window in presentationOrder {
+                if let frame = deferredFrames[window.id] {
+                    frames[window.id] = frame
+                    continue
+                }
                 guard let actual = actualFrames[window.id] else { continue }
                 if raisesWindows {
                     do {
@@ -2064,13 +2135,196 @@ final class WindowSession {
         requestedFrames[window.id] = frame
     }
 
-    /// Moves a window to a frame of the size last requested for it, leaving the size its app chose for that request.
-    private func move(_ window: ManagedWindow, to frame: CGRect) throws {
-        guard let previous = requestedFrames[window.id], previous != frame else { return }
-        recordFrameRequest(previous, for: window.id)
-        recordFrameRequest(frame, for: window.id)
-        try access.setPosition(window.candidate.element, frame.origin)
-        requestedFrames[window.id] = frame
+    /// While the workspace is moved or resized, every tab follows it at once, the shown ones first, without WindowDock
+    /// waiting for their apps: the frames are written in the background, and the panes show where the windows go.
+    private func writeFramesDuringWorkspaceFrameInteraction(showShortcutHint: Bool, excluding: UUID?) {
+        let targets = currentTargets()
+        let area = targets.values.reduce(CGRect.null) { $0.union($1) }
+        updateParkedFrames(parkedIDs)
+        if !area.isNull { lastPaneArea = area }
+        guard windows.allSatisfy({ target(for: $0.id, in: targets, area: area) != nil }) else {
+            clearPresentation()
+            onMessage?(.attention(L("分割表示の領域を取得できませんでした。")))
+            return
+        }
+        let visibleIDs = Set(visibleWindows.map(\.id))
+        var changed = false
+        for window in presentationOrder.reversed() + windows.filter({ !visibleIDs.contains($0.id) })
+            where window.id != excluding && !windowsOnOtherSpaces.contains(window.id)
+        {
+            guard let frame = target(for: window.id, in: targets, area: area), requestedFrames[window.id] != frame
+            else { continue }
+            submitFrame(frame, for: window, verifies: false)
+            changed = true
+        }
+        guard changed else { return }
+        var frames: [UUID: CGRect] = [:]
+        for window in presentationOrder where !windowsOnOtherSpaces.contains(window.id) {
+            frames[window.id] = target(for: window.id, in: targets, area: area)
+        }
+        presentedFrames = frames
+        onPresentedFrame?(selectedID.flatMap { frames[$0] })
+        onPresentedFrames?(frames)
+        if let selectedID, constraintWarningIDs.contains(selectedID) {
+            let app = constraintAppNames(for: [selectedID]) ?? L("対象アプリ")
+            onMessage?(.attention(L("%@のウィンドウがペインの大きさや位置に合わず、完全には収まりません。", app)))
+        } else if showShortcutHint {
+            onMessage?(.information(L("⌃ Tab / ⌃ ⇧ Tab でタブを切替")))
+        }
+    }
+
+    /// Writes a window's frame in the background. With `verifies`, the window is checked again once written, as a
+    /// sync does, since its app didn't answer the sync in time.
+    private func submitFrame(_ frame: CGRect, for window: ManagedWindow, verifies: Bool) {
+        let id = window.id
+        let processID = window.candidate.application.processIdentifier
+        let generation = frameWriteGeneration
+        // A busy app can show its previous frame, or apply this request late, after a later one.
+        if let previous = requestedFrames[id] ?? alignedFrames[id] { recordFrameRequest(previous, for: id) }
+        recordFrameRequest(frame, for: id)
+        requestedFrames[id] = frame
+        frameWriter.submit(frame, for: id, element: window.candidate.element, processID: processID) {
+            [weak self] outcome, elapsed in
+            Self.performOnMain {
+                self?.frameWriteFinished(
+                    id, processID: processID, frame: frame, outcome: outcome, elapsed: elapsed, verifies: verifies,
+                    generation: generation
+                )
+            }
+        }
+    }
+
+    /// Runs on the main run loop rather than the main queue, so it also runs while AppKit tracks a drag.
+    private nonisolated static func performOnMain(_ body: @escaping @MainActor () -> Void) {
+        let mainLoop = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(mainLoop, CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(body) }
+        CFRunLoopWakeUp(mainLoop)
+    }
+
+    private func frameWriteFinished(
+        _ id: UUID, processID: pid_t, frame: CGRect, outcome: WindowFrameWriter.Outcome, elapsed: TimeInterval,
+        verifies: Bool, generation: Int
+    ) {
+        guard generation == frameWriteGeneration, managedByID[id] != nil else { return }
+        switch outcome {
+        case .applied:
+            let recovered = windowAnswered(id, processID: processID)
+            if verifies || recovered {
+                // Now that its app answers, fit the window into its pane as a sync does.
+                if requestedFrames[id] == frame { requestedFrames.removeValue(forKey: id) }
+                scheduleFrameCheck()
+            } else if requestedFrames[id] == frame {
+                alignedFrames[id] = frame
+            }
+        case .fullScreen:
+            requestedFrames.removeValue(forKey: id)
+            alignedFrames.removeValue(forKey: id)
+            withdrawPresentation(of: id)
+        case let .failed(error):
+            if requestedFrames[id] == frame { requestedFrames.removeValue(forKey: id) }
+            guard elapsed >= Self.unresponsiveInterval else {
+                windowAnswered(id, processID: processID)
+                report(error)
+                return
+            }
+            unresponsiveWindowIDs.insert(id)
+            // Say once that the app doesn't answer, not for every frame it misses.
+            if reportedUnresponsiveApplications.insert(processID).inserted {
+                report(error)
+            } else {
+                WindowAccess.logger.error("\(error.localizedDescription, privacy: .public)")
+            }
+            scheduleUnresponsiveRetry()
+        }
+    }
+
+    private func markUnresponsive(_ window: ManagedWindow) {
+        let answered = answersInTime(window)
+        unresponsiveWindowIDs.insert(window.id)
+        guard answered else { return }
+        WindowAccess.logger.notice(
+            "\(window.candidate.label, privacy: .public) did not answer in time; writing its app's frames in the background"
+        )
+    }
+
+    /// Records that a request for a window was answered in time, and returns whether its app answers again.
+    @discardableResult
+    private func windowAnswered(_ id: UUID, processID: pid_t) -> Bool {
+        guard unresponsiveWindowIDs.remove(id) != nil else { return false }
+        let unresponsive = unresponsiveApplications
+        if unresponsive.isEmpty { cancelUnresponsiveRetry() }
+        guard !unresponsive.contains(processID) else { return false }
+        reportedUnresponsiveApplications.remove(processID)
+        WindowAccess.logger.notice("App \(processID, privacy: .public) answers frame changes again")
+        return true
+    }
+
+    private func answersInTime(_ window: ManagedWindow) -> Bool {
+        !unresponsiveApplications.contains(window.candidate.application.processIdentifier)
+    }
+
+    /// Syncs once the frames being written in the background are written.
+    private func scheduleFrameCheck() {
+        guard frameCheckTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { return timer.invalidate() }
+                guard self.frameWriter.busyProcessIDs.isEmpty else { return }
+                timer.invalidate()
+                self.frameCheckTimer = nil
+                self.requestFrameCheck()
+            }
+        }
+        frameCheckTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// Tries the apps that don't answer again a few times, less often each time; any later sync tries them too.
+    private func scheduleUnresponsiveRetry() {
+        guard unresponsiveRetryTimer == nil, unresponsiveRetries < Self.unresponsiveRetryDelays.count else { return }
+        let timer = Timer(timeInterval: Self.unresponsiveRetryDelays[unresponsiveRetries], repeats: false) {
+            [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.unresponsiveRetryTimer = nil
+                guard !self.unresponsiveApplications.isEmpty else { return self.cancelUnresponsiveRetry() }
+                self.requestFrameCheck()
+            }
+        }
+        unresponsiveRetries += 1
+        unresponsiveRetryTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func cancelUnresponsiveRetry() {
+        unresponsiveRetryTimer?.invalidate()
+        unresponsiveRetryTimer = nil
+        unresponsiveRetries = 0
+    }
+
+    private func requestFrameCheck() {
+        guard !windows.isEmpty else { return }
+        if let onFrameCheckNeeded { onFrameCheckNeeded() } else { sync(showShortcutHint: false) }
+    }
+
+    /// Drops the frames waiting to be written and ignores the results of those being written, e.g. before the windows
+    /// are put back.
+    private func discardFrameWrites(waitingUpTo timeout: TimeInterval) {
+        frameWriteGeneration += 1
+        frameCheckTimer?.invalidate()
+        frameCheckTimer = nil
+        cancelUnresponsiveRetry()
+        for (id, frame) in frameWriter.cancelPending() where requestedFrames[id] == frame {
+            requestedFrames.removeValue(forKey: id)
+        }
+        frameWriter.waitUntilIdle(timeout: timeout)
+    }
+
+    /// Lets the frame being written to windows leaving this workspace land first, dropping those not yet written.
+    private func finishFrameWrites(for ids: Set<UUID>) {
+        unresponsiveWindowIDs.subtract(ids)
+        frameWriter.cancelPending(for: ids)
+        frameWriter.waitUntilIdle(for: ids, timeout: Self.frameWriteDrainTimeout)
     }
 
     private func recordFrameRequest(_ frame: CGRect, for id: UUID) {
@@ -2126,6 +2380,7 @@ final class WindowSession {
               let window = windows.first(where: { $0.id == id }),
               let target = currentTargets()[assignments[id] ?? 0]
         else { return }
+        guard answersInTime(window) else { return scheduleConstraintRecovery(for: id, fitted: wasFitted) }
         do {
             guard fits(try access.frame(window.candidate.element), requested: target) else {
                 requestedFrames.removeValue(forKey: id)
@@ -2171,6 +2426,7 @@ final class WindowSession {
 
     func suspend() {
         refreshSpacePlacement(force: true)
+        discardFrameWrites(waitingUpTo: 0)
         var errors: [Error] = []
         for window in windows where !windowsOnOtherSpaces.contains(window.id) {
             do {
@@ -2196,6 +2452,7 @@ final class WindowSession {
             return groupMembers(id).reduce(true) { remove($1, closeWindow: closeWindow) && $0 }
         }
         guard let index = tabIDs.firstIndex(of: id) else { return true }
+        finishFrameWrites(for: [id])
         if let window = managedByID[id], closeWindow {
             let number = access.windowID(window.candidate.element) ?? kCGNullWindowID
             do {
@@ -2308,6 +2565,7 @@ final class WindowSession {
         }
         WindowAccess.logger.notice("prune removing \(confirmed.count) windows")
         let ids = confirmed
+        frameWriter.cancelPending(for: ids)
         for id in ids { managedByID.removeValue(forKey: id) }
         windowsOnOtherSpaces.subtract(ids)
         tabIDs.removeAll { ids.contains($0) }
@@ -2372,6 +2630,8 @@ final class WindowSession {
     }
 
     func restoreAll() -> [String] {
+        // A frame written after a window is put back would take it away again.
+        discardFrameWrites(waitingUpTo: Self.frameWriteDrainTimeout)
         var failures: [String] = []
         for window in windows {
             do {

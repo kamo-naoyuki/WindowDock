@@ -519,6 +519,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             self.scheduleEmptyWorkspaceDeletion()
         }
         session.onMessage = { [weak self] message in self?.showNotice(message) }
+        session.onFrameCheckNeeded = { [weak self] in self?.syncIfVisible(showShortcutHint: false) }
         session.onConstraintWarningCleared = { [weak self] text in
             guard let self, self.workspace.currentNoticeText == text else { return }
             self.showNotice(.information(L("⌃ Tab / ⌃ ⇧ Tab でタブを切替")))

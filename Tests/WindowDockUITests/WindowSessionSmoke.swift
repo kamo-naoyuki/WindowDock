@@ -26,58 +26,162 @@ enum WindowSessionSmoke {
         return []
     }
 
+    /// While the workspace is moved or resized, every tab follows it at once, also those waiting behind, without
+    /// WindowDock waiting for the apps: an app that doesn't answer in time must not stall the drag or a later realign.
     static func runWorkspaceFrameInteractionSyncChecks() -> [String] {
+        var failures: [String] = []
         let (session, model) = fixture(registering: [0, 1, 2], windowCount: 3)
         let visible = Set(session.visibleWindows.compactMap { window in
             model.windows.firstIndex { CFEqual($0.element, window.candidate.element) }
         })
-        guard visible.count == 1 else { return ["workspace frame sync fixture did not have one visible window"] }
+        guard visible.count == 1, let visibleIndex = visible.first else {
+            return ["workspace frame sync fixture did not have one visible window"]
+        }
+        func settle(_ seconds: TimeInterval = 2, until done: () -> Bool) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !done(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        let mainThreadWrites = LockedCounter()
+        model.onSetFrame = { _, _ in if Thread.isMainThread { mainThreadWrites.increment() } }
 
         model.target.size.width += 40
         model.operations.removeAll()
         session.syncDuringWorkspaceFrameInteraction()
-        let resized = model.operations.compactMap { operation -> Int? in
+        settle { model.windows.allSatisfy { $0.frame == model.target } }
+        let resized = Set(model.operations.compactMap { operation -> Int? in
             guard case let .resize(index) = operation else { return nil }
             return index
+        })
+        if resized != Set(model.windows.indices) || !model.windows.allSatisfy({ $0.frame == model.target }) {
+            failures.append(
+                "workspace frame interaction did not resize every tab with the workspace: resized \(resized.sorted())"
+            )
         }
-        guard Set(resized) == visible else {
-            return ["workspace frame interaction resized hidden tabs: \(resized), visible: \(visible)"]
+        if mainThreadWrites.value > 0 {
+            failures.append("workspace frame interaction set \(mainThreadWrites.value) frames on the main thread")
         }
-        guard !model.operations.contains(where: {
+        if model.operations.contains(where: {
             if case .raise = $0 { return true }
             return false
-        }) else { return ["workspace frame interaction repeatedly raised managed windows"] }
-
-        model.operations.removeAll()
-        session.realign()
-        let settledResizes = model.operations.compactMap { operation -> Int? in
-            guard case let .resize(index) = operation else { return nil }
-            return index
-        }
-        guard Set(model.windows.indices).subtracting(visible).isSubset(of: Set(settledResizes)),
-              model.windows.allSatisfy({ $0.frame.size == model.target.size })
-        else {
-            return ["settled workspace frame sync did not realign all tabs: \(settledResizes)"]
-        }
+        }) { failures.append("workspace frame interaction repeatedly raised managed windows") }
 
         model.target.origin.x += 30
         model.operations.removeAll()
         session.syncDuringWorkspaceFrameInteraction()
+        settle { model.windows.allSatisfy { $0.frame == model.target } }
         let hidden = Set(model.windows.indices).subtracting(visible)
         let moved = Set(model.operations.compactMap { operation -> Int? in
             guard case let .move(index) = operation else { return nil }
             return index
         })
-        guard hidden.isSubset(of: moved), model.windows.allSatisfy({ $0.frame == model.target }) else {
-            return ["workspace frame move left hidden tabs behind: moved \(moved.sorted()), hidden \(hidden.sorted())"]
+        if !hidden.isSubset(of: moved) || !model.windows.allSatisfy({ $0.frame == model.target }) {
+            failures.append(
+                "workspace frame move left hidden tabs behind: moved \(moved.sorted()), hidden \(hidden.sorted())"
+            )
         }
-        guard !model.operations.contains(where: {
+        if model.operations.contains(where: {
             if case .resize = $0 { return true }
             return false
-        }) else { return ["workspace frame move resized tabs: \(model.operations)"] }
+        }) { failures.append("workspace frame move resized tabs: \(model.operations)") }
+
+        // The shown tab's app doesn't answer in time, as when it can't take a new window size.
+        let stall: TimeInterval = 0.3
+        model.onSetFrame = { index, _ in
+            guard index == visibleIndex else { return }
+            Thread.sleep(forTimeInterval: stall)
+            throw WindowAccessError(operation: kAXSizeAttribute, code: .cannotComplete)
+        }
+        var longestStep: TimeInterval = 0
+        for _ in 0 ..< 4 {
+            model.target.size.width += 10
+            let start = ProcessInfo.processInfo.systemUptime
+            session.syncDuringWorkspaceFrameInteraction()
+            longestStep = max(longestStep, ProcessInfo.processInfo.systemUptime - start)
+        }
+        if longestStep >= 0.1 {
+            failures.append(
+                "a workspace frame interaction step waited \(Int(longestStep * 1000)) ms for an app that didn't answer"
+            )
+        }
+        settle { hidden.allSatisfy { model.windows[$0].frame == model.target } }
+        if !hidden.allSatisfy({ model.windows[$0].frame == model.target }) {
+            failures.append("an app that didn't answer for one tab kept the other tabs from following the workspace")
+        }
+        // Once the app was found not to answer, a realign doesn't wait for it again.
+        settle(1) { false }
+        let realignStart = ProcessInfo.processInfo.systemUptime
+        session.realign()
+        let realignTime = ProcessInfo.processInfo.systemUptime - realignStart
+        if realignTime >= 0.1 {
+            failures.append("a realign waited \(Int(realignTime * 1000)) ms for an app that didn't answer before")
+        }
+        // When the app answers again, its window is fitted into its pane and shown through it.
+        model.onSetFrame = nil
+        settle(4) {
+            model.windows.allSatisfy { $0.frame == model.target }
+                && session.visibleWindows.allSatisfy { session.alignedFrame(for: $0.id) == model.target }
+        }
+        if !model.windows.allSatisfy({ $0.frame == model.target })
+            || !session.visibleWindows.allSatisfy({ session.alignedFrame(for: $0.id) == model.target })
+            || model.paneFrames.isEmpty
+        {
+            failures.append(
+                "an app answering again was not fitted into its pane: \(model.windows.map(\.frame)), "
+                    + "panes \(model.paneFrames.count)"
+            )
+        }
+        guard failures.isEmpty else { return failures }
+
+        // An app that answered too late once, for a window already in its pane, is tried again in the background; once
+        // it answers, its windows are raised again like those of any other app.
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
+            return ["late answer fixture needs the Dock as a second application"]
+        }
+        let (lateSession, lateModel) = fixture(registering: [], windowCount: 2)
+        lateSession.add(WindowCandidate(element: lateModel.windows[0].element, application: dock, title: "Late"))
+        lateSession.add(WindowCandidate(element: lateModel.windows[1].element, application: .current, title: "Other"))
+        guard let lateID = lateSession.windows.first(where: { $0.candidate.title == "Late" })?.id,
+              let otherID = lateSession.windows.first(where: { $0.candidate.title == "Other" })?.id
+        else { return ["late answer fixture did not register its windows"] }
+        lateSession.select(lateID)
+        lateModel.onIsFullScreen = { index in
+            if index == 0 { Thread.sleep(forTimeInterval: 0.25) }
+        }
+        lateSession.select(otherID)
+        lateModel.onIsFullScreen = nil
+        settle(1) { false }
+        lateModel.operations.removeAll()
+        lateSession.select(lateID)
+        if !lateModel.operations.contains(.raise(0)) {
+            failures.append("an app that answered too late once was never tried again: \(lateModel.operations)")
+        }
+
+        // A window moved outside WindowDock while its app is still being written to is put back once it is written.
+        let (busySession, busyModel) = fixture(registering: [0, 1], windowCount: 2)
+        guard let shownIndex = busyModel.windows.firstIndex(where: {
+            CFEqual($0.element, busySession.visibleWindows[0].candidate.element)
+        }) else { return ["busy app fixture could not find its visible window"] }
+        let behindIndex = 1 - shownIndex
+        busyModel.onSetFrame = { index, _ in
+            if index == behindIndex { Thread.sleep(forTimeInterval: 0.4) }
+        }
+        busyModel.target.size.width += 40
+        busySession.syncDuringWorkspaceFrameInteraction()
+        settle { busyModel.windows[shownIndex].frame == busyModel.target }
+        busyModel.windows[shownIndex].frame.origin.x += 60
+        busySession.refitDisplacedWindows()
+        busyModel.onSetFrame = nil
+        settle { busyModel.windows.allSatisfy { $0.frame == busyModel.target } }
+        if busyModel.windows[shownIndex].frame != busyModel.target {
+            failures.append(
+                "a window moved while its app was being written to was not put back into its pane: "
+                    + "\(busyModel.windows[shownIndex].frame), pane \(busyModel.target)"
+            )
+        }
+        guard failures.isEmpty else { return failures }
 
         let (slowSession, slowModel) = fixture(registering: [0], windowCount: 1)
-        guard let visibleIndex = slowModel.windows.firstIndex(where: {
+        guard let slowIndex = slowModel.windows.firstIndex(where: {
             CFEqual($0.element, slowSession.visibleWindows[0].candidate.element)
         }) else { return ["slow resize fixture could not find its visible window"] }
         var minimumFitCalls = 0
@@ -86,7 +190,7 @@ enum WindowSessionSmoke {
             return false
         }
         let requestedWidth = slowModel.target.width + 40
-        slowModel.windows[visibleIndex].minimumSize.width = requestedWidth + 100
+        slowModel.windows[slowIndex].minimumSize.width = requestedWidth + 100
         slowModel.target.size.width = requestedWidth
         let start = ProcessInfo.processInfo.systemUptime
         slowSession.syncDuringWorkspaceFrameInteraction()
@@ -132,6 +236,13 @@ enum WindowSessionSmoke {
         var errorDescription: String? { "Injected window operation failure" }
     }
 
+    private final class LockedCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func increment() { lock.withLock { count += 1 } }
+    }
+
     private final class WindowState {
         let element: AXUIElement
         let originalFrame: CGRect
@@ -156,10 +267,26 @@ enum WindowSessionSmoke {
     private final class Model {
         let windows: [WindowState]
         var target = CGRect(x: 200, y: 160, width: 900, height: 600)
-        var operations: [Operation] = []
+        // Frames can also be set from WindowDock's background writer.
+        private let lock = NSLock()
+        private var recordedOperations: [Operation] = []
+        private var setFrameHook: ((Int, CGRect) throws -> Void)?
+        private var isFullScreenHook: ((Int) -> Void)?
+        var operations: [Operation] {
+            get { lock.withLock { recordedOperations } }
+            set { lock.withLock { recordedOperations = newValue } }
+        }
         var onMove: (() -> Void)?
         /// Called before a window's frame is set, with its index and the new frame; throwing fails the request.
-        var onSetFrame: ((Int, CGRect) throws -> Void)?
+        var onSetFrame: ((Int, CGRect) throws -> Void)? {
+            get { lock.withLock { setFrameHook } }
+            set { lock.withLock { setFrameHook = newValue } }
+        }
+        /// Called before a window's full-screen state is read, with its index, e.g. to make its app answer late.
+        var onIsFullScreen: ((Int) -> Void)? {
+            get { lock.withLock { isFullScreenHook } }
+            set { lock.withLock { isFullScreenHook = newValue } }
+        }
         var failedMoves: Set<Int> = []
         var failedMinimizations: Set<Int> = []
         var failedRegistrations: Set<Int> = []
@@ -195,6 +322,10 @@ enum WindowSessionSmoke {
             }
             return index
         }
+
+        func record(_ operation: Operation) {
+            lock.withLock { recordedOperations.append(operation) }
+        }
     }
 
     private static func access(for model: Model) -> WindowAccessClient {
@@ -218,7 +349,7 @@ enum WindowSessionSmoke {
         access.setFrame = { element, frame in
             let index = try model.index(of: element)
             try model.onSetFrame?(index, frame)
-            model.operations.append(.resize(index))
+            model.record(.resize(index))
             guard !model.windows[index].fullScreen else { return }
             model.windows[index].frame = frame
             model.windows[index].frame.size.width = max(frame.width, model.windows[index].minimumSize.width)
@@ -237,12 +368,14 @@ enum WindowSessionSmoke {
             let index = try model.index(of: element)
             model.onMove?()
             if model.failedMoves.contains(index) { throw InjectedFailure() }
-            model.operations.append(.move(index))
+            model.record(.move(index))
             guard !model.windows[index].fullScreen else { return }
             model.windows[index].frame.origin = position
         }
         access.isFullScreen = { element in
-            (try? model.index(of: element)).map { model.windows[$0].fullScreen } ?? false
+            guard let index = try? model.index(of: element) else { return false }
+            model.onIsFullScreen?(index)
+            return model.windows[index].fullScreen
         }
         // Leaving full screen animates; a check ends it by clearing `fullScreen`.
         access.setFullScreen = { element, fullScreen in
@@ -253,11 +386,11 @@ enum WindowSessionSmoke {
             let index = try model.index(of: element)
             if model.failedMinimizations.contains(index) { throw InjectedFailure() }
             guard model.windows[index].minimized != minimized else { return false }
-            model.operations.append(.minimize(index, minimized))
+            model.record(.minimize(index, minimized))
             model.windows[index].minimized = minimized
             return true
         }
-        access.raise = { element in model.operations.append(.raise(try model.index(of: element))) }
+        access.raise = { element in model.record(.raise(try model.index(of: element))) }
         access.close = { element in
             let index = try model.index(of: element)
             model.closeRequests.append(index)

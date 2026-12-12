@@ -20,8 +20,6 @@ final class LiveWindowMover {
     }
 
     private final class ApplicationQueue: @unchecked Sendable {
-        private static let queuesLock = NSLock()
-        private static var queues: [pid_t: DispatchQueue] = [:]
         private let queue: DispatchQueue
         private let lock = NSLock()
         private let group = DispatchGroup()
@@ -37,15 +35,7 @@ final class LiveWindowMover {
             generation: UInt64,
             setPosition: PositionWriter
         ) {
-            Self.queuesLock.lock()
-            if let existing = Self.queues[processID] {
-                queue = existing
-            } else {
-                let newQueue = DispatchQueue(label: "WindowDock.LiveWindowMover.\(processID)")
-                Self.queues[processID] = newQueue
-                queue = newQueue
-            }
-            Self.queuesLock.unlock()
+            queue = ApplicationAccessQueues.queue(for: processID)
             self.generation = generation
             self.setPosition = setPosition
         }

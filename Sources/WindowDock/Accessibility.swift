@@ -117,7 +117,10 @@ enum WindowAccess {
         guard error == .success else {
             throw WindowAccessError(operation: L("対象アプリの取得"), code: error)
         }
-        return AXUIElementCreateApplication(processIdentifier)
+        let application = AXUIElementCreateApplication(processIdentifier)
+        // An app that doesn't answer must not keep WindowDock waiting for the default of several seconds.
+        AXUIElementSetMessagingTimeout(application, 0.3)
+        return application
     }
 
     private static func setEnhancedUI(_ enabled: Bool, on application: AXUIElement, attribute: String) throws {
@@ -977,6 +980,9 @@ extension WindowAccess {
     }
 
     private static func candidate(_ window: AXUIElement, application: NSRunningApplication) throws -> WindowCandidate? {
+        // Every later request to the window, e.g. setting its frame, gives up on an app that doesn't answer in time
+        // instead of waiting for the default of several seconds.
+        AXUIElementSetMessagingTimeout(window, 0.3)
         // Finder includes its desktop scroll area in AXWindows. No subrole means it isn't a standard window.
         do {
             guard try value(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole else { return nil }
