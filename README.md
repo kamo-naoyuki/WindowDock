@@ -46,7 +46,8 @@ open dist/WindowDock.app
 - **Group tabs by app:** Enable **Settings → Group Tabs by App Icon; Hover to Choose a Window** to give each app
   one tab. Click the icon once to bring its window forward (the selected or displayed window, otherwise the one you
   used most recently). Hover over the icon to see its windows, even for a single window; a bar at the left edge marks
-  the window that clicking the icon opens. Tabs are only as wide as their names need (with a minimum clickable width
+  the window that clicking the icon opens. Drag an app icon along the tab bar to move its tabs together without changing
+  their order in the chooser. Tabs are only as wide as their names need (with a minimum clickable width
   and a maximum width), and wrap onto more rows instead of scrolling. Rows are centered, and the chooser fits its
   contents without leaving an unused blank area. A longer name wraps onto up to three lines and is shortened beyond
   that; hover over it to see the whole name. If the rows cannot all fit on screen, use

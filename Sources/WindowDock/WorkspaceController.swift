@@ -2293,6 +2293,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         cancelTabPreview()
         tabHoverSwitchPolicy = TabHoverSwitchPolicy()
         workspace.groupsTabsByApp = enabled
+        session.groupsTabsByAppIcon = enabled
         workspace.layoutSubtreeIfNeeded()
         syncIfVisible()
     }

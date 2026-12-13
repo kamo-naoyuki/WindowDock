@@ -1098,6 +1098,29 @@ enum TabLayoutSmoke {
                     )
             }
         }
+        items = all
+        for i in 0 ..< 2 {
+            items[i].applicationID = "grouped"
+            items[i].hasManagedWindow = true
+        }
+        chrome.groupsTabsByApp = true
+        render()
+        settle()
+        let visible = groups.filter { !$0.view.isHidden }
+        if let split = chrome.tabs.secondRow, visible.indices.contains(split) {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            board.setString("wrapped-icon", forType: workspaceTabDragType)
+            let source = groups[0].select, point = screenPoint(visible[split].view)
+            var reordered: [Int]?
+            chrome.onReorderTabs = { reordered = $0 }
+            chrome.beginTabDrag(source: source, token: "wrapped-icon")
+            if !chrome.performTabReorder(pasteboard: board, source: source, screenPoint: point)
+                || reordered?.firstIndex(of: 0) != split || reordered?.firstIndex(of: 1) != split + 1 {
+                failures.append("a hidden app tab shifted its icon's drop slot in the second row")
+            }
+        } else { failures.append("the grouped reorder fixture did not wrap") }
+        chrome.groupsTabsByApp = false
         chrome.setTabBarPosition(.left)
         chrome.setVerticalTabBarWidth(236)
         items = Array(all.prefix(2))

@@ -19,4 +19,11 @@ final class TabApplicationOrderTests: XCTestCase {
         let grouped = TabApplicationOrder.indices(for: applications).map { applications[$0] }
         XCTAssertEqual(TabApplicationOrder.indices(for: grouped), Array(applications.indices))
     }
+
+    func testMovingAnIconKeepsItsWindowsTogetherWithoutReorderingUnrelatedTabs() {
+        let groups = ["Code", "A", "B", "Code", "A", "C", "C", nil]
+        XCTAssertEqual(TabApplicationOrder.movingIcon(at: 3, before: 6, groups: groups), [1, 2, 4, 0, 3, 5, 6, 7])
+        XCTAssertEqual(TabApplicationOrder.movingIcon(at: 0, before: nil, groups: groups), [1, 2, 4, 5, 6, 7, 0, 3])
+        XCTAssertEqual(TabApplicationOrder.movingIcon(at: 2, before: 0, groups: [nil, "A", nil]), [2, 0, 1])
+    }
 }

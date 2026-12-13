@@ -2264,12 +2264,19 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     }
 
     private func finishTabDrag(commit: Bool = false) {
-        guard dragSource != nil else { return }
+        guard let dragSource else { return }
         let order = orderedTabTags()
-        let changed = commit && order != dragInitialOrder
-        let destination = changed ? order.firstIndex(of: dragSource?.tag ?? -1) : nil
-        endTabDrag(at: destination)
-        if changed { onReorderTabs?(order) }
+        guard commit, order != dragInitialOrder else { return endTabDrag() }
+        var reordered = order
+        if groupsTabsByApp {
+            let visible = order.filter { !tabSizing[$0].view.isHidden }
+            guard visible != tabSizing.indices.filter({ !tabSizing[$0].view.isHidden }) else { return endTabDrag() }
+            let neighbor = visible.drop(while: { $0 != dragSource.tag }).dropFirst().first
+            reordered = TabApplicationOrder.movingIcon(at: dragSource.tag, before: neighbor,
+                                                       groups: tabSizing.map { tabItems[$0.id]?.iconGroup })
+        }
+        endTabDrag(at: order.firstIndex(of: dragSource.tag))
+        onReorderTabs?(reordered)
     }
 
     func acceptsTabDrag(pasteboard: NSPasteboard, source: NSButton?) -> Bool {
@@ -2310,33 +2317,22 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             if tabs.secondRow != nil { frame.origin.y = pointInTabs.y - dragAnchorY }
         }
         dragGroup.frame = frame
-        guard let placeholder = dragPlaceholder,
-              var index = tabs.arrangedSubviews.firstIndex(of: placeholder)
-        else { return true }
+        guard let placeholder = dragPlaceholder else { return true }
+        let row = tabs.row(at: pointInTabs.y)
+        let target: NSView?
         if tabs.secondRow != nil {
-            let row = tabs.row(at: pointInTabs.y)
-            if let slot = row.indices
-                .min(by: { abs(row[$0].frame.midX - frame.midX) < abs(row[$1].frame.midX - frame.midX) }),
-               slot != index {
-                moveDragPlaceholder(placeholder, to: slot)
+            target = row.min { abs($0.frame.midX - frame.midX) < abs($1.frame.midX - frame.midX) }
+        } else {
+            guard let index = row.firstIndex(of: placeholder) else { return true }
+            func coordinate(_ frame: NSRect) -> CGFloat {
+                tabBarPosition.isVertical ? -frame.midY : frame.midX
             }
-            return true
+            let center = coordinate(frame)
+            target = row[..<index].first { center < coordinate($0.frame) }
+                ?? row[(index + 1)...].last { center > coordinate($0.frame) }
         }
-        func coordinate(_ frame: NSRect) -> CGFloat {
-            tabBarPosition.isVertical ? -frame.midY : frame.midX
-        }
-        let center = coordinate(frame)
-        while index + 1 < tabs.arrangedSubviews.count,
-              center > coordinate(tabs.arrangedSubviews[index + 1].frame)
-        {
-            index += 1
-            moveDragPlaceholder(placeholder, to: index)
-        }
-        while index > 0,
-              center < coordinate(tabs.arrangedSubviews[index - 1].frame)
-        {
-            index -= 1
-            moveDragPlaceholder(placeholder, to: index)
+        if let target, target !== placeholder, let slot = tabs.arrangedSubviews.firstIndex(of: target) {
+            moveDragPlaceholder(placeholder, to: slot)
         }
         return true
     }
@@ -2450,15 +2446,9 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             hideExternalTabTargets()
             return onExternalTabDrop?(token, source, index, nil) == true
         }
-        guard acceptsTabDrag(pasteboard: pasteboard, source: source),
-              let dragSource
-        else { return false }
+        guard acceptsTabDrag(pasteboard: pasteboard, source: source), dragSource != nil else { return false }
         _ = updateFloatingTab(pasteboard: pasteboard, source: source, screenPoint: screenPoint)
-        let order = orderedTabTags()
-        let changed = order != dragInitialOrder
-        let insertionIndex = order.firstIndex(of: dragSource.tag)
-        endTabDrag(at: insertionIndex)
-        if changed { onReorderTabs?(order) }
+        finishTabDrag(commit: true)
         return true
     }
 

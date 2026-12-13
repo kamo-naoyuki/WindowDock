@@ -102,6 +102,9 @@ final class WindowSession {
     var keepsSameAppTabsTogether = false {
         didSet { if oldValue != keepsSameAppTabsTogether { notifyChange() } }
     }
+    var groupsTabsByAppIcon = false {
+        didSet { if oldValue != groupsTabsByAppIcon, keepsSameAppTabsTogether { notifyChange() } }
+    }
     var closesWindowsOnRelease = false {
         didSet { if oldValue != closesWindowsOnRelease { notifyChange() } }
     }
@@ -1404,6 +1407,8 @@ final class WindowSession {
             let entries = tabEntries
             func grouped(_ entries: [UUID]) -> [UUID] {
                 let applications = entries.map { entry -> String? in
+                    // A combined layout has its own stack icon, even when all its windows belong to the same app.
+                    if groupsTabsByAppIcon, isPaneGroup(entry), !isTabPinned(entry) { return nil }
                     let members = paneGroups[entry] == nil ? [entry] : groupMembers(entry)
                     let apps = members.compactMap { managedByID[$0]?.candidate.applicationID }
                     guard apps.count == members.count, let first = apps.first,

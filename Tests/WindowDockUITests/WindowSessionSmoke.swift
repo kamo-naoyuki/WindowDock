@@ -571,7 +571,68 @@ enum WindowSessionSmoke {
             || grouped.groupMembers(mixed) != [members[0], members[1]] {
             failures.append("same-app ordering split a combined tab containing different applications")
         }
-        return failures
+        return failures + checkGroupedIconDrag(otherApp: dock)
+    }
+
+    private static func checkGroupedIconDrag(otherApp: NSRunningApplication) -> [String] {
+        let model = Model(windowCount: 5)
+        let controller = WorkspaceController(name: "App icon reorder", access: access(for: model))
+        defer {
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView else {
+            return ["app icon reorder fixture could not find its tab bar"]
+        }
+        let session = controller.session
+        controller.window.orderFrontRegardless()
+        let candidates = model.windows.indices.map {
+            WindowCandidate(element: model.windows[$0].element, application: $0 == 2 ? otherApp : .current,
+                            title: "Window \($0)")
+        }
+        session.add(Array(candidates.prefix(3)))
+        let ids = session.tabIDs
+        session.keepsSameAppTabsTogether = true
+        controller.setGroupsTabsByApp(true)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("app-reorder", forType: workspaceTabDragType)
+        func drag(_ id: UUID, past targetID: UUID, toRight: Bool) -> Bool {
+            chrome.layoutSubtreeIfNeeded()
+            let buttons = chrome.tabs.arrangedSubviews.filter { !$0.isHidden }.compactMap {
+                ($0 as? WorkspaceTabGroup)?.arrangedSubviews.first as? WorkspaceTabButton
+            }
+            guard let source = buttons.first(where: { session.tabEntries[$0.tag] == id }),
+                  let target = buttons.first(where: { session.tabEntries[$0.tag] == targetID })?.superview
+            else { return false }
+            let x = toRight ? target.bounds.maxX - 2 : target.bounds.minX + 2
+            let point = controller.window.convertPoint(toScreen: target.convert(NSPoint(x: x, y: target.bounds.midY),
+                                                                                to: nil))
+            chrome.beginTabDrag(source: source, token: "app-reorder")
+            return chrome.performTabReorder(pasteboard: board, source: source, screenPoint: point)
+        }
+        session.select(ids[1])
+        guard drag(ids[1], past: ids[2], toRight: true), session.tabIDs == [ids[2], ids[0], ids[1]] else {
+            return ["dragging a multi-window app icon right did not move its windows together: "
+                + "\(session.tabIDs.compactMap(ids.firstIndex(of:)))"]
+        }
+        session.select(ids[0])
+        guard drag(ids[0], past: ids[2], toRight: false), session.tabIDs == ids else {
+            return ["dragging the same app icon back after switching its window did not restore its position: "
+                + "\(session.tabIDs.compactMap(ids.firstIndex(of:)))"]
+        }
+        session.add(Array(candidates.suffix(2)))
+        let members = session.tabIDs.filter { !ids.contains($0) }
+        guard members.count == 2 else { return ["app icon reorder fixture could not add its combined windows"] }
+        session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        for (cell, id) in members.enumerated() { session.moveWindow(id, toCell: cell) }
+        guard let combined = session.combineVisiblePanes() else { return ["could not combine the two extra windows"] }
+        session.reorderTabEntries([combined] + ids)
+        session.select(ids[1])
+        guard drag(ids[1], past: ids[2], toRight: true),
+              session.tabEntries == [combined, ids[2], ids[0], ids[1]], session.groupMembers(combined) == members
+        else { return ["a separate combined tab of the same app pulled its dragged icon back"] }
+        return []
     }
 
     static func runNestedPaneChecks() -> [String] {
