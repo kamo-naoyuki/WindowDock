@@ -771,6 +771,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             item.hasManagedWindow = session.managedWindowID(forTabEntry: id) != nil
             item.hasCustomName = session.customTabName(for: id) != nil
             item.tabPinned = session.isTabPinned(id)
+            item.lastUse = session.lastUse(ofTabEntry: id)
             return item
         }
     }

@@ -98,7 +98,10 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
         self.limit = limit
         self.closeTitle = closeTitle
         self.iconUnderlay = iconUnderlay
-        choices = items.map { ApplicationTabChoice($0, chooser: self, closeTitle: closeTitle) }
+        choices = items.map {
+            ApplicationTabChoice($0, chooser: self, closeTitle: closeTitle,
+                                 opensFromIcon: items.count > 1 && $0.id == anchorID)
+        }
         let sizes = choices.map { $0.size(maxWidth: limit.width - 2 * Self.inset) }
         pages = ApplicationTabLayout.pages(sizes: sizes, limit: limit)
         if pages.count > 1 {
@@ -255,6 +258,11 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
 
     @MainActor
     private final class ApplicationTabChoice {
+        /// A choice grows with its name up to this width, then wraps it onto at most `maximumTitleLines` lines and
+        /// ends it with an ellipsis; its tooltip keeps the whole name.
+        static let maximumWidth: CGFloat = 360
+        static let maximumTitleLines = 3
+
         let id: UUID
         let selected: Bool
         let view: WorkspaceTabGroup
@@ -262,10 +270,12 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
         private let close = WorkspaceChromeView.makeTabCloseButton()
 
         private var preferredWidth: CGFloat {
-            max(116, select.intrinsicContentSize.width + select.preferredIndicatorInset + 34)
+            min(Self.maximumWidth, max(116, select.intrinsicContentSize.width + select.preferredIndicatorInset + 34))
         }
 
-        init(_ item: WorkspaceTabItem, chooser: ApplicationTabChooser, closeTitle: String) {
+        /// `opensFromIcon` marks the window that clicking the app's icon brings forward: the chooser's anchor is the
+        /// app's visible tab, which stands for its selected, shown or most recently used window.
+        init(_ item: WorkspaceTabItem, chooser: ApplicationTabChooser, closeTitle: String, opensFromIcon: Bool) {
             id = item.id
             selected = item.selected
             select = WorkspaceTabButton(title: item.title, target: chooser, action: #selector(chooser.selectWindow(_:)))
@@ -274,9 +284,16 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
             select.lineBreakMode = .byWordWrapping
             select.cell?.wraps = true
             select.cell?.usesSingleLineMode = false
-            select.toolTip = item.toolTip ?? item.title
-            select.setAccessibilityHelp(item.toolTip ?? item.title)
+            let help = (item.toolTip ?? item.title) + (opensFromIcon ? " · " + L("アイコンのクリックで開きます") : "")
+            select.toolTip = help
+            select.setAccessibilityHelp(help)
             select.configureStatus(for: item)
+            if opensFromIcon {
+                select.setAccessibilityValue(
+                    [select.accessibilityValue() as? String, L("アイコンのクリックで開きます")]
+                        .compactMap { $0 }.joined(separator: " · ")
+                )
+            }
             let image = item.icon ?? WorkspaceChromeView.combinedIcon(item.combinedWindows.compactMap(\.icon))
             if let icon = image?.copy() as? NSImage {
                 icon.size = NSSize(width: 16, height: 16)
@@ -325,6 +342,17 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
                 pin.trailingAnchor.constraint(equalTo: select.trailingAnchor),
                 pin.topAnchor.constraint(equalTo: view.topAnchor, constant: 3),
             ])
+            if opensFromIcon {
+                let marker = IconTargetMarker()
+                marker.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(marker, positioned: .above, relativeTo: nil)
+                NSLayoutConstraint.activate([
+                    marker.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 2),
+                    marker.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                    marker.widthAnchor.constraint(equalToConstant: 3),
+                    marker.heightAnchor.constraint(equalTo: view.heightAnchor, constant: -14),
+                ])
+            }
         }
 
         func size(maxWidth: CGFloat) -> NSSize {
@@ -333,16 +361,30 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
                                 height: ApplicationTabChooser.rowHeight)
             let titleWidth = select.cell!.titleRect(forBounds: bounds).width
             // A symbol image can make NSButtonCell.cellSize ignore the wrapped title's height.
-            let text = select.attributedTitle.boundingRect(
-                with: NSSize(width: titleWidth, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]
-            )
-            return NSSize(width: width, height: max(ApplicationTabChooser.rowHeight, ceil(text.height) + 8))
+            let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+            let fitting = NSSize(width: titleWidth, height: .greatestFiniteMagnitude)
+            let text = select.attributedTitle.boundingRect(with: fitting, options: options)
+            let lines = NSAttributedString(
+                string: Array(repeating: "A", count: Self.maximumTitleLines).joined(separator: "\n"),
+                attributes: [.font: select.font ?? .systemFont(ofSize: 12)]
+            ).boundingRect(with: fitting, options: options)
+            return NSSize(width: width,
+                          height: max(ApplicationTabChooser.rowHeight, ceil(min(text.height, lines.height)) + 8))
         }
 
         func update(hovered: Bool, closeOnActiveTab: Bool) {
             view.setHoveredAppearance(hovered)
             close.isHidden = !(closeOnActiveTab ? selected : hovered)
+        }
+    }
+
+    /// The accent bar at the leading edge of the window that clicking the app's icon brings forward.
+    final class IconTargetMarker: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: bounds.width / 2, yRadius: bounds.width / 2).fill()
         }
     }
 }

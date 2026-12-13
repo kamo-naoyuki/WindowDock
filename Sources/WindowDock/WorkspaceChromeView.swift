@@ -510,6 +510,8 @@ struct WorkspaceTabItem {
     var titleLeadingText = ""
     var playingAudio = false
     var onOtherSpace = false
+    /// When the tab was last selected (`WindowSession.lastUse(ofTabEntry:)`); later is more recent.
+    var lastUse: Int?
     /// A combined tab: it shows a remembered pane state, so its tab only reorders when dragged.
     var paneGroup = false
     /// The windows of a combined tab, each shown as its icon and a name shortened to keep every window visible.
@@ -2956,9 +2958,10 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         groupedApplicationTabs = Dictionary(grouping: applicationItems, by: \.0).mapValues { $0.map(\.1) }
         var hidden = Set<UUID>()
         for items in groupedApplicationTabs.values {
-            guard let representative = items.first(where: \.selected) ?? items.first(where: \.displayed) ?? items.first
-            else { continue }
-            hidden.formUnion(items.lazy.map(\.id).filter { $0 != representative.id })
+            guard let representative = GroupedTabChoice.representative(of: items.map {
+                GroupedTabChoice.Tab(id: $0.id, selected: $0.selected, displayed: $0.displayed, lastUse: $0.lastUse)
+            }) else { continue }
+            hidden.formUnion(items.lazy.map(\.id).filter { $0 != representative })
         }
         for tab in tabSizing {
             tab.view.isHidden = hidden.contains(tab.id)

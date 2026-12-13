@@ -44,11 +44,12 @@ open dist/WindowDock.app
   names in tabs. Pinned tabs keep their icons. Turning this on turns off icon-only tabs and faded icons. This is off
   by default.
 - **Group tabs by app:** Enable **Settings → Group Tabs by App Icon; Hover to Choose a Window** to give each app
-  one tab. Click the icon once to bring its window forward (the selected or displayed window, otherwise the first).
-  Hover over the icon to see its windows, even for a single window. Tabs are only as wide as their full
-  names need (with a minimum clickable width), and wrap onto more rows instead of scrolling. Rows are centered,
-  and the chooser fits its contents without leaving an unused blank area. A name longer than
-  the screen also wraps within its tab rather than being shortened. If the rows cannot all fit on screen, use
+  one tab. Click the icon once to bring its window forward (the selected or displayed window, otherwise the one you
+  used most recently). Hover over the icon to see its windows, even for a single window; a bar at the left edge marks
+  the window that clicking the icon opens. Tabs are only as wide as their names need (with a minimum clickable width
+  and a maximum width), and wrap onto more rows instead of scrolling. Rows are centered, and the chooser fits its
+  contents without leaving an unused blank area. A longer name wraps onto up to three lines and is shortened beyond
+  that; hover over it to see the whole name. If the rows cannot all fit on screen, use
   **‹ / ›** to change pages. Hover over a name to highlight it and preview that window; the icon itself shows no thumbnail.
   Click the name to switch, or use **×** at the tab's right edge just like on a regular tab. Grouping is off by default.
   Expanded tabs keep the normal speaker and status indicators and right-click commands. An app's collapsed icon

@@ -2587,6 +2587,122 @@ enum TabLayoutSmoke {
     }
 
     @MainActor
+    /// With app grouping, an app's icon stands for its most recently used window when none of its windows is selected
+    /// or shown, and its chooser marks that window. Choices stop growing at a reasonable width and line count.
+    private static func checkAppTabRecentWindowAndChoiceSize() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 900, height: 500),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        chrome.tabPointerLocation = { .zero }
+        host.contentView = chrome
+        defer {
+            chrome.dismissAppTabChooser()
+            host.close()
+        }
+        chrome.groupsTabsByApp = true
+        host.orderFrontRegardless()
+        var failures: [String] = []
+        let event = TabBarTrackingEvent()
+        func buttons(in view: NSView) -> [NSButton] {
+            let children = view.subviews.flatMap(buttons(in:))
+            return (view as? NSButton).map { [$0] + children } ?? children
+        }
+        func choice(_ title: String) -> NSButton? {
+            NSApp.windows.filter { $0 !== host && $0.isVisible }.compactMap(\.contentView)
+                .flatMap(buttons(in:)).first { $0.title == title }
+        }
+        func isMarked(_ title: String) -> Bool {
+            choice(title)?.superview?.subviews.contains { $0 is ApplicationTabChooser.IconTargetMarker } == true
+        }
+        let other = WorkspaceTabItem(id: UUID(), title: "Other app", selected: true, hasManagedWindow: true,
+                                     applicationID: "other", lastUse: 9)
+        var windows = [("First", 2), ("Recent", 7), ("Never used", nil)].map { title, use in
+            WorkspaceTabItem(id: UUID(), title: title, selected: false, hasManagedWindow: true,
+                             applicationID: "grouped", lastUse: use)
+        }
+        let tabs = chrome.setTabs([other] + windows)
+        chrome.layoutSubtreeIfNeeded()
+        func visible() -> [String] {
+            zip(tabs, [other] + windows).filter { !$0.0.view.isHidden }.map(\.1.title)
+        }
+        if visible() != ["Other app", "Recent"] {
+            failures.append("an app's icon did not stand for its most recently used window: \(visible())")
+        }
+        tabs[2].view.mouseEntered(with: event)
+        if !chrome.isAppTabChooserShown || !isMarked("Recent") || isMarked("First") || isMarked("Never used") {
+            failures.append("the chooser did not mark only the window that clicking the icon opens")
+        }
+        if choice("Recent")?.toolTip?.hasSuffix(L("アイコンのクリックで開きます")) != true
+            || choice("First")?.toolTip != "First" {
+            failures.append("the marked window's help did not say that the icon opens it: "
+                + "\(String(describing: choice("Recent")?.toolTip))")
+        }
+        tabs[2].view.mouseExited(with: event)
+        chrome.dismissAppTabChooser()
+        windows[0].lastUse = 10
+        chrome.updateTabs([other] + windows)
+        if visible() != ["Other app", "First"] {
+            failures.append("using another window of the app did not make the icon stand for it: \(visible())")
+        }
+        windows[2].selected = true
+        chrome.updateTabs([other] + windows)
+        if visible() != ["Other app", "Never used"] {
+            failures.append("the app's selected window did not take precedence over recent ones: \(visible())")
+        }
+        tabs[0].view.mouseEntered(with: event)
+        if choice("Other app") == nil || isMarked("Other app") {
+            failures.append("a single window's chooser marked it as the icon's window")
+        }
+        tabs[0].view.mouseExited(with: event)
+        chrome.dismissAppTabChooser()
+
+        let medium = "A medium window name that fits"
+        let long = String(repeating: "A very long window name keeps going ", count: 20) + "END"
+        let sized = [medium, long].map {
+            WorkspaceTabItem(id: UUID(), title: $0, selected: false, hasManagedWindow: true, applicationID: "sized")
+        }
+        let sizedTabs = chrome.setTabs(sized)
+        chrome.layoutSubtreeIfNeeded()
+        sizedTabs[0].view.mouseEntered(with: event)
+        guard let mediumButton = choice(medium), let longButton = choice(long),
+              let mediumTab = mediumButton.superview, let longTab = longButton.superview else {
+            return failures + ["the sized app's windows were not offered"]
+        }
+        longButton.window?.contentView?.layoutSubtreeIfNeeded()
+        let whole = mediumButton.intrinsicContentSize.width
+        if mediumButton.frame.width + 0.5 < whole || mediumTab.frame.width > max(116, whole + 34) + 1
+            || mediumTab.frame.height > 31 {
+            failures.append("a name that fits was not shown whole on one line: \(mediumButton.frame) in "
+                + "\(mediumTab.frame), name \(whole)")
+        }
+        let font = longButton.font ?? .systemFont(ofSize: 12)
+        let threeLines = NSAttributedString(string: "A\nA\nA", attributes: [.font: font])
+            .boundingRect(with: NSSize(width: 1000, height: 1000), options: [.usesLineFragmentOrigin, .usesFontLeading])
+        if longTab.frame.width > 361 || longTab.frame.height > ceil(threeLines.height) + 9
+            || longTab.frame.height < ceil(threeLines.height) {
+            failures.append("a long name was not limited to a reasonable size: \(longTab.frame.size), "
+                + "three lines \(threeLines.height)")
+        }
+        if longButton.toolTip != long || longButton.accessibilityTitle() != long {
+            failures.append("a shortened name no longer offered its whole name")
+        }
+        if let bitmap = longButton.bitmapImageRepForCachingDisplay(in: longButton.bounds) {
+            longButton.cacheDisplay(in: longButton.bounds, to: bitmap)
+            let quarter = bitmap.pixelsHigh / 4
+            for band in [0 ..< quarter, bitmap.pixelsHigh - quarter ..< bitmap.pixelsHigh] {
+                let hasText = band.contains { y in
+                    (0 ..< bitmap.pixelsWide).contains { x in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1 }
+                }
+                if !hasText { failures.append("a long name did not fill its tab's lines") }
+            }
+        } else {
+            failures.append("could not inspect the long name's drawn text")
+        }
+        sizedTabs[0].view.mouseExited(with: event)
+        return failures
+    }
+
     private static func checkAppTabGrouping() -> [String] {
         let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 900, height: 500),
                                    styleMask: .borderless, backing: .buffered, defer: false)
@@ -2665,12 +2781,17 @@ enum TabLayoutSmoke {
             let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
             pointerLocation = NSPoint(x: frame.midX, y: frame.midY)
         }
-        /// A choice is as wide as its whole name (and close button), but no wider unless the name is very short.
+        /// A choice is as wide as its whole name (and close button), but no wider unless the name is very short; a name
+        /// too long for the chooser's maximum width wraps at that width instead.
         func sizingFailure(_ title: String) -> String? {
             guard let named = choice(title), let tab = named.superview else { return "\(title) was not offered" }
             named.window?.contentView?.layoutSubtreeIfNeeded()
             let whole = named.intrinsicContentSize.width
-            if named.frame.width + 0.5 < whole || tab.frame.width > max(116, whole + 34) + 1 {
+            if whole + 34 > 360 {
+                if abs(tab.frame.width - 360) > 1 || tab.frame.height <= 30 {
+                    return "\(title) did not wrap at the maximum width: \(tab.frame)"
+                }
+            } else if named.frame.width + 0.5 < whole || tab.frame.width > max(116, whole + 34) + 1 {
                 return "\(title) was not sized to its whole name: \(named.frame.width) of \(whole) "
                     + "in \(tab.frame.width)"
             }
@@ -2944,27 +3065,19 @@ enum TabLayoutSmoke {
         let wrappedTabs = chrome.setTabs(neighbors + wrappedNames)
         chrome.layoutSubtreeIfNeeded()
         wrappedTabs[neighbors.count].view.mouseEntered(with: event)
-        if let failure = wrapFailure(wrappedNames, rows: 2 ... 2) {
+        if let failure = wrapFailure(wrappedNames, rows: 1 ... 2) {
             failures.append("multiline window names did not remain on screen: \(failure)")
         }
         for item in wrappedNames {
-            guard let button = choice(item.title), let cell = button.cell else {
+            guard let button = choice(item.title), let cell = button.cell, let tab = button.superview else {
                 failures.append("a multiline window name was not offered")
                 continue
             }
-            let textRect = cell.titleRect(forBounds: button.bounds)
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byWordWrapping
-            let required = (item.title as NSString).boundingRect(
-                with: NSSize(width: textRect.width, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: button.font!, .paragraphStyle: paragraph]
-            )
             if !cell.wraps || cell.usesSingleLineMode
                 || ![NSLineBreakMode.byWordWrapping, .byCharWrapping].contains(button.lineBreakMode)
-                || textRect.height + 1 < ceil(required.height) || button.frame.height <= 30 {
-                failures.append("a screen-wide title was truncated instead of wrapped: "
-                    + "text \(textRect), required \(required.size), button \(button.frame)")
+                || button.frame.height <= 30 || tab.frame.width > 361 {
+                failures.append("a screen-wide title did not wrap within the chooser's maximum width: "
+                    + "button \(button.frame), tab \(tab.frame)")
             }
             if let bitmap = button.bitmapImageRepForCachingDisplay(in: button.bounds) {
                 button.cacheDisplay(in: button.bounds, to: bitmap)
@@ -3304,7 +3417,7 @@ enum TabLayoutSmoke {
         if CommandLine.arguments.contains("--tab-title-only") {
             let failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes() + checkCloseSlotsAndWrapping()
                 + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings() + checkTabAppColors()
-                + checkAppTabGrouping()
+                + checkAppTabGrouping() + checkAppTabRecentWindowAndChoiceSize()
             for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
             if failures.isEmpty {
                 print("PASS: adaptive title prefixes, fades, hover/active close modes, stable tab slots, "

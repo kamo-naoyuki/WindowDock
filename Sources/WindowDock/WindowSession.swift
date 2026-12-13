@@ -86,6 +86,8 @@ final class WindowSession {
     private(set) var pinnedCells: Set<Int> = []
     private var lastUnpinnedCell = 0
     private var previousSelectedID: UUID?
+    /// When each tab entry was last selected, so an app's grouped icon can bring back its most recently used window.
+    private var tabUses = TabUseHistory<UUID>()
     private var pinnedTabIDs: Set<UUID> = []
     var newTabInsertionPosition = NewTabInsertionPosition.end
     /// The gap the panes leave between them, matching the workspace's grid view.
@@ -268,6 +270,9 @@ final class WindowSession {
     var canSelectPreviousUsedTab: Bool {
         previousSelectedID.map { $0 != selectedID && tabIDs.contains($0) } ?? false
     }
+
+    /// A stamp of when the tab entry was last selected; later stamps are more recent. Nil if it never was.
+    func lastUse(ofTabEntry id: UUID) -> Int? { tabUses.lastUse(of: id) }
 
     var tabSwitchCell: Int? {
         guard !cells.isEmpty else { return nil }
@@ -1413,6 +1418,9 @@ final class WindowSession {
                 paneGroups[entry] == nil ? [entry] : tabIDs.filter(groupMembers(entry).contains)
             }
         }
+        // Every selection change ends here, however it happened.
+        tabUses.keep(only: Set(tabIDs).union(paneGroups.keys))
+        if let entry = selectedTabEntry { tabUses.recordUse(entry) }
         onChange?()
     }
 

@@ -430,7 +430,7 @@ final class WorkspaceTabButtonCell: NSButtonCell {
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
         let title = titleForDrawing(title)
         if lineBreakMode == .byWordWrapping || lineBreakMode == .byCharWrapping {
-            return super.drawTitle(title, withFrame: frame, in: controlView)
+            return drawWrappedTitle(title, in: frame, controlView: controlView)
         }
         guard !combinedWindows.isEmpty, title.length > 0,
               title.string == CombinedTabTitle.joined(combinedWindows.map(\.name))
@@ -473,6 +473,24 @@ final class WorkspaceTabButtonCell: NSButtonCell {
             _ = drawName(names[index], in: slot(widths[index]), controlView: controlView)
         }
         return NSRect(x: frame.minX, y: frame.minY, width: min(frame.width, x - frame.minX), height: frame.height)
+    }
+
+    /// Fills as many lines as the button is tall, centered, ending the last one with an ellipsis if the name needs more.
+    private func drawWrappedTitle(_ title: NSAttributedString, in frame: NSRect, controlView: NSView) -> NSRect {
+        let text = NSMutableAttributedString(attributedString: title)
+        let style = (title.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
+            .mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+        style.lineBreakMode = lineBreakMode
+        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        let measuring: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let needed = ceil(text.boundingRect(
+            with: NSSize(width: frame.width, height: .greatestFiniteMagnitude), options: measuring
+        ).height)
+        let available = controlView.bounds.insetBy(dx: 0, dy: 2)
+        let height = min(needed, available.height)
+        let rect = NSRect(x: frame.minX, y: available.midY - height / 2, width: frame.width, height: height)
+        text.draw(with: rect, options: measuring.union(.truncatesLastVisibleLine), context: nil)
+        return rect
     }
 
     private func drawSingleTitle(_ title: NSAttributedString, in frame: NSRect, controlView: NSView) -> NSRect {

@@ -371,6 +371,9 @@ private let translations: [String: [String]] = [
     "まとめタブ、%d個": [
         "%d combined tabs", "%d 个组合标签页", "결합된 탭 %d개", "%d pestañas combinadas",
     ],
+    "アイコンのクリックで開きます": [
+        "Opens when you click the icon", "点击图标时打开", "아이콘을 클릭하면 열림", "Se abre al hacer clic en el icono",
+    ],
     "タブのアイコンを薄くしてウィンドウ名と重ねる（名前を長く表示する）": [
         "Fade Tab Icons Behind Window Names (Show Longer Names)", "将标签页图标淡化并叠在窗口名称下（显示更长的名称）",
         "탭 아이콘을 흐리게 창 이름 뒤에 겹치기(이름을 더 길게 표시)",
