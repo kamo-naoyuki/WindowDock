@@ -39,6 +39,16 @@ final class GroupedTabChoiceTests: XCTestCase {
         XCTAssertEqual(GroupedTabChoice.representative(of: selected), "selected")
     }
 
+    func testWindowsInCombinedTabsAreNeverChosenEvenIfMostRecentlyUsedOrSelected() {
+        let tabs = [
+            Tab(id: "older", selected: false, displayed: false, lastUse: 2),
+            Tab(id: "combined", selected: true, displayed: true, lastUse: 8, available: false),
+            Tab(id: "newer", selected: false, displayed: false, lastUse: 5),
+        ]
+        XCTAssertEqual(GroupedTabChoice.representative(of: tabs), "newer")
+        XCTAssertNil(GroupedTabChoice.representative(of: [tabs[1]]))
+    }
+
     func testTabsNeverUsedFallBackToTabOrder() {
         let tabs = ["a", "b"].map { Tab(id: $0, selected: false, displayed: false, lastUse: nil) }
         XCTAssertEqual(GroupedTabChoice.representative(of: tabs), "a")

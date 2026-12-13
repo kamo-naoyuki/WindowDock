@@ -912,7 +912,30 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             onOtherSpace: members.contains(where: session.windowsOnOtherSpaces.contains),
             paneGroup: true,
             combinedWindows: members.indices
-                .map { (names[$0], session.managedByID[members[$0]]?.candidate.application.icon) }
+                .map { (names[$0], session.managedByID[members[$0]]?.candidate.application.icon) },
+            combinedMembers: members.map(combinedMemberItem)
+        )
+    }
+
+    private func combinedMemberItem(_ id: UUID) -> WorkspaceTabItem {
+        let candidate = session.managedByID[id]?.candidate
+        let title = tabTitle(id)
+        let playingAudio = candidate.map(isPlayingAudio) ?? false
+        let onOtherSpace = session.windowsOnOtherSpaces.contains(id)
+        return WorkspaceTabItem(
+            id: id,
+            title: title,
+            toolTip: (session.managedByID[id]?.tabLabel ?? title) + " · " + L("まとめたタブにあります")
+                + (playingAudio ? " · " + L("音声を再生中") : "")
+                + (onOtherSpace ? " · " + L("別のデスクトップにあります") : ""),
+            icon: candidate?.application.icon,
+            selected: false,
+            hasManagedWindow: candidate != nil,
+            applicationID: candidate?.applicationID,
+            playingAudio: playingAudio,
+            onOtherSpace: onOtherSpace,
+            lastUse: session.lastUse(ofTabEntry: id),
+            inCombinedTab: true
         )
     }
 

@@ -1265,6 +1265,127 @@ enum WindowSessionSmoke {
         return failures
     }
 
+    /// With app grouping, a combined tab's windows stay in their app's chooser, dimmed and unavailable, and the app's
+    /// icon opens another of its windows even when a combined one was used last.
+    static func runCombinedTabAppChooserChecks() -> [String] {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
+            return ["combined app chooser fixture needs the Dock for an application with a bundle identifier"]
+        }
+        let model = Model(windowCount: 4)
+        let controller = WorkspaceController(name: "Combined app chooser", access: access(for: model))
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView else {
+            return ["combined app chooser fixture could not find its chrome"]
+        }
+        defer {
+            chrome.dismissAppTabChooser()
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        let window = controller.window
+        window.setFrame(NSRect(x: 120, y: 140, width: 900, height: 600), display: false)
+        window.orderFrontRegardless()
+        var pointer = NSPoint.zero
+        chrome.tabPointerLocation = { pointer }
+        func pump(_ seconds: TimeInterval) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+        }
+        controller.session.add(model.windows.indices.map {
+            WindowCandidate(element: model.windows[$0].element, application: dock, title: "Pane \($0)")
+        })
+        let ids = controller.session.windows.map(\.id)
+        controller.session.select(ids[3])
+        controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        controller.session.moveWindow(ids[1], toCell: 1)
+        controller.session.moveWindow(ids[0], toCell: 0)
+        controller.session.select(ids[0])
+        guard let combined = controller.session.combineVisiblePanes(),
+              controller.session.groupMembers(combined) == [ids[0], ids[1]],
+              let combinedUse = controller.session.lastUse(ofTabEntry: ids[0]),
+              let looseUse = controller.session.lastUse(ofTabEntry: ids[3]), combinedUse > looseUse
+        else { return ["the fixture could not combine the most recently used window"] }
+        controller.setGroupsTabsByApp(true)
+        chrome.layoutSubtreeIfNeeded()
+        let tabs = zip(controller.session.tabEntries, chrome.tabs.arrangedSubviews.compactMap {
+            $0 as? WorkspaceTabGroup
+        })
+        guard let iconTab = tabs.first(where: { !$0.1.isHidden && !controller.session.isPaneGroup($0.0) }),
+              let iconButton = iconTab.1.arrangedSubviews.first as? NSButton
+        else { return ["the app's windows had no icon tab beside the combined tab"] }
+        let (iconID, icon) = iconTab
+        var failures: [String] = []
+        if iconID != ids[3] {
+            failures.append("the app's icon did not stand for its most recently used window outside the combined tab")
+        }
+        icon.mouseEntered(with: NSEvent.mouseEvent(
+            with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 0, pressure: 0
+        )!)
+        func buttons(in view: NSView) -> [WorkspaceTabButton] {
+            let children = view.subviews.flatMap(buttons(in:))
+            return (view as? WorkspaceTabButton).map { [$0] + children } ?? children
+        }
+        let choices = Dictionary(
+            NSApp.windows.filter { $0 !== window && $0.isVisible }.compactMap(\.contentView).flatMap(buttons(in:))
+                .compactMap { button in (button.cell?.representedObject as? UUID).map { ($0, button) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        guard chrome.isAppTabChooserShown, Set(choices.keys) == Set(ids) else {
+            return failures + ["the app's chooser did not list its combined windows as well: "
+                + "\(choices.keys.compactMap(ids.firstIndex(of:)).sorted())"]
+        }
+        for id in ids {
+            guard let choice = choices[id], let view = choice.superview as? WorkspaceTabGroup else { continue }
+            let combinedWindow = id == ids[0] || id == ids[1]
+            let marked = view.subviews.contains { $0 is ApplicationTabChooser.IconTargetMarker }
+            if choice.isEnabled == combinedWindow || (view.alphaValue < 1) != combinedWindow
+                || choice.toolTip?.contains(L("まとめたタブにあります")) != combinedWindow || marked != (id == ids[3])
+            {
+                failures.append("Pane \(ids.firstIndex(of: id) ?? -1) was not shown as "
+                    + (combinedWindow ? "an unavailable window of the combined tab" : "an available window")
+                    + ": enabled \(choice.isEnabled), alpha \(view.alphaValue), marked \(marked), "
+                    + "help \(choice.toolTip ?? "")")
+            }
+        }
+        guard let combinedChoice = choices[ids[0]], let combinedView = combinedChoice.superview as? WorkspaceTabGroup,
+              let looseView = choices[ids[2]]?.superview as? WorkspaceTabGroup,
+              let combinedWindow = combinedView.window, let looseWindow = looseView.window
+        else { return failures + ["the chooser's windows had no tab views"] }
+        func center(_ view: NSView, in window: NSWindow) -> NSPoint {
+            let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
+            return NSPoint(x: frame.midX, y: frame.midY)
+        }
+        pointer = center(combinedView, in: combinedWindow)
+        combinedView.mouseEntered(with: NSEvent.mouseEvent(
+            with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: combinedWindow.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0
+        )!)
+        pump(0.3)
+        if combinedView.isHovered || chrome.isPointerOverTab(ids[0], at: pointer) {
+            failures.append("hovering a combined window in the chooser highlighted it")
+        }
+        let rightClick = NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: combinedWindow.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        )!
+        if combinedChoice.menu(for: rightClick) != nil || combinedView.onSpringLoad != nil {
+            failures.append("a combined window in the chooser could still be opened from its menu or by a drag")
+        }
+        pointer = center(looseView, in: looseWindow)
+        pump(0.3)
+        if !looseView.isHovered {
+            failures.append("hovering an available window in the chooser did not highlight it")
+        }
+        chrome.dismissAppTabChooser()
+        if let action = iconButton.action {
+            NSApp.sendAction(action, to: iconButton.target, from: iconButton)
+        }
+        if controller.session.selectedID != ids[3] || controller.session.activeGroupID != nil {
+            failures.append("clicking the app's icon did not open its window outside the combined tab")
+        }
+        return failures
+    }
+
     static func runTabSelectionFeedbackChecks() -> [String] {
         var failures: [String] = []
         for autoHide in [false, true] {
@@ -8691,6 +8812,7 @@ enum WindowSessionSmoke {
         failures += runPanePinChecks()
         failures += runPaneGroupChecks()
         failures += runPaneGroupUIChecks()
+        failures += runCombinedTabAppChooserChecks()
         failures += runTabSelectionFeedbackChecks()
         failures += runNestedPaneUIChecks()
         failures += runNestedPaneLimitChecks()

@@ -185,18 +185,18 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
             && lhs.icon == rhs.icon && lhs.playingAudio == rhs.playingAudio && lhs.onOtherSpace == rhs.onOtherSpace
             && lhs.shortcutNumber == rhs.shortcutNumber && lhs.pinned == rhs.pinned && lhs.displayed == rhs.displayed
             && lhs.tabSwitchTarget == rhs.tabSwitchTarget && lhs.paneGroup == rhs.paneGroup
+            && lhs.inCombinedTab == rhs.inCombinedTab
             && lhs.combinedWindows.elementsEqual(rhs.combinedWindows, by: { $0.name == $1.name && $0.icon == $1.icon })
     }
 
+    /// The available window under the pointer; windows of combined tabs are listed but can't be hovered or chosen.
     func choiceID(at point: NSPoint) -> UUID? {
         guard isShown, let window = content.window else { return nil }
         let local = window.convertPoint(fromScreen: point)
         return choices.first {
             let view = $0.view
-            return view.window === window && view.bounds.intersection(view.visibleRect).contains(view.convert(
-                local,
-                from: nil
-            ))
+            return $0.available && view.window === window
+                && view.bounds.intersection(view.visibleRect).contains(view.convert(local, from: nil))
         }?.id
     }
 
@@ -265,6 +265,8 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
 
         let id: UUID
         let selected: Bool
+        /// False for a window of a combined tab: it is shown dimmed and opens only with its combined tab.
+        let available: Bool
         let view: WorkspaceTabGroup
         private let select: WorkspaceTabButton
         private let close = WorkspaceChromeView.makeTabCloseButton()
@@ -278,8 +280,10 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
         init(_ item: WorkspaceTabItem, chooser: ApplicationTabChooser, closeTitle: String, opensFromIcon: Bool) {
             id = item.id
             selected = item.selected
+            available = !item.inCombinedTab
             select = WorkspaceTabButton(title: item.title, target: chooser, action: #selector(chooser.selectWindow(_:)))
             select.cell?.representedObject = item.id
+            select.isEnabled = available
             select.isBordered = false
             select.lineBreakMode = .byWordWrapping
             select.cell?.wraps = true
@@ -320,15 +324,20 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
             select.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             select.setContentHuggingPriority(.defaultLow, for: .horizontal)
             select.heightAnchor.constraint(equalTo: view.heightAnchor).isActive = true
-            select.makeContextMenu = { [weak chooser] in
-                guard let chooser else { return NSMenu() }
-                chooser.setHovered(nil)
-                return chooser.makeContextMenu(item.id)
-            }
             view.onScrollWheel = { [weak chooser] event in chooser?.onScrollWheel(event, item.id) == true }
-            view.onSpringLoad = { [weak chooser] in
-                chooser?.close()
-                chooser?.onSelect(item.id)
+            if available {
+                select.makeContextMenu = { [weak chooser] in
+                    guard let chooser else { return NSMenu() }
+                    chooser.setHovered(nil)
+                    return chooser.makeContextMenu(item.id)
+                }
+                view.onSpringLoad = { [weak chooser] in
+                    chooser?.close()
+                    chooser?.onSelect(item.id)
+                }
+            } else {
+                view.highlightsOnHover = false
+                view.alphaValue = 0.45
             }
             close.target = chooser
             close.action = #selector(chooser.removeWindow(_:))
@@ -374,7 +383,7 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
 
         func update(hovered: Bool, closeOnActiveTab: Bool) {
             view.setHoveredAppearance(hovered)
-            close.isHidden = !(closeOnActiveTab ? selected : hovered)
+            close.isHidden = !available || !(closeOnActiveTab ? selected : hovered)
         }
     }
 

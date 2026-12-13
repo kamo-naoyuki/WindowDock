@@ -539,6 +539,9 @@ private let translations: [String: [String]] = [
     ],
     "タブのまとめを解除": ["Ungroup Tab", "取消合并标签页", "탭 묶음 해제", "Desagrupar pestaña"],
     "まとめたタブ": ["Combined Tab", "合并的标签页", "합친 탭", "Pestaña combinada"],
+    "まとめたタブにあります": [
+        "In a combined tab", "在合并的标签页中", "합친 탭에 있음", "En una pestaña combinada",
+    ],
     "ペインの配置を変更できませんでした。": [
         "Could not change the pane layout.", "无法更改窗格布局。",
         "패널 배치를 변경하지 못했습니다.", "No se pudo cambiar la disposición de los paneles.",

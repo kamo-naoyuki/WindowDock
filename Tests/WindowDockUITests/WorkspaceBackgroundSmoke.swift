@@ -201,6 +201,7 @@ enum WorkspaceBackgroundSmoke {
                 failures = WindowSessionSmoke.runPaneGroupChecks() + WindowSessionSmoke.runPaneGroupParkingChecks()
                     + WindowSessionSmoke.runSinglePaneGroupDissolveChecks()
                     + WindowSessionSmoke.runPaneGroupUIChecks()
+                    + WindowSessionSmoke.runCombinedTabAppChooserChecks()
             } else if windowFollowOnly {
                 failures = WindowSessionSmoke.runManagedWindowFollowChecks()
                     + WindowSessionSmoke.runManagedWindowSettledFollowChecks()

@@ -516,6 +516,10 @@ struct WorkspaceTabItem {
     var paneGroup = false
     /// The windows of a combined tab, each shown as its icon and a name shortened to keep every window visible.
     var combinedWindows: [(name: String, icon: NSImage?)] = []
+    /// A window of a combined tab, listed dimmed in its application's chooser: it opens only with its combined tab.
+    var inCombinedTab = false
+    /// A combined tab's windows as their applications' choosers list them.
+    var combinedMembers: [WorkspaceTabItem] = []
 
     var iconGroup: WorkspaceTabIconGroup? {
         guard !tabPinned else { return nil }
@@ -2950,16 +2954,20 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     }
 
     private func refreshApplicationTabGroups() {
-        let applicationItems = tabSizing.compactMap { tab -> (WorkspaceTabIconGroup, WorkspaceTabItem)? in
-            guard groupsTabsByApp, let item = tabItems[tab.id], let group = item.iconGroup
-            else { return nil }
-            return (group, item)
+        let items = groupsTabsByApp ? tabSizing.compactMap { tabItems[$0.id] } : []
+        var groups = Dictionary(grouping: items.compactMap { item in item.iconGroup.map { ($0, item) } }, by: \.0)
+            .mapValues { $0.map(\.1) }
+        // A combined tab's windows stay listed with their applications' other windows, but can't be chosen there.
+        for member in items.filter(\.paneGroup).flatMap(\.combinedMembers) {
+            guard let application = member.applicationID else { continue }
+            groups[.application(application)]?.append(member)
         }
-        groupedApplicationTabs = Dictionary(grouping: applicationItems, by: \.0).mapValues { $0.map(\.1) }
+        groupedApplicationTabs = groups
         var hidden = Set<UUID>()
         for items in groupedApplicationTabs.values {
             guard let representative = GroupedTabChoice.representative(of: items.map {
-                GroupedTabChoice.Tab(id: $0.id, selected: $0.selected, displayed: $0.displayed, lastUse: $0.lastUse)
+                GroupedTabChoice.Tab(id: $0.id, selected: $0.selected, displayed: $0.displayed, lastUse: $0.lastUse,
+                                     available: !$0.inCombinedTab)
             }) else { continue }
             hidden.formUnion(items.lazy.map(\.id).filter { $0 != representative })
         }
@@ -3102,7 +3110,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         tab.pin.isHidden = !showsPin
         tab.pin.toolTip = L("固定中")
         tab.pin.setAccessibilityLabel(L("固定中"))
-        select.showsAudioIndicator = appTabs?.contains(where: \.playingAudio) ?? item.playingAudio
+        select.showsAudioIndicator = appTabs?.contains { $0.playingAudio && !$0.inCombinedTab } ?? item.playingAudio
         tab.view.configureStatus(for: item)
     }
 

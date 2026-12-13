@@ -148,6 +148,8 @@ final class WorkspaceTabCloseButton: NSButton {
 
 final class WorkspaceTabGroup: NSStackView {
     var showsTitleHelp = true
+    /// False for a chooser's unavailable window, which the pointer doesn't highlight.
+    var highlightsOnHover = true
     var isFloating = false {
         didSet { if isFloating, hovered { clearHover() } }
     }
@@ -217,7 +219,7 @@ final class WorkspaceTabGroup: NSStackView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        if !isFloating {
+        if !isFloating, highlightsOnHover {
             hovered = true
             if showsTitleHelp { TabTitleHelp.shared.begin(for: self) }
             onHover?(true)

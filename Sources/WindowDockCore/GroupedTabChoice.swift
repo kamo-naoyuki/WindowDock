@@ -27,18 +27,22 @@ public enum GroupedTabChoice {
         public let selected: Bool
         public let displayed: Bool
         public let lastUse: Int?
+        /// False for a window inside a combined tab: the chooser lists it, but it opens only with its combined tab.
+        public let available: Bool
 
-        public init(id: ID, selected: Bool, displayed: Bool, lastUse: Int?) {
+        public init(id: ID, selected: Bool, displayed: Bool, lastUse: Int?, available: Bool = true) {
             self.id = id
             self.selected = selected
             self.displayed = displayed
             self.lastUse = lastUse
+            self.available = available
         }
     }
 
     /// The selected tab; otherwise the most recently used tab shown in a pane, otherwise the most recently used tab.
-    /// Tabs never used count as the least recent, in tab order.
+    /// Tabs never used count as the least recent, in tab order. Unavailable tabs are never chosen.
     public static func representative<ID>(of tabs: [Tab<ID>]) -> ID? {
+        let tabs = tabs.filter(\.available)
         if let selected = tabs.first(where: \.selected) { return selected.id }
         let shown = tabs.filter(\.displayed)
         return (shown.isEmpty ? tabs : shown).enumerated().max { lhs, rhs in
