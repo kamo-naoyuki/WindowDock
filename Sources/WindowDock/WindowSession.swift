@@ -105,6 +105,7 @@ final class WindowSession {
     var groupsTabsByAppIcon = false {
         didSet { if oldValue != groupsTabsByAppIcon, keepsSameAppTabsTogether { notifyChange() } }
     }
+    /// Whether a tab's × button closes its window instead of only releasing the tab; `remove(_:)` follows it.
     var closesWindowsOnRelease = false {
         didSet { if oldValue != closesWindowsOnRelease { notifyChange() } }
     }
