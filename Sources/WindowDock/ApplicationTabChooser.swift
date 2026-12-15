@@ -25,6 +25,7 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
     private let onRemove: (UUID) -> Void
     private let onHover: (UUID, Bool) -> Void
     private let makeContextMenu: (UUID) -> NSMenu
+    private let configureDrag: (WorkspaceTabButton, UUID) -> Void
     private let onScrollWheel: (NSEvent, UUID) -> Bool
     private let pointerLocation: () -> NSPoint
     var isMenuTracking = false {
@@ -44,9 +45,11 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
     var isShown: Bool { popover.isShown }
     var screenFrame: NSRect? { isShown ? content.window?.frame : nil }
 
+    /// `configureDrag` lets each available window's tab be dragged out of the chooser like a tab of the tab bar.
     init(anchorID: UUID, anchor: NSView, items: [WorkspaceTabItem], closeTitle: String, closeOnActiveTab: Bool,
          iconUnderlay: CGFloat?, onHover: @escaping (UUID, Bool) -> Void, onSelect: @escaping (UUID) -> Void,
          onRemove: @escaping (UUID) -> Void, makeContextMenu: @escaping (UUID) -> NSMenu,
+         configureDrag: @escaping (WorkspaceTabButton, UUID) -> Void,
          onScrollWheel: @escaping (NSEvent, UUID) -> Bool, pointerLocation: @escaping () -> NSPoint) {
         self.anchorID = anchorID
         self.anchor = anchor
@@ -54,6 +57,7 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
         self.onRemove = onRemove
         self.onHover = onHover
         self.makeContextMenu = makeContextMenu
+        self.configureDrag = configureDrag
         self.onScrollWheel = onScrollWheel
         self.pointerLocation = pointerLocation
         self.closeOnActiveTab = closeOnActiveTab
@@ -335,6 +339,7 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
                     chooser?.close()
                     chooser?.onSelect(item.id)
                 }
+                chooser.configureDrag(select, item.id)
             } else {
                 view.highlightsOnHover = false
                 view.alphaValue = 0.45

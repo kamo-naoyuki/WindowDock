@@ -52,9 +52,10 @@ open dist/WindowDock.app
   contents without leaving an unused blank area. A longer name wraps onto up to three lines and is shortened beyond
   that; hover over it to see the whole name. If the rows cannot all fit on screen, use
   **‹ / ›** to change pages. Hover over a name to highlight it and preview that window; the icon itself shows no thumbnail.
-  Click the name to switch, or use **×** at the tab's right edge just like on a regular tab. Windows you've moved into
-  a combined tab are still listed, grayed out; they open only with their combined tab, so clicking the icon opens one
-  of the app's other windows. Grouping is off by default.
+  Click the name to switch, or use **×** at the tab's right edge just like on a regular tab. Drag a name out of the
+  chooser to move just that window into a pane, to another workspace, or out of the workspace, as with a regular tab.
+  Windows you've moved into a combined tab are still listed, grayed out; they open only with their combined tab, so
+  clicking the icon opens one of the app's other windows. Grouping is off by default.
   Expanded tabs keep the normal speaker and status indicators and right-click commands. An app's collapsed icon
   also shows a speaker when any of its windows plays audio. Combined-layout tabs share a separate stack icon:
   hover to choose a layout, then select or release that whole layout without separating its windows by app.

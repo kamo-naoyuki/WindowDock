@@ -571,7 +571,193 @@ enum WindowSessionSmoke {
             || grouped.groupMembers(mixed) != [members[0], members[1]] {
             failures.append("same-app ordering split a combined tab containing different applications")
         }
-        return failures + checkGroupedIconDrag(otherApp: dock)
+        return failures + checkGroupedIconDrag(otherApp: dock) + checkGroupedIconMouseDrag(otherApp: dock)
+    }
+
+    /// Drags grouped app icons with queued mouse events, through the tab button's own tracking and the tab transfer,
+    /// after hovering the icon so its window chooser is open as it is for a user.
+    private static func checkGroupedIconMouseDrag(otherApp: NSRunningApplication) -> [String] {
+        let model = Model(windowCount: 3)
+        let controller = WorkspaceController(name: "App icon mouse drag", access: access(for: model))
+        let transfer = WorkspaceTabTransfer { [controller] }
+        transfer.attach(controller)
+        defer {
+            transfer.clear()
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView,
+              let screen = NSScreen.screens.first, let visible = NSScreen.main?.visibleFrame
+        else { return ["app icon mouse drag fixture could not find its tab bar or screen"] }
+        func settle(_ seconds: TimeInterval = 0.3) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02),
+                                               inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(event)
+                }
+            }
+        }
+        let session = controller.session
+        controller.window.level = .floating
+        controller.window.setFrame(NSRect(x: visible.minX + 60, y: visible.minY + 60, width: 800, height: 500),
+                                   display: true)
+        controller.window.orderFrontRegardless()
+        session.add(model.windows.indices.map {
+            WindowCandidate(element: model.windows[$0].element, application: $0 == 2 ? otherApp : .current,
+                            title: "Window \($0)")
+        })
+        let ids = session.tabIDs
+        session.keepsSameAppTabsTogether = true
+        controller.setGroupsTabsByApp(true)
+        session.select(ids[1])
+        settle()
+        func icon(for id: UUID) -> WorkspaceTabGroup? {
+            chrome.layoutSubtreeIfNeeded()
+            return chrome.tabs.arrangedSubviews.lazy.filter { !$0.isHidden }.compactMap { $0 as? WorkspaceTabGroup }
+                .first { ($0.arrangedSubviews.first as? WorkspaceTabButton).map { session.tabEntries[$0.tag] } == id }
+        }
+        func screenPoint(_ view: NSView, x: CGFloat? = nil) -> NSPoint {
+            let local = NSPoint(x: x ?? view.bounds.midX, y: view.bounds.midY)
+            return view.window!.convertPoint(toScreen: view.convert(local, to: nil))
+        }
+        // The chooser closes once the pointer has left both it and the icon, so keep the pointer on the icon.
+        var pointer = NSPoint.zero
+        chrome.tabPointerLocation = { pointer }
+        func hover(_ group: WorkspaceTabGroup) {
+            guard let button = group.arrangedSubviews.first as? WorkspaceTabButton, let window = button.window
+            else { return }
+            pointer = screenPoint(button)
+            if let entered = NSEvent.enterExitEvent(
+                with: .mouseEntered, location: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY),
+                                                              to: nil),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+            ) {
+                group.mouseEntered(with: entered)
+            }
+            settle(0.15)
+        }
+        func chooserButton(for id: UUID) -> WorkspaceTabButton? {
+            func find(_ view: NSView) -> WorkspaceTabButton? {
+                if let button = view as? WorkspaceTabButton, button.chrome == nil,
+                   button.cell?.representedObject as? UUID == id { return button }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            return NSApp.windows.lazy.filter(\.isVisible).compactMap { window in
+                (window.contentView?.superview ?? window.contentView).flatMap(find)
+            }.first
+        }
+        func mouseDrag(_ group: WorkspaceTabGroup, to end: NSPoint) -> String? {
+            guard let button = group.arrangedSubviews.first as? WorkspaceTabButton else { return "no icon button" }
+            hover(group)
+            return mouseDrag(button, to: end)
+        }
+        func mouseDrag(_ button: WorkspaceTabButton, to end: NSPoint) -> String? {
+            guard let window = button.window, let content = window.contentView?.superview ?? window.contentView
+            else { return "the dragged button is not in a window" }
+            let startInWindow = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            let start = window.convertPoint(toScreen: startInWindow)
+            guard content.hitTest(content.convert(startInWindow, from: nil)) === button
+            else { return "the dragged button was not under its own center" }
+            let steps = 8
+            let points = (1 ... steps).map { step in
+                NSPoint(x: start.x + (end.x - start.x) * CGFloat(step) / CGFloat(steps),
+                        y: start.y + (end.y - start.y) * CGFloat(step) / CGFloat(steps))
+            }
+            let queued = (points.map { (CGEventType.leftMouseDragged, $0) } + [(.leftMouseUp, end)]).compactMap {
+                CGEvent(mouseEventSource: nil, mouseType: $0.0,
+                        mouseCursorPosition: CGPoint(x: $0.1.x, y: screen.frame.maxY - $0.1.y), mouseButton: .left)
+                    .flatMap { NSEvent(cgEvent: $0) }
+            }
+            guard queued.count == steps + 1,
+                  let down = NSEvent.mouseEvent(
+                      with: .leftMouseDown, location: startInWindow, modifierFlags: [],
+                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                      context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                  )
+            else { return "could not create mouse events" }
+            queued.forEach { NSApp.postEvent($0, atStart: false) }
+            window.sendEvent(down)
+            settle()
+            return nil
+        }
+        var failures: [String] = []
+        for autoHide in [false, true] {
+            let label = autoHide ? "auto-hidden tab bar" : "tab bar"
+            session.reorderTabEntries(ids)
+            session.setGrid(WorkspaceGridSize(columns: 1, rows: 1))
+            session.select(ids[1])
+            controller.setAutoHideTabs(autoHide)
+            if autoHide { controller.revealAutoHiddenTabBarTemporarily() }
+            settle()
+            guard let appIcon = icon(for: ids[1]), let otherIcon = icon(for: ids[2]) else {
+                failures.append("\(label): app icon mouse drag fixture did not show one icon per app")
+                continue
+            }
+            if let error = mouseDrag(appIcon, to: screenPoint(otherIcon, x: otherIcon.bounds.maxX - 2)) {
+                failures.append("\(label): app icon mouse drag: \(error)")
+            } else if session.tabIDs != [ids[2], ids[0], ids[1]] {
+                failures.append("\(label): dragging a grouped app icon with the mouse did not reorder the tab bar: "
+                    + "\(session.tabIDs.compactMap(ids.firstIndex(of:)))")
+            }
+            session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+            session.select(ids[1])
+            if autoHide { controller.revealAutoHiddenTabBarTemporarily() }
+            settle()
+            guard let paneIcon = icon(for: ids[2]), chrome.gridAreas.count == 2 else {
+                failures.append("\(label): app icon pane drop fixture did not split")
+                continue
+            }
+            let pane = chrome.gridAreas[1]
+            let paneCenter = controller.window.convertPoint(
+                toScreen: pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
+            )
+            if let error = mouseDrag(paneIcon, to: paneCenter) {
+                failures.append("\(label): app icon pane drop: \(error)")
+            } else if session.cells.count != 2 || session.cells[1] != ids[2] {
+                failures.append("\(label): dropping a grouped app icon on a pane did not show its window there: "
+                    + "\(session.cells.map { $0.flatMap(ids.firstIndex(of:)) })")
+            }
+            if autoHide { controller.revealAutoHiddenTabBarTemporarily() }
+            settle()
+            guard let appGroup = icon(for: ids[0]) ?? icon(for: ids[1]),
+                  let appButton = appGroup.arrangedSubviews.first as? WorkspaceTabButton
+            else {
+                failures.append("\(label): window list fixture did not show the app's icon")
+                continue
+            }
+            let listed = session.tabEntries[appButton.tag] == ids[0] ? ids[1] : ids[0]
+            hover(appGroup)
+            guard let choice = chooserButton(for: listed) else {
+                failures.append("\(label): hovering a grouped app icon did not list its windows")
+                continue
+            }
+            if let error = mouseDrag(choice, to: paneCenter) {
+                failures.append("\(label): window list pane drop: \(error)")
+            } else if session.cells.count != 2 || session.cells[1] != listed {
+                failures.append("\(label): dropping a window from its app icon's list on a pane did not show it there: "
+                    + "\(session.cells.map { $0.flatMap(ids.firstIndex(of:)) })")
+            } else if chrome.isAppTabChooserShown {
+                failures.append("\(label): the app icon's window list stayed open after dragging a window out of it")
+            }
+        }
+        if let appGroup = icon(for: ids[0]) ?? icon(for: ids[1]) {
+            controller.revealAutoHiddenTabBarTemporarily()
+            settle()
+            hover(appGroup)
+            let frame = controller.window.frame
+            if let choice = chooserButton(for: ids[0]) {
+                if let error = mouseDrag(choice, to: NSPoint(x: frame.maxX + 80, y: frame.midY)) {
+                    failures.append("window list outside drop: \(error)")
+                } else if session.tabIDs.contains(ids[0]) {
+                    failures.append("a window dropped outside the workspace from its app icon's list stayed in it")
+                }
+            } else {
+                failures.append("hovering a grouped app icon did not list its windows for an outside drop")
+            }
+        }
+        return failures
     }
 
     private static func checkGroupedIconDrag(otherApp: NSRunningApplication) -> [String] {

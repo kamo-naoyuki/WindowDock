@@ -2218,6 +2218,42 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         if !reordersOnly { onTabDragBegin?(source.tag, token, source) }
     }
 
+    /// A window listed under its app's icon drags like its own hidden tab: into a pane, to another workspace or out
+    /// of the workspace. Dropped on the tab bar, it stays where it was. Combined tabs only move along the bar, which
+    /// their shared icon does for them.
+    private func configureListedTabDrag(_ button: WorkspaceTabButton, for id: UUID) {
+        guard tabItems[id]?.paneGroup != true else { return }
+        button.onDragBegin = { [weak self] listed, token, anchor, image in
+            guard let self, let source = self.tabSizing.first(where: { $0.id == id })?.select else { return }
+            self.beginListedTabDrag(source: source, token: token, anchor: listed.convert(anchor, to: listed.superview),
+                                    previewImage: image)
+            listed.onDragEnd = { [weak self] board, point, cancelled in
+                self?.onTabDragEnd?(token, board, point, cancelled)
+                self?.finishTabDrag(commit: false)
+            }
+        }
+        button.onDragMove = { [weak self] board, point in
+            guard let self, let token = self.dragToken, let source = self.dragSource else { return }
+            if let route = self.onTabDragMove {
+                route(token, board, source, point)
+            } else {
+                self.updateFloatingTab(pasteboard: board, source: source, screenPoint: point)
+            }
+        }
+    }
+
+    private func beginListedTabDrag(source: NSButton, token: String, anchor: NSPoint, previewImage: NSImage) {
+        endCloseSizing()
+        endTabDrag()
+        appTabChooser?.close()
+        dragSource = source
+        dragToken = token
+        dragInitialOrder = orderedTabTags()
+        dragAnchorInGroup = anchor
+        dragPreviewImage = previewImage
+        onTabDragBegin?(source.tag, token, source)
+    }
+
     func endTabDrag(at destination: Int? = nil) {
         if let group = dragGroup, let placeholder = dragPlaceholder {
             let originalIndex =
@@ -2295,9 +2331,13 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             showIncomingTabMarker(at: screenPoint)
             return true
         }
-        guard acceptsTabDrag(pasteboard: pasteboard, source: source),
-              window != nil, let dragGroup
-        else { return false }
+        guard acceptsTabDrag(pasteboard: pasteboard, source: source), window != nil else { return false }
+        guard let dragGroup else {
+            // A window dragged out of its app icon's list has no tab of its own to move along the bar.
+            highlightPane(tabRowContains(screenPoint) ? nil : paneDropIndex(at: screenPoint, for: source))
+            showTabDragPreview(at: screenPoint)
+            return true
+        }
         highlightPane(dragReordersOnly ? nil : paneDropIndex(at: screenPoint, for: source))
         if tabRowContains(screenPoint) || dragReordersOnly {
             enterTabReorderMode()
@@ -2868,6 +2908,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                         guard let self, let tab = self.tabSizing.first(where: { $0.id == id }) else { return NSMenu() }
                         return self.tabContextMenu(for: tab.select)
                     },
+                    configureDrag: { [weak self] button, id in self?.configureListedTabDrag(button, for: id) },
                     onScrollWheel: { [weak self] event, id in self?.handleTabScrollWheel(event, over: id) == true },
                     pointerLocation: self.tabPointerLocation
                 )
