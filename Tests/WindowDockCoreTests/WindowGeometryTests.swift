@@ -34,6 +34,20 @@ final class WindowGeometryTests: XCTestCase {
         XCTAssertNil(rows(6, wrap: false).secondRow)
     }
 
+    func testTransientControlSqueezesTabsWithoutOpeningASecondRow() {
+        // Five tabs fill one 288-point row; a 26-point warning mark beside them must not change the tab bar's height.
+        let squeezed = WindowGeometry.horizontalTabRows(
+            count: 5, available: 262, chrome: 34, spacing: 2, wrap: true, transient: 26
+        )
+        XCTAssertNil(squeezed.secondRow)
+        XCTAssertEqual(squeezed.contentWidth, 22)
+        XCTAssertEqual(squeezed.viewport, 262)
+        let crowded = WindowGeometry.horizontalTabRows(
+            count: 6, available: 262, chrome: 34, spacing: 2, wrap: true, transient: 26
+        )
+        XCTAssertEqual(crowded.secondRow, 5)
+    }
+
     func testIconOnlyTabsKeepTheirWidthInsteadOfFillingTheBar() {
         let icons = WindowGeometry.horizontalTabRows(
             count: 3, available: 1000, chrome: 34, spacing: 2, wrap: false,

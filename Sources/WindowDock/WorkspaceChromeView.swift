@@ -351,6 +351,44 @@ private final class WorkspaceToolbarDragSpace: NSView {
     }
 }
 
+/// The tab bar's warning mark. Its message shows while the pointer rests on it, so a warning takes no room from the
+/// panes and never resizes the windows in them.
+final class WorkspaceNoticeMark: NSImageView {
+    static let size: CGFloat = 22
+
+    /// The warning shown on hover; nil hides the mark.
+    var message: String? {
+        didSet {
+            setAccessibilityHelp(message)
+            isHidden = message == nil
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: L("警告"))
+        contentTintColor = .systemOrange
+        imageScaling = .scaleProportionallyDown
+        setAccessibilityLabel(L("警告"))
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil
+        ))
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.size),
+            heightAnchor.constraint(equalToConstant: Self.size),
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func mouseEntered(with event: NSEvent) { TabTitleHelp.shared.begin(for: self, delay: 0) }
+    override func mouseExited(with event: NSEvent) { TabTitleHelp.shared.end(for: self) }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        TabTitleHelp.shared.end(for: self)
+    }
+}
+
 /// Draw over the native bezel without intercepting a click, tooltip, or accessibility hit on the control.
 private final class WorkspaceControlHover: NSView {
     private var hovering = false { didSet { needsDisplay = true } }
@@ -728,12 +766,11 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     var isTabPreviewVisible: Bool { tabPreviewPanel?.isVisible == true }
     var tabPreviewFrame: NSRect? { tabPreviewPanel?.frame }
     private let clippedTabDivider = NSBox()
-    private let notice = NSTextField(labelWithString: "")
-    var currentNoticeText: String? { notice.isHidden ? nil : notice.stringValue }
+    let noticeMark = WorkspaceNoticeMark()
+    var currentNoticeText: String? { noticeMark.message }
     private let empty = WorkspaceEmptyLabel(
         wrappingLabelWithString: L("別のウィンドウをここへ移動して離す\nまたは、上の ＋ から追加\n\n異なるアプリをタブで切り替えられます。")
     )
-    private var noticeHeight: NSLayoutConstraint!
     private var maximumTabWidth: NSLayoutConstraint!
     private var preferredTabWidth: NSLayoutConstraint!
     struct Tab {
@@ -1342,9 +1379,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let regularAvailableWidth = max(0, availableWidth - pinnedTotalWidth - dividerSpacing)
         let maximumContent = showsTabIconsOnly ? WindowGeometry.iconOnlyTabContentWidth
             : WindowGeometry.maximumTabContentWidth
+        // A second row would make the bar taller and resize the panes, so the warning mark only squeezes the tabs.
+        let markWidth = noticeMark.isHidden ? 0 : WorkspaceNoticeMark.size + toolbar.spacing
         let layout = WindowGeometry.horizontalTabRows(
             count: regularCount, available: regularAvailableWidth, chrome: fixedGroupWidth, spacing: tabs.spacing,
-            wrap: wrapsCrowdedTabs, maximumContent: groupsTabsByApp ? .greatestFiniteMagnitude : maximumContent
+            wrap: wrapsCrowdedTabs, maximumContent: groupsTabsByApp ? .greatestFiniteMagnitude : maximumContent,
+            transient: markWidth
         )
         setSecondRow(layout.secondRow.map { $0 + pinnedCount })
         let targetWidth = min(availableWidth, pinnedTotalWidth + dividerSpacing + layout.viewport)
@@ -1517,8 +1557,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         minimumName.priority = NSLayoutConstraint.Priority(480)
         minimumName.isActive = true
         let bar = NSStackView(views: [
-            titlebarControls, workspaceButton, tabScroll, addButton, dragSpace, combineButton, columnSelector,
-            rowSelector, permissionButton,
+            titlebarControls, workspaceButton, tabScroll, addButton, dragSpace, noticeMark, combineButton,
+            columnSelector, rowSelector, permissionButton,
         ])
         toolbar = bar
         let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -1532,6 +1572,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         for view in bar.arrangedSubviews {
             bar.setVisibilityPriority(.mustHold, for: view)
         }
+        // Holding a view reattaches and shows it.
+        noticeMark.isHidden = true
         clippedTabDivider.boxType = .separator
         clippedTabDivider.isHidden = true
         clippedTabDivider.setAccessibilityElement(false)
@@ -1551,10 +1593,6 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(updateClippedTabDivider),
                                                name: NSView.boundsDidChangeNotification, object: tabScroll.contentView)
         bar.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
-        notice.font = .systemFont(ofSize: 11)
-        notice.textColor = .labelColor
-        notice.lineBreakMode = .byTruncatingTail
-        notice.isHidden = true
         stage.wantsLayer = true
         stage.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
         stage.onActivate = { [weak self] index in self?.onActivateCell?(index) }
@@ -1576,7 +1614,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         empty.textColor = .secondaryLabelColor
         empty.translatesAutoresizingMaskIntoConstraints = false
         stage.addSubview(empty)
-        for view in [toolbarHost, notice, stage] {
+        for view in [toolbarHost, stage] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -1595,11 +1633,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             bar.topAnchor.constraint(equalTo: toolbarHost.topAnchor),
             bar.bottomAnchor.constraint(equalTo: toolbarHost.bottomAnchor),
         ]
-        noticeHeight = notice.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
-            notice.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            notice.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            noticeHeight,
             empty.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
             empty.centerYAnchor.constraint(equalTo: stage.centerYAnchor),
             empty.widthAnchor.constraint(lessThanOrEqualTo: stage.widthAnchor, constant: -24),
@@ -1638,17 +1672,11 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             ]
         }
         let handleInset = Self.autoHideHandleThickness + 1
-        let noticeTop: NSLayoutConstraint
-        if tabBarPosition == .top, !autoHideTabBar || !notice.isHidden {
-            noticeTop = notice.topAnchor.constraint(equalTo: toolbarHost.bottomAnchor, constant: 1)
-        } else {
-            noticeTop = notice.topAnchor.constraint(
-                equalTo: topAnchor, constant: tabBarPosition == .top ? handleInset : 34
-            )
-        }
+        let stageTop = tabBarPosition == .top && !autoHideTabBar
+            ? stage.topAnchor.constraint(equalTo: toolbarHost.bottomAnchor, constant: 1)
+            : stage.topAnchor.constraint(equalTo: topAnchor, constant: tabBarPosition == .top ? handleInset : 34)
         placementConstraints = host + [
-            noticeTop,
-            stage.topAnchor.constraint(equalTo: notice.bottomAnchor),
+            stageTop,
             tabBarPosition == .left && !autoHideTabBar
                 ? stage.leadingAnchor.constraint(equalTo: toolbarHost.trailingAnchor, constant: 3)
                 : stage.leadingAnchor.constraint(
@@ -3178,25 +3206,19 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         stage.layer?.backgroundColor = (hasWindows ? NSColor.clear : NSColor.controlBackgroundColor).cgColor
     }
 
+    /// Shows an attention notice as the tab bar's warning mark, keeping the panes' size. Returns true when a warning
+    /// appears or its message changes.
     @discardableResult
     func showNotice(_ message: WorkspaceNotice) -> Bool {
-        let height: CGFloat = message.needsAttention ? 22 : 0
-        let changed = noticeHeight.constant != height
-        notice.stringValue = message.text
-        notice.toolTip = message.text
-        notice.isHidden = !message.needsAttention
+        let warning = message.needsAttention ? message.text : nil
+        let changed = noticeMark.message != warning
         if changed {
-            noticeHeight.constant = height
+            noticeMark.message = warning
+            updateTabWidths()
             needsLayout = true
         }
         permissionButton.toolTip = L("権限設定\n%@", message.text)
         permissionButton.contentTintColor = message.needsAttention ? .systemOrange : .secondaryLabelColor
-        if autoHideTabBar {
-            if message.needsAttention {
-                setAutoHiddenToolbarVisible(true)
-            }
-            configurePlacement()
-        }
-        return changed
+        return changed && warning != nil
     }
 }

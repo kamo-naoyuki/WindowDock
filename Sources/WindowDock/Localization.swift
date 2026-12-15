@@ -838,6 +838,7 @@ private let translations: [String: [String]] = [
     "閉じる": ["Close", "关闭", "닫기", "Cerrar"],
     "ウィンドウを追加": ["Add Window", "添加窗口", "창 추가", "Añadir ventana"],
     "権限設定": ["Permission Settings", "权限设置", "권한 설정", "Ajustes de permisos"],
+    "警告": ["Warning", "警告", "경고", "Advertencia"],
     "別のウィンドウをここへ移動して離す\nまたは、上の ＋ から追加\n\n異なるアプリをタブで切り替えられます。": [
         "Drag another window here and release,\nor add one with + above.\n\nSwitch between different apps with tabs.",
         "将其他窗口拖到此处松开，\n或通过上方的 + 添加。\n\n可用标签页在不同应用间切换。",

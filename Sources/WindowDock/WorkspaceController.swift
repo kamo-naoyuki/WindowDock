@@ -166,7 +166,6 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
     private var hasContainedWindows = false
     private var emptyDeletionScheduled = false
-    private var noticeSyncScheduled = false
     var managedWindowMoveAction: ManagedWindowMoveAction = .returnToPane {
         didSet {
             if oldValue != managedWindowMoveAction {
@@ -2137,17 +2136,8 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     func showNotice(_ notice: WorkspaceNotice) {
-        // Panes move when the notice changes height; sync once after the last change rather than once per change.
-        // That sync only refits the panes, so it must not replace the notice with the shortcut hint.
-        guard workspace.showNotice(notice), !noticeSyncScheduled else { return }
-        noticeSyncScheduled = true
-        RunLoop.main.perform(inModes: [.common]) { [weak self] in
-            MainActor.assumeIsolated {
-                self?.noticeSyncScheduled = false
-                self?.syncIfVisible(showShortcutHint: false)
-            }
-        }
-        CFRunLoopWakeUp(CFRunLoopGetMain())
+        // The warning mark leaves the panes alone, so nothing is refitted; an auto-hidden tab bar shows it briefly.
+        if workspace.showNotice(notice) { revealAutoHiddenTabBarTemporarily() }
     }
 
     // MARK: Actions

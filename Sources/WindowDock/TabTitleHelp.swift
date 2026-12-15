@@ -5,7 +5,7 @@ import AppKit
 final class TabTitleHelp {
     static let shared = TabTitleHelp()
 
-    private weak var owner: WorkspaceTabGroup?
+    private weak var owner: NSView?
     private var timer: Timer?
     private let label = NSTextField(wrappingLabelWithString: "")
     private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
@@ -30,11 +30,12 @@ final class TabTitleHelp {
         panel.contentView = background
     }
 
-    func begin(for tab: WorkspaceTabGroup) {
+    /// Shows `tab`'s accessibility help while the pointer rests on it, after `delay` or the system tooltip delay.
+    func begin(for tab: NSView, delay: TimeInterval? = nil) {
         guard owner !== tab else { return }
         stop()
         owner = tab
-        let delay = (UserDefaults.standard.object(forKey: "NSInitialToolTipDelay") as? Double ?? 500) / 1000
+        let delay = delay ?? (UserDefaults.standard.object(forKey: "NSInitialToolTipDelay") as? Double ?? 500) / 1000
         var showAfter = ProcessInfo.processInfo.systemUptime + delay
         var anchor = NSEvent.mouseLocation
         // A tab may be hidden, covered, or stop receiving mouse events without AppKit delivering mouseExited.
@@ -62,7 +63,7 @@ final class TabTitleHelp {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    func end(for tab: WorkspaceTabGroup) {
+    func end(for tab: NSView) {
         if owner === tab { stop() }
     }
 

@@ -73,7 +73,7 @@ Write development and improvement plans in Japanese as `development/<plan-name>.
 | Model/state of a workspace: managed windows, grid cells, selection, sync/align/raise, suspend/resume, restore originals | `WindowSession.swift` |
 | All Accessibility API calls (`WindowAccess`), `WindowAccessClient` (injectable for tests), `WindowCandidate`, window scanning, window-server list, Chromium tab-strip reading (`BrowserTabSource`, injectable) | `Accessibility.swift` |
 | Workspace NSWindow (`WorkspaceWindow`), resize/drag background view, coverage | `WorkspaceBackgroundView.swift` |
-| Tab bar, grid selectors, notices, drop-target UI, tab context menu (`WorkspaceChromeView`), `WorkspaceNotice`, `WorkspaceSplitLayout` | `WorkspaceChromeView.swift` |
+| Tab bar, grid selectors, notices (an attention notice is the tab bar's ⚠︎ mark with hover text; panes never shrink for it), drop-target UI, tab context menu (`WorkspaceChromeView`), `WorkspaceNotice`, `WorkspaceSplitLayout` | `WorkspaceChromeView.swift` |
 | Tab button (including its speaker while its window plays audio), tab-move drag session, per-pane tab drop overlay | `WorkspaceTabDrag.swift` |
 | Applications playing audio, from Core Audio process objects (macOS 14.4+; notification-driven, no polling), narrowed to windows for Chromium browsers by reading their tab strips while audible; `isPlaying(_:)` drives tab speakers (`AudioPlaybackMonitor`) | `AudioPlaybackMonitor.swift` |
 | Per-application serial, latest-position-wins AX writer for live window following | `LiveWindowMover.swift` |

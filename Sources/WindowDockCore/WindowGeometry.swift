@@ -90,12 +90,13 @@ public enum WindowGeometry {
     public static let iconOnlyTabContentWidth: CGFloat = 24
 
     /// Fill one row before opening a second. Beyond two full rows, scroll both together.
+    /// `transient` is width a temporary control takes from the tabs: they shrink for it, but the rows stay the same.
     public static func horizontalTabRows(
         count: Int, available: CGFloat, chrome: CGFloat, spacing: CGFloat, wrap: Bool,
-        maximumContent: CGFloat = maximumTabContentWidth
+        maximumContent: CGFloat = maximumTabContentWidth, transient: CGFloat = 0
     ) -> (contentWidth: CGFloat, secondRow: Int?, viewport: CGFloat) {
         guard count > 0 else { return (0, nil, 0) }
-        let capacity = max(1, Int((available + spacing) / (minimumTabContentWidth + chrome + spacing)))
+        let capacity = max(1, Int((available + transient + spacing) / (minimumTabContentWidth + chrome + spacing)))
         let columns = wrap && count > capacity ? max(capacity, (count + 1) / 2) : count
         let fixed = chrome * CGFloat(columns) + spacing * CGFloat(columns - 1)
         let width = min(maximumContent, max(minimumTabContentWidth, (available - fixed) / CGFloat(columns)))

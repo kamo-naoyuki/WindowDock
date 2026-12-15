@@ -309,6 +309,67 @@ enum TabLayoutSmoke {
         return showsExpectedTip() ? "Tab title tip outlived the covered tab (detached=\(detached))" : nil
     }
 
+    /// Standalone smoke: the warning mark shows its message under the still pointer and leaves the panes' size alone.
+    @MainActor
+    private static func checkWarningMarkHoverHelp(detached: Bool) -> String? {
+        let controller = WorkspaceController(name: "Warning fixture workspace")
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView else { return "missing chrome" }
+        let host = controller.window
+        host.delegate = nil
+        defer {
+            controller.quitting = true
+            chrome.setAutoHideTabBar(false)
+            host.orderOut(nil)
+        }
+        func pump(for seconds: TimeInterval, until done: () -> Bool = { false }) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !done(), Date() < deadline {
+                if let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.02),
+                                               inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(event)
+                }
+            }
+        }
+        host.orderFrontRegardless()
+        pump(for: 0.15)
+        chrome.setAutoHideTabBar(detached)
+        chrome.layoutSubtreeIfNeeded()
+        let panes = chrome.stage.frame
+        let message = "Fixture App’s window does not fit its pane"
+        controller.showNotice(.attention(message))
+        chrome.setAutoHiddenToolbarVisible(detached)
+        let mark = chrome.noticeMark
+        guard let window = mark.window else { return "missing toolbar window" }
+        window.contentView?.layoutSubtreeIfNeeded()
+        chrome.layoutSubtreeIfNeeded()
+        if chrome.stage.frame != panes {
+            return "A warning resized the panes (detached=\(detached)): \(chrome.stage.frame) from \(panes)"
+        }
+        let center = window.convertPoint(toScreen: mark.convert(NSPoint(x: mark.bounds.midX, y: mark.bounds.midY),
+                                                                to: nil))
+        let mouse = NSEvent.mouseLocation
+        host.setFrameOrigin(NSPoint(x: host.frame.minX + mouse.x - center.x, y: host.frame.minY + mouse.y - center.y))
+        chrome.updateToolbarPanelFrame()
+        pump(for: 0.15)
+        mark.mouseEntered(with: TabBarTrackingEvent())
+        var lastTip = ""
+        func showsMessage() -> Bool {
+            NSApp.windows.contains { tip in
+                guard tip is NSPanel, tip !== window, tip.isVisible, let content = tip.contentView else { return false }
+                lastTip = PDFDocument(data: content.dataWithPDF(inside: content.bounds))?.string ?? ""
+                return lastTip.split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(message)
+            }
+        }
+        pump(for: 2.5, until: showsMessage)
+        guard showsMessage() else {
+            let hit = window.contentView?.superview?.hitTest(window.mouseLocationOutsideOfEventStream)
+            return "Warning mark showed no message (detached=\(detached), hidden=\(mark.isHiddenOrHasHiddenAncestor), hit=\(String(describing: hit)), displayed=\(lastTip))"
+        }
+        controller.showNotice(.information("Normal tab"))
+        pump(for: 0.5) { !showsMessage() }
+        return showsMessage() ? "The warning message outlived its mark (detached=\(detached))" : nil
+    }
+
     /// Standalone smoke: like the hover-help check, moves each glowing item under the still pointer in turn.
     @MainActor
     private static func checkHoverGlow(_ root: some View, size: NSSize, items names: [String],
@@ -1097,6 +1158,32 @@ enum TabLayoutSmoke {
                         "\(position): wrapping did not collapse: split=\(String(describing: chrome.tabs.secondRow)), strip=\(chrome.tabs.bounds), visible=\(chrome.tabs.visibleRect), widths=\(groups.map { $0.view.frame.width })"
                     )
             }
+        }
+        // A warning beside a full row squeezes its tabs: a second row would make the bar taller and resize the panes.
+        chrome.setTabBarPosition(.top)
+        var fullRow = 0
+        for count in 1 ... all.count {
+            items = Array(all.prefix(count))
+            render()
+            settle()
+            if chrome.tabs.secondRow != nil { break }
+            fullRow = count
+        }
+        items = Array(all.prefix(fullRow))
+        render()
+        settle()
+        let panes = chrome.stage.frame
+        chrome.showNotice(.attention("Fixture warning"))
+        settle()
+        if fullRow == 0 || chrome.tabs.secondRow != nil || chrome.stage.frame != panes || chrome.noticeMark.isHidden {
+            failures.append(
+                "a warning beside \(fullRow) tabs opened a second row or resized the panes: \(chrome.stage.frame) from \(panes)"
+            )
+        }
+        chrome.showNotice(.information("Fixture hint"))
+        settle()
+        if chrome.tabs.secondRow != nil || chrome.stage.frame != panes || !chrome.noticeMark.isHidden {
+            failures.append("clearing a warning beside a full row changed the tab rows or panes")
         }
         items = all
         for i in 0 ..< 2 {
@@ -3513,10 +3600,12 @@ enum TabLayoutSmoke {
             app.finishLaunching()
             let failures = [false, true].flatMap { detached in
                 [true, false].compactMap { checkBackgroundHoverHelp(detached: detached, workspaceName: $0) }
-            } + checkNewTabHoverGlow()
+            } + [false, true].compactMap { checkWarningMarkHoverHelp(detached: $0) } + checkNewTabHoverGlow()
             for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
             if failures.isEmpty {
-                print("PASS: visible tab and workspace help, and new tab hover glow, while another app stays active")
+                print(
+                    "PASS: visible tab, workspace and warning help, and new tab hover glow, while another app stays active"
+                )
             }
             exit(failures.isEmpty ? 0 : 1)
         }
@@ -3604,16 +3693,20 @@ enum TabLayoutSmoke {
             failures.append("tabs did not shrink as more were added")
         }
         let wideWidth = single.select.bounds.width
+        // Resizing the panes for a warning moves every managed window, which can bring the warning back and forth.
+        let normalStage = chrome.stage.frame
+        if !chrome.noticeMark.isHidden {
+            failures.append("the warning mark showed without a warning")
+        }
         _ = chrome.showNotice(.attention("Constraint warning"))
         settle()
-        let warningStageHeight = chrome.stage.frame.height
-        if chrome.showNotice(.attention("Constraint warning")) {
-            failures.append("repeating the warning changed the notice bar height")
+        if chrome.stage.frame != normalStage {
+            failures.append("a warning resized the panes: \(chrome.stage.frame) from \(normalStage)")
         }
         _ = chrome.showNotice(.information("Normal tab"))
         settle()
-        if abs(chrome.stage.frame.height - warningStageHeight - 22) > 0.5 {
-            failures.append("switching to a normal tab did not immediately remove the warning bar")
+        if chrome.stage.frame != normalStage {
+            failures.append("clearing a warning resized the panes: \(chrome.stage.frame) from \(normalStage)")
         }
         host.setFrame(NSRect(x: 100, y: 100, width: 720, height: 480), display: false)
         checkVisible("seven tabs in narrow window")

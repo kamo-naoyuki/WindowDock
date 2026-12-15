@@ -4541,10 +4541,9 @@ enum WindowSessionSmoke {
         }
         let toggleTitle = L("「%@」の新しいウィンドウを自動でこのワークスペースに追加", NSRunningApplication.current.localizedName ?? L("対象アプリ"))
         func shows(_ text: String, in controller: WorkspaceController) -> Bool {
-            func search(_ view: NSView) -> Bool {
-                (view as? NSTextField)?.stringValue == text || view.subviews.contains(where: search)
-            }
-            return controller.window.contentView.map(search) ?? false
+            guard let chrome = controller.window.contentView as? WorkspaceChromeView else { return false }
+            // A warning is the tab bar mark's hover text; every notice is also the settings button's help.
+            return chrome.currentNoticeText == text || chrome.permissionButton.toolTip == L("権限設定\n%@", text)
         }
 
         let first = makeController("Auto group")
@@ -7635,16 +7634,8 @@ enum WindowSessionSmoke {
             RunLoop.current.run(until: Date().addingTimeInterval(seconds))
         }
         func shownErrors() -> [String] {
-            var texts: [String] = []
-            var views: [NSView] = controller.window.contentView.map { [$0] } ?? []
-            while let view = views.popLast() {
-                guard !view.isHidden else { continue }
-                if let field = view as? NSTextField, field.stringValue.contains("-25202") {
-                    texts.append(field.stringValue)
-                }
-                views += view.subviews
-            }
-            return texts
+            let notice = (controller.window.contentView as? WorkspaceChromeView)?.currentNoticeText
+            return notice.map { $0.contains("-25202") ? [$0] : [] } ?? []
         }
         // The closed window is another tab, behind the one shown.
         controller.session.select(controller.session.windows[0].id)

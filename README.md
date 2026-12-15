@@ -24,6 +24,8 @@ open dist/WindowDock.app
 ## Use
 
 - **Add a window:** Drag it onto the tab bar, or click **+** and pick a window.
+- **Warnings:** When a window doesn't fit its pane or something else needs attention, an orange ⚠︎ appears in the tab
+  bar. Hover over it to read the message. Panes and windows keep their size.
 - **Rename a tab:** Right-click it and choose **Rename Tab…**. Choose **Use Window Title** to follow the window’s
   title again. Renaming a tab doesn’t change the original window’s title.
 - **Tab names and controls:** Long tab names use the **×** button’s space while it is hidden, fading narrowly at the

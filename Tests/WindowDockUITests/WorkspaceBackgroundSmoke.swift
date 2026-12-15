@@ -1820,23 +1820,24 @@ enum WorkspaceBackgroundSmoke {
             if lastGap < 0 || lastGap > 8 {
                 failures.append("compact \(size): add button is not beside the revealed last tab, gap=\(lastGap)")
             }
+            let normalFrame = chrome.stage.frame
             chrome.showNotice(.attention("Test error: accessibility permission is required"))
             chrome.layoutSubtreeIfNeeded()
-            if abs(stage.height - chrome.stage.frame.height - 22) > 0.1
-                || !chrome.subviews.contains(where: {
-                    guard let text = $0 as? NSTextField else { return false }
-                    return !text.isHidden && text.stringValue.contains("Test error:")
-                })
+            let mark = chrome.convert(chrome.noticeMark.bounds, from: chrome.noticeMark)
+            if chrome.noticeMark.isHiddenOrHasHiddenAncestor || mark.isEmpty || !chrome.bounds.contains(mark)
+                || mark.intersects(chrome.stage.frame)
+                || chrome.noticeMark.accessibilityHelp() != "Test error: accessibility permission is required"
             {
-                failures.append("compact \(size): attention message is not visibly presented")
+                failures.append("compact \(size): warning mark is not visibly presented in the tab bar")
+            }
+            if chrome.stage.frame != normalFrame {
+                failures.append("compact \(size): a warning resized the stage: \(chrome.stage.frame)")
             }
             chrome.showNotice(.information("Keyboard shortcut help"))
-            chrome.layoutSubtreeIfNeeded()
-            let attentionFrame = chrome.stage.frame
             chrome.showNotice(.attention("Test error: again"))
             chrome.showNotice(.information("Keyboard shortcut help"))
             chrome.layoutSubtreeIfNeeded()
-            if chrome.stage.frame != attentionFrame {
+            if chrome.stage.frame != normalFrame || !chrome.noticeMark.isHidden {
                 failures.append("compact \(size): notice toggling resizes the stage (sync feedback loop)")
             }
             print(
