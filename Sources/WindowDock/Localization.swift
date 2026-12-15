@@ -276,9 +276,9 @@ private let translations: [String: [String]] = [
     ],
     "ワークスペースを作成": ["Create Workspace", "创建工作区", "작업 공간 생성", "Crear espacio de trabajo"],
     "何もしない": ["Do Nothing", "不执行任何操作", "아무것도 하지 않기", "No hacer nada"],
-    "タブを解除するときにウィンドウも閉じる": [
-        "Close windows when releasing tabs", "解除标签页时同时关闭窗口", "탭을 해제할 때 창도 닫기",
-        "Cerrar las ventanas al liberar las pestañas",
+    "タブの「×」ボタンを押したとき": [
+        "When clicking a tab’s × button", "点击标签页的 × 按钮时", "탭의 × 버튼을 누를 때",
+        "Al pulsar el botón × de una pestaña",
     ],
     "Control+Tabでワークスペースのタブを切り替える": [
         "Use Control+Tab to switch workspace tabs", "使用 Control+Tab 切换工作区标签页",

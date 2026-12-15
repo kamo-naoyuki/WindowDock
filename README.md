@@ -34,7 +34,8 @@ An app built this way doesn't update itself in the background; choose **Check fo
   right edge. By default, **×** appears on the tab under the pointer. With **Settings → Show × Only on the Selected Tab**,
   it stays on the selected tab even when the pointer moves away. Pinned tabs never show **×**, and tab widths stay unchanged.
   Hover to see the full name, even when another app is active. The name disappears when the tab is no longer
-  under the pointer. You can also use the window’s own close button or the tab’s right-click menu.
+  under the pointer. You can also use the window’s own close button or the tab’s right-click menu. Clicking **×**
+  releases the tab; to close its window instead, choose **Settings → When clicking a tab’s × button → Close Window**.
 - **Similar tab names:** When a name doesn't fit, a tab shortens the longest prefix it shares with another tab
   from the same app. The prefix ends between words, so letters or digits that just happen to match inside a word
   don't count. Other tabs can have unrelated names. At least the last two characters of the prefix stay
@@ -56,8 +57,10 @@ An app built this way doesn't update itself in the background; choose **Check fo
   contents without leaving an unused blank area. A longer name wraps onto up to three lines and is shortened beyond
   that; hover over it to see the whole name. If the rows cannot all fit on screen, use
   **‹ / ›** to change pages. Hover over a name to highlight it and preview that window; the icon itself shows no thumbnail.
-  Click the name to switch, or use **×** at the tab's right edge just like on a regular tab. Drag a name out of the
-  chooser to move just that window into a pane, to another workspace, or out of the workspace, as with a regular tab.
+  Click the name to switch, or use **×** at the tab's right edge just like on a regular tab. Right-click a name for the
+  usual tab commands; there, tabs to the left or right mean that app's other windows listed before or after it. Drag a
+  name out of the chooser to move just that window into a pane, to another workspace, or out of the workspace, as with
+  a regular tab.
   Windows you've moved into a combined tab are still listed, grayed out; they open only with their combined tab, so
   clicking the icon opens one of the app's other windows. Grouping is off by default.
   Expanded tabs keep the normal speaker and status indicators and right-click commands. An app's collapsed icon
@@ -123,7 +126,8 @@ An app built this way doesn't update itself in the background; choose **Check fo
   double-click equalizing or adjust the divider width in **Settings**
 - **Combine shown panes into one tab** and return to the same split later
 - **Pin a pane** to keep it in view while switching tabs; pin tabs to the front of the tab bar
-- **Multiple workspaces:** rename, merge, move tabs between them, or drag a tab out to start a new one
+- **Multiple workspaces:** rename, merge, and move tabs between them. In **Settings**, choose whether a tab dropped
+  outside its workspace is released, closes its window, or starts a new workspace
 - **Restore workspaces and tabs** the next time you open WindowDock; choose whether to confirm, automatically restore
   matching open windows, or start with a fresh workspace in **Settings**
 - Automatically add new windows from apps you choose to a workspace and switch to their tabs; to keep them in the

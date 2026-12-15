@@ -700,9 +700,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             withTitle: L("ウィンドウを追加…"), action: #selector(showPicker), keyEquivalent: ""
         )
         setKeyEquivalent(for: addWindows, action: .addWindows)
-        let releaseTitle = isSettingEnabled(.closeOnRelease) ? L("選択中のタブのウィンドウを閉じる") : L("選択中のタブを解除")
-        let release = menu.addItem(withTitle: releaseTitle, action: #selector(removeSelected), keyEquivalent: "")
+        let release = menu.addItem(withTitle: L("選択中のタブを解除"), action: #selector(removeSelected), keyEquivalent: "")
         setKeyEquivalent(for: release, action: .releaseTab)
+        menu.addItem(withTitle: L("選択中のタブのウィンドウを閉じる"), action: #selector(closeSelectedWindow), keyEquivalent: "")
         let nextTab = menu.addItem(
             withTitle: L("次のタブ"), action: #selector(selectNextTab), keyEquivalent: ""
         )
@@ -783,7 +783,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateSettingsMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         let settings: [(Setting, String)] = [
-            (.closeOnRelease, "タブを解除するときにウィンドウも閉じる"),
             (.addWindowsByDragging, "ウィンドウをドラッグしてワークスペースに追加する"),
             (.returnFullScreenWindows, "フルスクリーンのウィンドウもペインに戻す"),
             (.deleteEmptyWorkspaces, "空になったワークスペースを自動的に削除する"),
@@ -973,8 +972,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         moveAction.submenu = moveMenu
         menu.addItem(.separator())
+        let closeButton = menu.addItem(withTitle: L("タブの「×」ボタンを押したとき"), action: nil, keyEquivalent: "")
+        let closeButtonMenu = NSMenu()
+        for (closesWindow, title) in [(false, "タブを解除"), (true, "ウィンドウを閉じる")] {
+            let item = closeButtonMenu.addItem(
+                withTitle: L(title), action: #selector(selectTabCloseButtonAction(_:)), keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = closesWindow
+            item.state = closesWindow == isSettingEnabled(.closeOnRelease) ? .on : .off
+        }
+        closeButton.submenu = closeButtonMenu
         let outsideDrop = menu.addItem(withTitle: L("タブをワークスペースの外にドロップしたとき"), action: nil, keyEquivalent: "")
         outsideDrop.submenu = tabOutsideDropSettings.menu()
+    }
+
+    @objc private func selectTabCloseButtonAction(_ sender: NSMenuItem) {
+        guard let closesWindow = sender.representedObject as? Bool else { return }
+        setSetting(.closeOnRelease, closesWindow)
     }
 
     @objc private func toggleAutomaticUpdateChecks(_ sender: NSMenuItem) {
@@ -1450,6 +1465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func newTab() { activeController?.newTab() }
     @objc private func removeSelected() { activeController?.removeSelected() }
+    @objc private func closeSelectedWindow() { activeController?.closeSelectedWindow() }
     @objc private func selectNextTab() { shortcutTarget()?.cycleTabs(1) }
     @objc private func selectPreviousTab() { shortcutTarget()?.cycleTabs(-1) }
     @objc private func selectPreviousUsedTab() { activeController?.selectPreviousUsedTab() }

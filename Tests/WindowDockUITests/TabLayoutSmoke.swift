@@ -2813,6 +2813,75 @@ enum TabLayoutSmoke {
         return failures
     }
 
+    /// In an app's chooser, a window's left and right commands reach only that app's windows listed beside it.
+    private static func checkAppTabChooserSideRelease() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 900, height: 500),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        chrome.tabPointerLocation = { .zero }
+        host.contentView = chrome
+        defer {
+            chrome.dismissAppTabChooser()
+            host.close()
+        }
+        chrome.groupsTabsByApp = true
+        host.orderFrontRegardless()
+        var failures: [String] = []
+        let items = [
+            ("Grouped first", "grouped"), ("Other first", "other"), ("Grouped middle", "grouped"),
+            ("Other last", "other"), ("Grouped last", "grouped"),
+        ].map { title, app in
+            WorkspaceTabItem(id: UUID(), title: title, selected: false, hasManagedWindow: true, applicationID: app)
+        }
+        let ids = items.map(\.id)
+        let tabs = chrome.setTabs(items)
+        for (index, tab) in tabs.enumerated() { tab.select.tag = index }
+        chrome.layoutSubtreeIfNeeded()
+        var released: [TabReleaseRequest] = []
+        chrome.onReleaseTabs = { released.append($0) }
+        let rightClick = NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        )!
+        func buttons(in view: NSView) -> [NSButton] {
+            let children = view.subviews.flatMap(buttons(in:))
+            return (view as? NSButton).map { [$0] + children } ?? children
+        }
+        func perform(_ title: String, in menu: NSMenu?) -> TabReleaseRequest? {
+            guard let item = menu?.item(withTitle: L(title)), let action = item.action else { return nil }
+            released.removeAll()
+            _ = NSApp.sendAction(action, to: item.target, from: item)
+            return released.first
+        }
+        guard let anchor = tabs.indices.first(where: {
+            !tabs[$0].view.isHidden && items[$0].applicationID == "grouped"
+        }) else { return ["the grouped app had no icon in the tab bar"] }
+        tabs[anchor].view.mouseEntered(with: TabBarTrackingEvent())
+        let chooserButtons = NSApp.windows.filter { $0 !== host && $0.isVisible }.compactMap(\.contentView)
+            .flatMap(buttons(in:))
+        guard chrome.isAppTabChooserShown, let middle = chooserButtons.first(where: { $0.title == "Grouped middle" })
+        else { return ["the app's chooser did not list its middle window"] }
+        let chooserMenu = middle.menu(for: rightClick)
+        let expectations: [(String, [UUID], Bool)] = [
+            ("右側のタブを解除", [ids[4]], false), ("左側のタブを解除", [ids[0]], false),
+            ("右側のタブのウィンドウを閉じる", [ids[4]], true), ("左側のタブのウィンドウを閉じる", [ids[0]], true),
+            ("他のタブをすべて解除", [ids[0], ids[1], ids[3], ids[4]], false),
+        ]
+        for (title, expected, closeWindows) in expectations
+            where perform(title, in: chooserMenu) != TabReleaseRequest(ids: expected, closeWindows: closeWindows)
+        {
+            failures.append("the chooser's \(title) did not target the expected windows")
+        }
+        chrome.dismissAppTabChooser()
+        // The icon's own menu in the tab bar keeps the tab bar's left and right.
+        let barMenu = tabs[anchor].select.menu(for: rightClick)
+        if perform("右側のタブを解除", in: barMenu)?.ids != Array(ids[(anchor + 1)...]) {
+            failures.append("the app icon's menu limited its right side to the app's windows")
+        }
+        return failures
+    }
+
     private static func checkAppTabGrouping() -> [String] {
         let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 900, height: 500),
                                    styleMask: .borderless, backing: .buffered, defer: false)
@@ -3527,7 +3596,7 @@ enum TabLayoutSmoke {
         if CommandLine.arguments.contains("--tab-title-only") {
             let failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes() + checkCloseSlotsAndWrapping()
                 + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings() + checkTabAppColors()
-                + checkAppTabGrouping() + checkAppTabRecentWindowAndChoiceSize()
+                + checkAppTabGrouping() + checkAppTabRecentWindowAndChoiceSize() + checkAppTabChooserSideRelease()
             for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
             if failures.isEmpty {
                 print("PASS: adaptive title prefixes, fades, hover/active close modes, stable tab slots, "
@@ -3768,13 +3837,15 @@ enum TabLayoutSmoke {
         // An open menu still targets the windows and the action it originally offered.
         chrome.clearTabs()
         chrome.appendTab(title: "New tab", selected: true)
-        for (menu, bulkClose) in [(releaseMenu, false), (closeMenu, true)] {
+        // The × button's setting doesn't change what the menu's release and close commands do.
+        for menu in [releaseMenu, closeMenu] {
             let expectations: [(String, [Int], Bool)] = [
-                ("タブを解除", [1], false), ("ウィンドウを閉じる", [1], true),
-                (bulkClose ? "他のタブのウィンドウをすべて閉じる" : "他のタブをすべて解除", [0, 2, 3], bulkClose),
-                (bulkClose ? "右側のタブのウィンドウを閉じる" : "右側のタブを解除", [2, 3], bulkClose),
-                (bulkClose ? "左側のタブのウィンドウを閉じる" : "左側のタブを解除", [0], bulkClose),
-                (bulkClose ? "すべてのタブのウィンドウを閉じる" : "すべてのタブを解除", [0, 1, 2, 3], bulkClose),
+                ("タブを解除", [1], false), ("他のタブをすべて解除", [0, 2, 3], false),
+                ("右側のタブを解除", [2, 3], false), ("左側のタブを解除", [0], false),
+                ("すべてのタブを解除", [0, 1, 2, 3], false),
+                ("ウィンドウを閉じる", [1], true), ("他のタブのウィンドウをすべて閉じる", [0, 2, 3], true),
+                ("右側のタブのウィンドウを閉じる", [2, 3], true), ("左側のタブのウィンドウを閉じる", [0], true),
+                ("すべてのタブのウィンドウを閉じる", [0, 1, 2, 3], true),
             ]
             for (title, indexes, closeWindows) in expectations {
                 guard let item = menu?.item(withTitle: L(title)), let action = item.action else {

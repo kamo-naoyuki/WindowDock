@@ -2634,7 +2634,11 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     func removeSelected() {
-        if let id = session.selectedID { session.remove(id) }
+        if let id = session.selectedID { session.remove(id, closeWindow: false) }
+    }
+
+    func closeSelectedWindow() {
+        if let id = session.selectedID { session.remove(id, closeWindow: true) }
     }
 
     @objc private func closeWorkspace() { requestClose() }

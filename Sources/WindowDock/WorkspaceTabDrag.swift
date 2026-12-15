@@ -10,12 +10,14 @@ private let workspaceTabSpringLoadedTypes: [NSPasteboard.PasteboardType] = [
 
 enum TabOutsideDropAction: String, CaseIterable {
     case release
+    case close
     case newWorkspace
     case nothing
 
     var title: String {
         switch self {
         case .release: L("タブを解除")
+        case .close: L("ウィンドウを閉じる")
         case .newWorkspace: L("ワークスペースを作成")
         case .nothing: L("何もしない")
         }
@@ -1056,9 +1058,10 @@ final class WorkspaceTabTransfer {
                 _ = destination.completeTabDrop(pasteboard: pasteboard, source: drag.button, at: point)
             } else if drag.source.session.tabIDs.contains(drag.id) {
                 hideTargets()
-                switch outsideDropAction() {
-                case .release:
-                    if drag.source.session.remove(drag.id),
+                let action = outsideDropAction()
+                switch action {
+                case .release, .close:
+                    if drag.source.session.remove(drag.id, closeWindow: action == .close),
                        !drag.source.session.tabIDs.contains(drag.id)
                     {
                         onRelease(drag.source)

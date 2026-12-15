@@ -667,6 +667,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     /// Whether a tab can be put into a pane; one whose window is on another desktop would leave the pane empty.
     var canPlaceTabInPane: ((UUID) -> Bool)?
     var onReorderTabs: (([Int]) -> Void)?
+    /// Whether a tab's × button closes its window instead of only releasing the tab.
     var closesWindowsOnRelease = false
     private var tabCloseTitle: String { closesWindowsOnRelease ? L("ウィンドウを閉じる") : L("元の位置に戻してタブから解除") }
     var onReleaseTabs: ((TabReleaseRequest) -> Void)?
@@ -2542,7 +2543,9 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         return true
     }
 
-    private func tabContextMenu(for button: NSButton) -> NSMenu {
+    /// `listed` gives the windows of an app's chooser when the menu is for one of them: its left and right are then
+    /// the app's windows listed before and after it.
+    private func tabContextMenu(for button: NSButton, listed: [UUID]? = nil) -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
         let tab = tabSizing.indices.contains(button.tag) ? tabItems[tabSizing[button.tag].id] : nil
@@ -2599,24 +2602,27 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             )
             menu.addItem(item)
         }
-        addRelease("タブを解除", own, closeWindows: false)
-        addRelease("ウィンドウを閉じる", own, closeWindows: true)
-        menu.addItem(.separator())
-        let releases: [(String, IndexSet)] = [
-            (closesWindowsOnRelease ? "他のタブのウィンドウをすべて閉じる" : "他のタブをすべて解除", all.subtracting(own)),
-            (
-                closesWindowsOnRelease ? "右側のタブのウィンドウを閉じる" : "右側のタブを解除",
-                IndexSet(integersIn: min(button.tag + 1, count) ..< count)
-            ),
-            (
-                closesWindowsOnRelease ? "左側のタブのウィンドウを閉じる" : "左側のタブを解除",
-                IndexSet(integersIn: 0 ..< min(button.tag, count))
-            ),
-            (closesWindowsOnRelease ? "すべてのタブのウィンドウを閉じる" : "すべてのタブを解除", all),
-        ]
-        for (title, indexes) in releases {
-            addRelease(title, indexes, closeWindows: closesWindowsOnRelease)
+        let others = all.subtracting(own)
+        var right = IndexSet(integersIn: min(button.tag + 1, count) ..< count)
+        var left = IndexSet(integersIn: 0 ..< min(button.tag, count))
+        if let listed, let tab, let position = listed.firstIndex(of: tab.id) {
+            func indexes(_ ids: ArraySlice<UUID>) -> IndexSet {
+                IndexSet(ids.compactMap { id in tabSizing.firstIndex { $0.id == id } })
+            }
+            right = indexes(listed[(position + 1)...])
+            left = indexes(listed[..<position])
         }
+        addRelease("タブを解除", own, closeWindows: false)
+        addRelease("他のタブをすべて解除", others, closeWindows: false)
+        addRelease("右側のタブを解除", right, closeWindows: false)
+        addRelease("左側のタブを解除", left, closeWindows: false)
+        addRelease("すべてのタブを解除", all, closeWindows: false)
+        menu.addItem(.separator())
+        addRelease("ウィンドウを閉じる", own, closeWindows: true)
+        addRelease("他のタブのウィンドウをすべて閉じる", others, closeWindows: true)
+        addRelease("右側のタブのウィンドウを閉じる", right, closeWindows: true)
+        addRelease("左側のタブのウィンドウを閉じる", left, closeWindows: true)
+        addRelease("すべてのタブのウィンドウを閉じる", all, closeWindows: true)
         return menu
     }
 
@@ -2934,7 +2940,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
                     },
                     makeContextMenu: { [weak self] id in
                         guard let self, let tab = self.tabSizing.first(where: { $0.id == id }) else { return NSMenu() }
-                        return self.tabContextMenu(for: tab.select)
+                        return self.tabContextMenu(for: tab.select, listed: self.appTabMembers(for: id)?.map(\.id))
                     },
                     configureDrag: { [weak self] button, id in self?.configureListedTabDrag(button, for: id) },
                     onScrollWheel: { [weak self] event, id in self?.handleTabScrollWheel(event, over: id) == true },

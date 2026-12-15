@@ -3718,8 +3718,8 @@ enum WindowSessionSmoke {
         let settings = TabOutsideDropSettings(defaults: defaults)
         if settings.action != .release { failures.append("outside drop did not default to release") }
         let menu = settings.menu()
-        if menu.items.count != 3 || menu.items.map(\.state) != [.on, .off, .off] {
-            failures.append("outside drop settings menu did not show three options with release selected")
+        if menu.items.count != 4 || menu.items.map(\.state) != [.on, .off, .off, .off] {
+            failures.append("outside drop settings menu did not show four options with release selected")
         }
         for (index, action) in TabOutsideDropAction.allCases.enumerated() where menu.items.indices.contains(index) {
             let item = menu.items[index]
@@ -3821,15 +3821,33 @@ enum WindowSessionSmoke {
         {
             failures.append("outside release did not restore and release the window")
         }
+        // Releasing only releases, even when the tab's × button closes windows.
         source.session.add(candidate)
         source.session.closesWindowsOnRelease = true
-        model.onClose = { _ in throw InjectedFailure() }
-        let closeID = source.session.windows[0].id
         drag()
-        if model.closeRequests != [0] || source.session.windows.map(\.id) != [closeID] || releases != 1 {
-            failures.append("outside release ignored the close setting or removed a tab whose close failed")
+        if !source.session.windows.isEmpty || releases != 2 || model.windows[0].frame != model.windows[0].originalFrame
+            || !model.closeRequests.isEmpty
+        {
+            failures.append("outside release closed the window because of the close-on-release setting")
+        }
+        source.session.add(candidate)
+        source.removeSelected()
+        if !source.session.windows.isEmpty || !model.closeRequests.isEmpty {
+            failures.append("releasing the selected tab closed its window because of the close-on-release setting")
         }
         source.session.closesWindowsOnRelease = false
+        source.session.add(candidate)
+        model.onClose = { _ in throw InjectedFailure() }
+        let closeID = source.session.windows[0].id
+        source.closeSelectedWindow()
+        if model.closeRequests != [0] || source.session.windows.map(\.id) != [closeID] {
+            failures.append("closing the selected tab's window did not ask it to close or removed a tab still open")
+        }
+        action = .close
+        drag()
+        if model.closeRequests != [0, 0] || source.session.windows.map(\.id) != [closeID] || releases != 2 {
+            failures.append("outside close did not ask the window to close or removed a tab whose close failed")
+        }
         duplicateOnCreate = false
         let panePoint = NSPoint(x: source.window.frame.midX, y: source.window.frame.midY)
         action = .nothing
@@ -3862,7 +3880,7 @@ enum WindowSessionSmoke {
             )
             action = .release
             drag(to: splitPoint)
-            if source.session.cells[1] != closeID || releases != 1 {
+            if source.session.cells[1] != closeID || releases != 2 {
                 failures.append("dropping in a split pane did not move the tab within the workspace")
             }
         } else {
@@ -3870,8 +3888,15 @@ enum WindowSessionSmoke {
         }
         source.session.setSplit(false)
         drag(to: panePoint)
-        if !source.session.windows.isEmpty || releases != 2 {
+        if !source.session.windows.isEmpty || releases != 3 {
             failures.append("dropping over the only pane did not release the tab")
+        }
+        source.session.add(candidate)
+        action = .close
+        model.onClose = { model.probeErrors[$0] = .invalidUIElement }
+        drag()
+        if !source.session.windows.isEmpty || model.closeRequests != [0, 0, 0] || releases != 4 {
+            failures.append("outside close did not close the window and remove its tab")
         }
         return failures
     }
