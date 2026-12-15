@@ -2351,15 +2351,17 @@ final class WindowSession {
 
     /// Whether a window shows a frame it had or WindowDock requested a moment ago, which a busy app reported late, rather
     /// than a move or resize by the user. Position and size are compared separately, as they can be set separately.
-    func isLateFrameRequest(_ frame: CGRect, for id: UUID) -> Bool {
+    func isLateFrameRequest(_ frame: CGRect, for id: UUID, allowingSizeRounding: Bool = true) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         let requests = (recentFrameRequests[id] ?? []).filter { now - $0.time < Self.lateFrameRequestInterval }
+        let tolerance = allowingSizeRounding ? Self.frameRoundingTolerance
+            : CGSize(width: Self.framePositionTolerance, height: Self.framePositionTolerance)
         return requests.contains {
             abs(frame.minX - $0.frame.minX) <= Self.framePositionTolerance
                 && abs(frame.minY - $0.frame.minY) <= Self.framePositionTolerance
         } && requests.contains {
-            abs(frame.width - $0.frame.width) <= Self.frameRoundingTolerance.width
-                && abs(frame.height - $0.frame.height) <= Self.frameRoundingTolerance.height
+            abs(frame.width - $0.frame.width) <= tolerance.width
+                && abs(frame.height - $0.frame.height) <= tolerance.height
         }
     }
 

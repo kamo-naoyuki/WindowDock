@@ -465,10 +465,14 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspace.onTabHover = { [weak self] id, isHovering in
             self?.updateTabPreview(for: id, isHovering: isHovering)
         }
-        workspace.stage.onGridWeightsChange = { [weak self] weights in self?.session.updateGridWeights(weights) }
+        workspace.stage.onGridWeightsChange = { [weak self] weights in
+            self?.session.updateGridWeights(weights)
+            self?.paneDividerChanged()
+        }
         workspace.stage.onCustomLayoutChange = { [weak self] layout in
             guard let self else { return }
             self.session.updatePaneProportions(layout)
+            self.paneDividerChanged()
             self.onSessionChange?(self)
         }
         workspace.onActivateCell = { [weak self] index in
@@ -1160,6 +1164,15 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspaceFrameSettleDeadline = ProcessInfo.processInfo.systemUptime + Self.workspaceFrameSettleInterval
     }
 
+    private func paneDividerChanged() {
+        // Both sides can still report intermediate frames after the first refit.
+        extendWorkspaceFrameSettling()
+        // Dragging the divider itself supersedes any window drag that was still settling.
+        guard managedWindowDrag == nil else { return }
+        settlingManagedWindowID = nil
+        releasedManagedWindowMove = nil
+    }
+
     /// The user moves, resizes or maximizes the workspace, and its windows follow it rather than the other way round.
     private func beginWorkspaceFrameInteraction() {
         pendingSpaceTransferRollback = nil
@@ -1218,6 +1231,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         guard NSEvent.pressedMouseButtons == 0 else { return windowsChangedOutsideWorkspace() }
         // The release may not have been seen yet; finishing schedules this check again.
         guard managedWindowDrag == nil else { return finishManagedWindowDrag() }
+        let settlingPaneID = session.isSplit ? settlingManagedWindowID : nil
         if let id = settlingManagedWindowID {
             settlingManagedWindowID = nil
             // Compare the resized window with its new pane, so it is fitted or its late zoom is followed.
@@ -1225,7 +1239,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         }
         if returnsFullScreenWindows, session.leaveFullScreen() {
             refitAfterLeavingFullScreen(raiseWindows: false)
-        } else if !followDisplacedWindow() {
+        } else if !followDisplacedWindow(settlingPaneID: settlingPaneID) {
             session.refitDisplacedWindows()
         }
     }
@@ -1263,7 +1277,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     /// Applies a settled move, resize or zoom of a shown window to the workspace, e.g. one that finished after the
     /// mouse was released or one the press did not reach. Returns false when nothing followed.
-    private func followDisplacedWindow() -> Bool {
+    private func followDisplacedWindow(settlingPaneID: UUID?) -> Bool {
         guard managedWindowMoveAction == .follow else { return false }
         // Frames that differ right after the workspace's own change are its windows catching up; they are refitted.
         let settling = isSettlingWorkspaceFrame
@@ -1291,15 +1305,19 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
                   let minimized = try? session.access.isMinimized(managed.candidate.element)
             else { continue }
             if minimized, followMinimizing(of: managed.candidate.element) { return true }
-            guard !minimized, !settling,
+            // While its neighbours catch up, only the dragged window can finish changing the layout.
+            let followsFrame = settlingPaneID.map { $0 == id } ?? !settling
+            guard !minimized, followsFrame,
                   let aligned = session.alignedFrame(for: id),
                   let frame = try? session.access.frame(managed.candidate.element),
                   !WindowGeometry.fits(frame, requested: aligned, tolerance: 1),
                   let geometry = paneGeometry(for: id)
             else { continue }
+            // A user can drag back near an earlier split. Only discard a precise match for the dragged window.
+            let late = session.isLateFrameRequest(frame, for: id, allowingSizeRounding: id != settlingPaneID)
             let interaction = classifyManagedWindowInteraction(
                 start: aligned, current: frame, pane: geometry.pane, workspaceContent: geometry.workspaceContent,
-                isLateFrameRequest: session.isLateFrameRequest(frame, for: id)
+                isLateFrameRequest: late
             )
             if applyManagedWindowInteraction(
                 interaction, id: id, workspaceFrame: window.frame, pane: geometry.pane,

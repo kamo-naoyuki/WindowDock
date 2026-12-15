@@ -296,17 +296,17 @@ final class WorkspaceGridView: NSView {
             else { return false }
             let pane = geometry.panes[paneIndex]
             guard let divider = geometry.dividers.first(where: { divider in
-                switch edge {
-                case .left:
-                    return divider.axis == .horizontal && abs(pane.minX - divider.frame.maxX) <= 1
-                case .right:
-                    return divider.axis == .horizontal && abs(pane.maxX - divider.frame.minX) <= 1
-                case .top:
-                    return divider.axis == .vertical && abs(pane.maxY - divider.frame.minY) <= 1
-                case .bottom:
-                    return divider.axis == .vertical && abs(pane.minY - divider.frame.maxY) <= 1
-                default:
-                    return false
+                // Independent splits can line up in different rows or columns.
+                let frame = divider.frame
+                switch divider.axis {
+                case .horizontal:
+                    guard frame.minY <= pane.midY, pane.midY <= frame.maxY else { return false }
+                    return (edge == .left && abs(pane.minX - frame.maxX) <= 1)
+                        || (edge == .right && abs(pane.maxX - frame.minX) <= 1)
+                case .vertical:
+                    guard frame.minX <= pane.midX, pane.midX <= frame.maxX else { return false }
+                    return (edge == .top && abs(pane.maxY - frame.minY) <= 1)
+                        || (edge == .bottom && abs(pane.minY - frame.maxY) <= 1)
                 }
             }), let resized = customLayout.resizing(divider, by: delta)
             else { return false }

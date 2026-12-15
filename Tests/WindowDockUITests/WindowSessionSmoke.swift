@@ -1792,12 +1792,16 @@ enum WindowSessionSmoke {
                 failures.append("splitting both columns did not show the resulting 2×2 grid")
             }
             let stage = restoredChrome.stage
-            if !stage.resizePaneBoundary(at: 0, edge: .bottom, by: 30)
+            let original = stage.areas.map(\.frame)
+            if !stage.resizePaneBoundary(at: 2, edge: .bottom, by: 30)
                 || restoredChrome.rowSelector.title != L("カスタム") || restoredChrome.columnSelector.title != L("カスタム")
             {
                 failures.append("offset row dividers did not change the displayed grid to Custom")
             }
-            if !stage.resizePaneBoundary(at: 2, edge: .bottom, by: 30) || !showsGrid(columns: 2, rows: 2) {
+            if stage.areas[0].frame != original[0] || abs(stage.areas[2].frame.height - original[2].height - 30) > 1 {
+                failures.append("resizing the top-right pane moved the aligned divider in the left column")
+            }
+            if !stage.resizePaneBoundary(at: 0, edge: .bottom, by: 30) || !showsGrid(columns: 2, rows: 2) {
                 failures.append("aligning the row dividers did not show 2×2 again")
             }
             let legacy = try JSONDecoder().decode(
@@ -6582,6 +6586,77 @@ enum WindowSessionSmoke {
                 "a resize the press did not reach did not end with each window in its pane: "
                     + "\(controller.window.frame), \(model.windows[leader].frame), \(model.windows[peer].frame)"
             )
+        }
+
+        // Drag WindowDock's divider before the app finishes its preceding resize.
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView,
+              controller.beginManagedWindowDrag(windowServerWindow: sample())
+        else { return failures + ["could not start the resize before a divider drag"] }
+        model.windows[leader].frame.size.width += 50
+        controller.finishManagedWindowDrag()
+        let stage = chrome.stage
+        let left = stage.areas[0].frame
+        let start = stage.convert(NSPoint(x: left.maxX + stage.dividerThickness / 2, y: left.midY), to: nil)
+        let end = NSPoint(x: start.x - 90, y: start.y)
+        func event(_ type: NSEvent.EventType, at location: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: location, modifierFlags: [], timestamp: 0,
+                windowNumber: controller.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            )!
+        }
+        NSApp.postEvent(event(.leftMouseDragged, at: end), atStart: false)
+        NSApp.postEvent(event(.leftMouseUp, at: end), atStart: false)
+        stage.mouseDown(with: event(.leftMouseDown, at: start))
+        controller.syncIfVisible()
+        var expectedLeft = adoptedLeader
+        expectedLeft.size.width -= 40
+        var expectedRight = dividerPeer
+        expectedRight.origin.x -= 40
+        expectedRight.size.width += 40
+        pump(0.6)
+        if !leaderFitsPane(expectedLeft) || !fits(peer, expectedRight) {
+            failures.append(
+                "settling a previous window resize undid a divider drag: "
+                    + "\(model.windows[leader].frame), expected \(expectedLeft)"
+            )
+        }
+
+        // A busy neighbour can report an intermediate size after the user releases the resized window.
+        guard controller.beginManagedWindowDrag(windowServerWindow: sample()) else {
+            return failures + ["could not start an inner-edge resize with a busy neighbour"]
+        }
+        model.windows[leader].frame.size.width += 70
+        let finalLeader = model.windows[leader].frame
+        controller.updateManagedWindowDrag(using: [sample()], mouseButtonDown: true)
+        controller.finishManagedWindowDrag()
+        let finalPeer = model.windows[peer].frame
+        // The second notification arrives after the first refit.
+        for lag in [35.0, 20.0] {
+            model.windows[peer].frame.origin.x -= lag
+            model.windows[peer].frame.size.width += lag
+            controller.windowsChangedOutsideWorkspace(model.windows[peer].element, mouseButtonDown: false)
+            pump(0.55)
+            if !leaderFitsPane(finalLeader) || !fits(peer, finalPeer) {
+                failures.append(
+                    "a neighbour's late resize pulled the divider back: "
+                        + "\(model.windows[leader].frame), expected \(finalLeader)"
+                )
+            }
+        }
+
+        // The new drag ends 5 points from an earlier divider position, not at that old request.
+        guard controller.beginManagedWindowDrag(windowServerWindow: sample()) else {
+            return failures + ["could not start the next inner-edge resize"]
+        }
+        model.windows[leader].frame.size.width -= 40
+        controller.finishManagedWindowDrag()
+        model.windows[leader].frame.size.width -= 25
+        let lateLeader = model.windows[leader].frame
+        controller.windowsChangedOutsideWorkspace(model.windows[leader].element, mouseButtonDown: false)
+        pump(0.55)
+        if !leaderFitsPane(lateLeader) {
+            failures.append("the resized window's final size was mistaken for an earlier split: "
+                + "\(model.windows[leader].frame), expected \(lateLeader)")
         }
         return failures
     }
