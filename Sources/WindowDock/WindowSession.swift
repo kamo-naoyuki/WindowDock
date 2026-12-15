@@ -516,14 +516,14 @@ final class WindowSession {
         else { return .failure(.layout) }
         if !minimumSizes.isEmpty {
             let bounds = currentTargets().values.reduce(CGRect.null) { $0.union($1) }
-            let sizes = minimums(for: result.assignments)
+            let shown = shownMinimumSizes(in: result.cells)
             guard !bounds.isNull,
-                  let minimum = split.minimumSize(sizes, dividerThickness: paneDividerThickness)
+                  let minimum = split.minimumSize(shown.panes, dividerThickness: paneDividerThickness)
             else { return .failure(.layout) }
             if minimum.width > bounds.width || minimum.height > bounds.height {
                 let ids = split.minimumSizeBlockers(
-                    in: bounds, paneMinimums: sizes, windowMinimums: minimumSizes, assignments: result.assignments,
-                    dividerThickness: paneDividerThickness
+                    in: bounds, paneMinimums: shown.panes, windowMinimums: shown.windows,
+                    assignments: shown.assignments, dividerThickness: paneDividerThickness
                 )
                 guard let apps = constraintAppNames(for: ids) else { return .failure(.layout) }
                 return .failure(.minimumSize(apps: apps))
@@ -1839,15 +1839,19 @@ final class WindowSession {
         visibleWindows.filter { $0.id != selectedID } + visibleWindows.filter { $0.id == selectedID }
     }
 
-    private func minimums(for assignments: [UUID: Int]) -> [Int: CGSize] {
-        let parked = parkedIDs
-        return windows.reduce(into: [Int: CGSize]()) { result, window in
-            guard !windowsOnOtherSpaces.contains(window.id), !parked.contains(window.id),
-                  let size = minimumSizes[window.id] else { return }
-            let cell = assignments[window.id] ?? 0
-            let previous = result[cell] ?? .zero
-            result[cell] = CGSize(width: max(previous.width, size.width), height: max(previous.height, size.height))
+    /// The minimum sizes of the windows shown in `cells`, which their panes must fit. A hidden tab doesn't hold its pane
+    /// open for the tab shown in front of it: it waits behind the panes at its own size, and its pane fits it once shown.
+    private func shownMinimumSizes(
+        in cells: [UUID?]
+    ) -> (panes: [Int: CGSize], windows: [UUID: CGSize], assignments: [UUID: Int]) {
+        var result: (panes: [Int: CGSize], windows: [UUID: CGSize], assignments: [UUID: Int]) = ([:], [:], [:])
+        for (cell, id) in cells.enumerated() {
+            guard let id, !windowsOnOtherSpaces.contains(id), let size = minimumSizes[id] else { continue }
+            result.panes[cell] = size
+            result.windows[id] = size
+            result.assignments[id] = cell
         }
+        return result
     }
 
     private func constraintAppNames(for ids: Set<UUID>) -> String? {
@@ -1882,9 +1886,12 @@ final class WindowSession {
     }
 
     /// A window's frame in `area`: its pane's, or for a parked window its own frame carried along with the workspace.
+    /// A hidden tab that can't shrink to its pane waits there at its own size, kept inside the panes.
     private func target(for id: UUID, in targets: [Int: CGRect], area: CGRect) -> CGRect? {
         if let parked = parkedFrames[id] { return WindowGeometry.remap(parked.frame, from: parked.area, to: area) }
-        return targets[assignments[id] ?? 0]
+        guard let pane = targets[assignments[id] ?? 0] else { return nil }
+        guard !cells.contains(id), let minimum = minimumSizes[id] else { return pane }
+        return WindowGeometry.frame(pane, growingTo: minimum, inside: area)
     }
 
     private func synchronize(
@@ -1929,11 +1936,12 @@ final class WindowSession {
         }
         frameWriter.waitUntilIdle(timeout: Self.frameWriteSettleTimeout)
         while true {
-            let minima = minimums(for: assignments)
-            if fitMinimumSizes?(minima) == false, isSplit {
+            let shownMinimums = shownMinimumSizes(in: cells)
+            if fitMinimumSizes?(shownMinimums.panes) == false, isSplit {
                 let blockers = paneLayout.minimumSizeBlockers(
                     in: currentTargets().values.reduce(.null) { $0.union($1) },
-                    paneMinimums: minima, windowMinimums: minimumSizes, assignments: assignments,
+                    paneMinimums: shownMinimums.panes, windowMinimums: shownMinimums.windows,
+                    assignments: shownMinimums.assignments,
                     sharedTracks: customLayout == nil ? (gridSize.columns, gridSize.rows) : nil,
                     dividerThickness: paneDividerThickness
                 )
@@ -2029,7 +2037,6 @@ final class WindowSession {
                     }
                     actualFrames[window.id] = actual
                     if !fits(actual, requested: requested) {
-                        mismatches.insert(window.id)
                         cancelConstraintRecovery(for: window.id)
                         var minimum = minimumSizes[window.id] ?? .zero
                         if actual.width > requested.width + Self.frameRoundingTolerance.width {
@@ -2040,6 +2047,15 @@ final class WindowSession {
                         }
                         minimumSizes[window.id] = minimum
                         requestedFrames.removeValue(forKey: window.id)
+                        if visibleIDs.contains(window.id) {
+                            mismatches.insert(window.id)
+                        } else if let placed = target(for: window.id, in: targets, area: area), placed != requested {
+                            // A hidden tab doesn't hold its pane open; it waits inside the panes at its own size.
+                            try align(window, to: placed)
+                            let settled = try access.frame(window.candidate.element)
+                            actualFrames[window.id] = settled
+                            if !fits(settled, requested: placed) { requestedFrames.removeValue(forKey: window.id) }
+                        }
                     }
                 } catch {
                     cancelConstraintRecovery(for: window.id)
@@ -2097,7 +2113,8 @@ final class WindowSession {
             onPresentedFrame?(selectedID.flatMap { frames[$0] })
             onPresentedFrames?(frames)
             constraintWarningIDs.formUnion(mismatches)
-            for id in actualFrames.keys where constraintWarningIDs.contains(id) {
+            // A hidden window is checked again once it is shown.
+            for id in actualFrames.keys where constraintWarningIDs.contains(id) && visibleIDs.contains(id) {
                 scheduleConstraintRecovery(for: id, fitted: !mismatches.contains(id))
             }
             if let rejectedWindows {
@@ -2391,7 +2408,7 @@ final class WindowSession {
     private func confirmConstraintRecovery(for id: UUID, wasFitted: Bool) {
         refreshSpacePlacement()
         constraintRecoveryTimers.removeValue(forKey: id)
-        guard !windowsOnOtherSpaces.contains(id), constraintWarningIDs.contains(id), !parkedIDs.contains(id),
+        guard !windowsOnOtherSpaces.contains(id), constraintWarningIDs.contains(id), cells.contains(id),
               let window = windows.first(where: { $0.id == id }),
               let target = currentTargets()[assignments[id] ?? 0]
         else { return }

@@ -225,7 +225,7 @@ enum WorkspaceBackgroundSmoke {
                 failures = WindowSessionSmoke.runEnhancedUIFrameChecks()
             } else if constraintOnly {
                 failures = WindowSessionSmoke.runConstraintNoticeChecks()
-                    + WindowSessionSmoke.runConstraintCollapseChecks()
+                    + WindowSessionSmoke.runConstraintCollapseChecks() + WindowSessionSmoke.runHiddenTabMinimumChecks()
             } else if refitOnly {
                 failures = WindowSessionSmoke.runOtherSpaceChecks() + WindowSessionSmoke
                     .runDisplacedWindowChecks() + WindowSessionSmoke

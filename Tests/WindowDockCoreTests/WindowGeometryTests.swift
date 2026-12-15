@@ -19,6 +19,29 @@ final class WindowGeometryTests: XCTestCase {
         XCTAssertEqual(WindowGeometry.remap(pane, from: .zero, to: area), pane.offsetBy(dx: 100, dy: 50))
     }
 
+    func testFrameGrowingToMinimumStaysInsideBounds() {
+        let area = CGRect(x: 100, y: 50, width: 800, height: 600)
+        let right = CGRect(x: 600, y: 350, width: 300, height: 300)
+        XCTAssertEqual(WindowGeometry.frame(right, growingTo: .zero, inside: area), right)
+        XCTAssertEqual(
+            WindowGeometry.frame(right, growingTo: CGSize(width: 500, height: 100), inside: area),
+            CGRect(x: 400, y: 350, width: 500, height: 300)
+        )
+        XCTAssertEqual(
+            WindowGeometry.frame(right, growingTo: CGSize(width: 0, height: 400), inside: area),
+            CGRect(x: 600, y: 250, width: 300, height: 400)
+        )
+        let left = CGRect(x: 100, y: 50, width: 300, height: 600)
+        XCTAssertEqual(
+            WindowGeometry.frame(left, growingTo: CGSize(width: 500, height: 0), inside: area),
+            CGRect(x: 100, y: 50, width: 500, height: 600)
+        )
+        XCTAssertEqual(
+            WindowGeometry.frame(right, growingTo: CGSize(width: 1000, height: 700), inside: area),
+            CGRect(x: 100, y: 50, width: 1000, height: 700)
+        )
+    }
+
     func testTabsShareAvailableWidthAndOnlyWrapOnOverflow() {
         func rows(_ n: Int, available: CGFloat = 288, wrap: Bool = true)
             -> (contentWidth: CGFloat, secondRow: Int?, viewport: CGFloat) {

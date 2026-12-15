@@ -209,6 +209,9 @@ public enum ManagedWindowInteractionClassifier {
 - **自己移動のループ**: WindowDock 自身の移動で通知が来る。`alignedFrames` との比較とフラグで除外する。
 - **サイズを丸めるアプリ**（Terminal、iTerm2 など）: `frameRoundingTolerance` を流用する。
 - **最小サイズ制約**: 境界の移動を拒否される。`synchronize` の既存処理（最小サイズの記録、分割の解除）に任せる。
+  ペインの最小サイズは表示中のウィンドウだけから決める（`shownMinimumSizes`）。裏のタブのウィンドウはペインより
+  大きくても、表示中のウィンドウの範囲内に収めて隠し（`WindowGeometry.frame(_:growingTo:inside:)`）、
+  境界の移動を妨げない。そのタブを表示したときにペインを最小サイズまで広げる。
 - **AXEnhancedUserInterface が有効なアプリ**: `setFrame` で位置が反映されない。既存の回避策（`WindowAccess.setFrame`）を使う。
 - **マルチディスプレイ**: 画面をまたいだドラッグでの座標変換と `visibleFrame` の取り違えに注意する。
 - **重なり順**: ドラッグ中もリーダーが最前面で、ワークスペースのウィンドウがその背後にある状態を保つ。

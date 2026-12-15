@@ -108,7 +108,8 @@ An app built this way doesn't update itself in the background; choose **Check fo
   one of its windows to a screen edge snaps the workspace too; drag that window away again to get back its earlier size.
 - **See two windows side by side:** Right-click the active tab and choose **Pane → Split Left and Right**.
   Drag the divider to resize the panes. With **When moving a window directly → Move the workspace with it**,
-  you can also drag either window’s inner edge to move the same divider.
+  you can also drag either window’s inner edge to move the same divider. A pane stops shrinking at the smallest size
+  of the window it shows; windows in background tabs don't hold it open.
 - **Windows on other desktops:** When you go to another desktop that holds some of a workspace's windows, the
   workspace appears there too with the same tabs, and its panes show the windows on that desktop. An
   overlapping-rectangles icon marks tabs whose windows are on another desktop; click one to switch to that desktop.

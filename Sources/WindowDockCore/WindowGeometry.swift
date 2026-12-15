@@ -118,6 +118,18 @@ public enum WindowGeometry {
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
+    /// Where a window that can't shrink below `minimum` waits in `frame`: at its own size, moved back inside `bounds`
+    /// where it would stick out, and against the starting edges of `bounds` when it is larger.
+    public static func frame(_ frame: CGRect, growingTo minimum: CGSize, inside bounds: CGRect) -> CGRect {
+        let size = CGSize(width: max(frame.width, minimum.width), height: max(frame.height, minimum.height))
+        guard size != frame.size, !bounds.isNull else { return frame }
+        return CGRect(
+            x: max(bounds.minX, min(frame.minX, bounds.maxX - size.width)),
+            y: max(bounds.minY, min(frame.minY, bounds.maxY - size.height)),
+            width: size.width, height: size.height
+        )
+    }
+
     // Water-fill proportional lengths around hard minimums without changing the saved ratios.
     public static func lengths(_ weights: [CGFloat], minimums: [CGFloat], available: CGFloat) -> [CGFloat] {
         guard available > 0 else { return Array(repeating: 0, count: weights.count) }

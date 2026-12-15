@@ -3211,6 +3211,97 @@ enum WindowSessionSmoke {
         return failures
     }
 
+    /// A hidden tab that can't shrink to its pane, like a PowerPoint window behind the shown tab, must not hold the pane
+    /// open: the shown tab's pane still narrows, and the hidden window waits inside the panes at its own size.
+    static func runHiddenTabMinimumChecks() -> [String] {
+        var failures: [String] = []
+        let model = Model(windowCount: 3)
+        let controller = WorkspaceController(name: "Hidden tab minimum \(UUID())", access: access(for: model))
+        defer {
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView else {
+            return ["hidden-tab minimum fixture could not find its chrome"]
+        }
+        controller.window.setFrame(NSRect(x: 200, y: 200, width: 900, height: 600), display: true)
+        controller.window.orderFrontRegardless()
+        controller.session.onMessage = { model.notices.append($0) }
+        let session = controller.session
+        session.add(model.windows.map {
+            WindowCandidate(element: $0.element, application: .current, title: "Hidden minimum probe")
+        })
+        session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        chrome.layoutSubtreeIfNeeded()
+        let ids = session.windows.map(\.id)
+        guard let hidden = ids.first(where: { session.cellIndex(for: $0) == nil }), let shown = session.cells[1],
+              let hiddenIndex = ids.firstIndex(of: hidden), let shownIndex = ids.firstIndex(of: shown)
+        else { return ["hidden-tab minimum fixture did not leave a tab hidden"] }
+        // Behind the right pane, its minimum width would stick out of the workspace.
+        session.activateCell(1)
+        session.select(hidden)
+        session.select(shown)
+        guard session.cells[1] == shown, session.cellIndex(for: hidden) == nil else {
+            return ["hidden-tab minimum fixture could not hide a tab behind the right pane"]
+        }
+        let paneWidth = chrome.gridAreas[1].frame.width
+        let minimumWidth = paneWidth + 160
+        model.windows[hiddenIndex].minimumSize.width = minimumWidth
+        model.windows[hiddenIndex].frame.size.width = minimumWidth
+        model.notices.removeAll()
+        session.realign()
+        chrome.layoutSubtreeIfNeeded()
+        if !session.isSplit || chrome.gridAreas[1].frame.width > paneWidth + 0.5 {
+            failures.append(
+                "a hidden tab's minimum width widened the pane in front of it: "
+                    + "\(paneWidth) → \(chrome.gridAreas[1].frame.width)"
+            )
+        }
+        if model.notices.contains(where: \.needsAttention) {
+            failures.append("a hidden tab that can't shrink to its pane warned: \(model.notices.map(\.text))")
+        }
+        let area = session.cells.compactMap { $0.flatMap { ids.firstIndex(of: $0) } }
+            .reduce(CGRect.null) { $0.union(model.windows[$1].frame) }
+        let hiddenFrame = model.windows[hiddenIndex].frame
+        if !area.insetBy(dx: -0.5, dy: -0.5).contains(hiddenFrame) {
+            failures.append("a hidden tab wider than its pane stuck out of the panes: \(hiddenFrame) outside \(area)")
+        }
+
+        guard chrome.stage.resizePaneBoundary(at: 1, edge: .left, by: 120) else {
+            return failures + ["hidden-tab minimum fixture could not move the divider"]
+        }
+        chrome.layoutSubtreeIfNeeded()
+        controller.syncIfVisible()
+        let narrowed = chrome.gridAreas[1].frame.width
+        if narrowed > paneWidth - 100 || model.windows[shownIndex].frame.width > narrowed + 0.5 {
+            failures.append(
+                "a hidden tab's minimum width kept the shown tab's pane from narrowing: \(paneWidth) → \(narrowed), "
+                    + "shown window \(model.windows[shownIndex].frame.width)"
+            )
+        }
+
+        session.select(hidden)
+        chrome.layoutSubtreeIfNeeded()
+        if session.cells[1] != hidden || chrome.gridAreas[1].frame.width < minimumWidth - 0.5
+            || model.windows[hiddenIndex].frame.width < minimumWidth - 0.5
+            || model.notices.contains(where: \.needsAttention)
+        {
+            failures.append(
+                "showing the constrained tab did not fit its pane to it: pane \(chrome.gridAreas[1].frame.width), "
+                    + "window \(model.windows[hiddenIndex].frame), notices \(model.notices.map(\.text))"
+            )
+        }
+        session.select(shown)
+        chrome.layoutSubtreeIfNeeded()
+        if abs(chrome.gridAreas[1].frame.width - narrowed) > 0.5 {
+            failures.append(
+                "hiding the constrained tab again did not give back the narrowed pane: "
+                    + "\(narrowed) → \(chrome.gridAreas[1].frame.width)"
+            )
+        }
+        return failures
+    }
+
     /// A split that is undone because a window doesn't fit its pane must not keep pane pins: a pinned single pane
     /// leaves no pane to switch tabs into, and every hidden tab then looked like the switch target.
     static func runConstraintCollapseChecks() -> [String] {
