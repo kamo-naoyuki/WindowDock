@@ -21,6 +21,8 @@ bash build-app.sh
 open dist/WindowDock.app
 ```
 
+An app built this way doesn't update itself in the background; choose **Check for Updates…** or rebuild to update it.
+
 ## Use
 
 - **Add a window:** Drag it onto the tab bar, or click **+** and pick a window.

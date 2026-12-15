@@ -38,8 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private var pruneResumeDate = Date.distantPast
 
+    private static let updatePolicy = LocalBuildUpdatePolicy()
     private let updater = SPUStandardUpdaterController(
-        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
+        startingUpdater: true, updaterDelegate: AppDelegate.updatePolicy, userDriverDelegate: nil
     )
     private weak var automaticallyDownloadsUpdatesMenuItem: NSMenuItem?
     private weak var launchAtLoginMenuItem: NSMenuItem?
@@ -1778,5 +1779,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         return .terminateNow
+    }
+}
+
+/// Keeps Sparkle from replacing an app built with `build-app.sh` (without `VERSION`) with the latest release.
+/// Local builds share the release's bundle identifier and preferences, so a saved "check / install automatically"
+/// setting would otherwise let a background check download the release and install it over the local build.
+/// Checking from the menu still works.
+final class LocalBuildUpdatePolicy: NSObject, SPUUpdaterDelegate {
+    static let infoKey = "WindowDockLocalBuild"
+
+    private let isLocalBuild: Bool
+
+    init(bundle: Bundle = .main) {
+        isLocalBuild = bundle.object(forInfoDictionaryKey: Self.infoKey) as? Bool == true
+    }
+
+    func updater(_: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        guard isLocalBuild, updateCheck == .updatesInBackground else { return }
+        throw NSError(domain: "WindowDock", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Local builds are not updated automatically.",
+        ])
     }
 }

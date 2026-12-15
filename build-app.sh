@@ -19,7 +19,10 @@ if [ -n "${VERSION:-}" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $VERSION" "$app/Contents/Info.plist"
 else
   # Local builds keep the placeholder version, so automatic update checks would replace them with the latest release.
-  /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" "$app/Contents/Info.plist"
+  # They share the release's preferences, where automatic checks may be on, so the app also refuses background
+  # checks when WindowDockLocalBuild is set (LocalBuildUpdatePolicy).
+  /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" \
+    -c "Add :WindowDockLocalBuild bool true" "$app/Contents/Info.plist"
 fi
 fw="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
 for item in "$fw"/XPCServices/*.xpc "$fw/Autoupdate" "$fw/Updater.app" "$app/Contents/Frameworks/Sparkle.framework"; do
