@@ -3085,6 +3085,125 @@ enum TabLayoutSmoke {
         return failures
     }
 
+    /// With the tab bar always shown, another application's window in front of the workspace's panes must not hide
+    /// the app chooser that opens from the tab bar.
+    private static func checkAppTabChooserAboveOtherApps() -> [String] {
+        // At the top of the screen, as when the workspace fills it, the chooser opens over the panes.
+        guard let visible = NSScreen.screens.first?.visibleFrame else { return ["no screen for the app chooser"] }
+        let host = WorkspaceWindow(contentRect: NSRect(x: visible.minX + 100, y: visible.maxY - 500, width: 900,
+                                                       height: 500),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        var pointer = NSPoint.zero
+        chrome.tabPointerLocation = { pointer }
+        host.contentView = chrome
+        defer {
+            chrome.dismissAppTabChooser()
+            host.close()
+        }
+        func pump(_ seconds: TimeInterval) {
+            let deadline = Date(timeIntervalSinceNow: seconds)
+            while Date() < deadline {
+                if let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.02),
+                                               inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(event)
+                }
+            }
+        }
+        chrome.groupsTabsByApp = true
+        var items = ["First", "Second"].map {
+            WorkspaceTabItem(id: UUID(), title: $0, selected: false, hasManagedWindow: true, applicationID: "covered")
+        }
+        let tabs = chrome.setTabs(items)
+        host.orderFrontRegardless()
+        chrome.layoutSubtreeIfNeeded()
+        pump(0.3)
+        guard let tab = tabs.first(where: { !$0.view.isHidden }) else { return ["the covered app had no icon"] }
+        let tabFrame = host.convertToScreen(tab.view.convert(tab.view.bounds, to: nil))
+        pointer = NSPoint(x: tabFrame.midX, y: tabFrame.midY)
+        // Another application's window over the panes, below the tab bar, like a managed window brought forward.
+        let coverFrame = NSRect(x: host.frame.minX, y: host.frame.minY, width: host.frame.width,
+                                height: tabFrame.minY - host.frame.minY - 2)
+        guard let executable = Bundle.main.executableURL else { return ["the cover helper had no executable"] }
+        let helper = Process()
+        let helperInput = Pipe()
+        let helperOutput = Pipe()
+        helper.executableURL = executable
+        helper.arguments = ["--cover-window-helper"]
+            + [coverFrame.minX, coverFrame.minY, coverFrame.width, coverFrame.height].map { "\($0)" }
+        helper.standardInput = helperInput
+        helper.standardOutput = helperOutput
+        do { try helper.run() } catch { return ["the cover helper failed to launch: \(error.localizedDescription)"] }
+        defer {
+            helper.terminate()
+            helper.waitUntilExit()
+        }
+        let ready = String(decoding: helperOutput.fileHandleForReading.availableData, as: UTF8.self)
+            .split(whereSeparator: \.isWhitespace)
+        guard ready.first == "ready", let cover = ready.dropFirst().first.flatMap({ Int($0) }) else {
+            return ["the cover helper did not show its window"]
+        }
+        // Other applications' windows, such as a running WindowDock's panels, may lie over the fixture, so compare
+        // the fixture's windows by their place in the window server's front-to-back order.
+        func stackIndex(_ number: Int) -> Int {
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            return list.firstIndex { $0[kCGWindowNumber as String] as? Int == number } ?? Int.max
+        }
+        pump(0.3)
+        if stackIndex(cover) > stackIndex(host.windowNumber) {
+            return ["the cover helper's window did not come in front of the workspace"]
+        }
+        tab.view.mouseEntered(with: TabBarTrackingEvent())
+        pump(0.3)
+        var failures: [String] = []
+        func checkFront(_ label: String) {
+            guard chrome.isAppTabChooserShown,
+                  let chooser = NSApp.windows.first(where: {
+                      $0 !== host && $0.isVisible && $0.frame.intersects(coverFrame)
+                  })
+            else {
+                failures.append("\(label): the app chooser did not open over the panes")
+                return
+            }
+            if stackIndex(chooser.windowNumber) > stackIndex(cover) {
+                failures.append("\(label): another application's window hid the app chooser (level "
+                    + "\(chooser.level.rawValue))")
+            }
+        }
+        checkFront("opening")
+        items[1].title = "Second, renamed while the chooser is open"
+        chrome.updateTabs(items)
+        pump(0.3)
+        checkFront("updating")
+        return failures
+    }
+
+    /// Child process for `checkAppTabChooserAboveOtherApps`: an inactive application's plain window.
+    @MainActor
+    private static func runCoverWindowHelper(_ app: NSApplication, arguments: [String]) {
+        let values = arguments.prefix(4).compactMap { Double($0) }
+        guard values.count == 4 else {
+            fputs("cover window helper needs x y width height\n", stderr)
+            exit(2)
+        }
+        app.setActivationPolicy(.accessory)
+        let window = NSWindow(
+            contentRect: NSRect(x: values[0], y: values[1], width: values[2], height: values[3]),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = .systemTeal
+        window.orderFrontRegardless()
+        print("ready \(window.windowNumber)")
+        fflush(stdout)
+        DispatchQueue.global().async {
+            while readLine() != nil {}
+            exit(0)
+        }
+        withExtendedLifetime(window) { app.run() }
+    }
+
     private static func checkAppTabGrouping() -> [String] {
         let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 900, height: 500),
                                    styleMask: .borderless, backing: .buffered, defer: false)
@@ -3776,6 +3895,10 @@ enum TabLayoutSmoke {
             runFileDragHelper(NSApplication.shared, arguments: Array(CommandLine.arguments[(index + 1)...]))
             return
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--cover-window-helper") {
+            runCoverWindowHelper(NSApplication.shared, arguments: Array(CommandLine.arguments[(index + 1)...]))
+            return
+        }
         let hoverOnly = CommandLine.arguments.contains("--hover-help-only")
         if hoverOnly {
             UserDefaults.standard
@@ -3800,10 +3923,11 @@ enum TabLayoutSmoke {
             let failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes() + checkCloseSlotsAndWrapping()
                 + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings() + checkTabAppColors() + checkTabPanda()
                 + checkAppTabGrouping() + checkAppTabRecentWindowAndChoiceSize() + checkAppTabChooserSideRelease()
+                + checkAppTabChooserAboveOtherApps()
             for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
             if failures.isEmpty {
                 print("PASS: adaptive title prefixes, fades, hover/active close modes, stable tab slots, "
-                    + "tab panda, app icon grouping and tab restoration, "
+                    + "tab panda, app icon grouping and tab restoration, app choosers in front of other apps' windows, "
                     + "underlaid icons with selectable opacity, hidden icons and app colors from icons or a palette")
             }
             exit(failures.isEmpty ? 0 : 1)

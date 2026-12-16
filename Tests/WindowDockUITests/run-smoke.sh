@@ -13,7 +13,8 @@
 # --tab-preview-capture-only captures real windows for tab hover previews after a resize, after opening a window and
 # from an app's expanded tabs, so it needs Screen Recording permission; its tab pointer input is injected.
 # --tab-title-only checks title fades, adaptive same-app prefixes, hover/active close buttons, stable tab slots, icons
-# underlaid beneath or hidden from names, and per-app tab colors (from icons or a palette).
+# underlaid beneath or hidden from names, and per-app tab colors (from icons or a palette). It also opens an app's
+# window chooser beneath a helper process's window to check that the chooser comes in front.
 # --tab-order-only checks optional same-app adjacency after reordering, additions, transfers and grouping.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

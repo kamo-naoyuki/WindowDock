@@ -71,6 +71,11 @@ final class ApplicationTabChooser: NSObject, NSPopoverDelegate {
         popover.delegate = self
         update(items, closeTitle: closeTitle, iconUnderlay: iconUnderlay)
         popover.show(relativeTo: anchor.bounds.intersection(anchor.visibleRect), of: anchor, preferredEdge: .maxY)
+        // The popover's window stays just above the tab bar's window. A tab bar that is always shown lies in the
+        // workspace's own window, which the panes' windows of other applications come in front of.
+        if let window = content.window, window.level.rawValue < NSWindow.Level.floating.rawValue {
+            window.level = .floating
+        }
 
         // The arrow and window margins need not send tracking-area entries, and exiting the anchor and
         // entering the popover arrive from different windows, not necessarily in that order.
