@@ -183,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Setting.underlayTabIcons.rawValue: false,
             Setting.hideTabIcons.rawValue: false,
             Setting.colorTabsByApp.rawValue: false,
+            Setting.showTabPanda.rawValue: false,
             Setting.shortenCommonTabPrefixes.rawValue: true,
             Setting.keepSameAppTabsTogether.rawValue: false,
             Setting.showCloseButtonOnActiveTab.rawValue: false,
@@ -367,6 +368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case hideTabIcons
         case groupTabsByApp
         case colorTabsByApp
+        case showTabPanda
         case shortenCommonTabPrefixes
         case keepSameAppTabsTogether
         case showCloseButtonOnActiveTab
@@ -386,7 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch self {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
                  .wrapCrowdedTabs, .showTabIconsOnly, .underlayTabIcons, .hideTabIcons, .groupTabsByApp,
-                 .colorTabsByApp,
+                 .colorTabsByApp, .showTabPanda,
                  .compactTabBar, .switchTabsOnHover,
                  .expandedWindowSearch, .showCloseButtonOnActiveTab, .keepSameAppTabsTogether: false
             case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs,
@@ -538,6 +540,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for controller in allControllers { controller.setGroupsTabsByApp(enabled) }
         case .colorTabsByApp:
             for controller in allControllers { controller.setColorsTabsByApp(enabled) }
+        case .showTabPanda:
+            for controller in allControllers { controller.setShowsTabPanda(enabled) }
         case .shortenCommonTabPrefixes:
             for controller in allControllers { controller.setShortensCommonTabPrefixes(enabled) }
         case .keepSameAppTabsTogether:
@@ -797,6 +801,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (.shortenCommonTabPrefixes, "同じアプリのタブ名の共通部分を省略する"),
             (.keepSameAppTabsTogether, "同じアプリのタブを隣り合わせにする"),
             (.colorTabsByApp, "アプリごとにタブの色を変える"),
+            (.showTabPanda, "選択中のタブにパンダを表示する"),
             (.showCloseButtonOnActiveTab, "「×」ボタンを選択中のタブにだけ表示する"),
             (.compactTabBar, "タブバーをコンパクトにする"),
             (.switchTabsOnHover, "タブにカーソルを合わせると切り替える"),
@@ -1269,6 +1274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.setHidesTabIcons(isSettingEnabled(.hideTabIcons))
         controller.setGroupsTabsByApp(isSettingEnabled(.groupTabsByApp))
         controller.setColorsTabsByApp(isSettingEnabled(.colorTabsByApp))
+        controller.setShowsTabPanda(isSettingEnabled(.showTabPanda))
         controller.setTabAppColorStyle(tabAppColorStyleSettings.style)
         controller.setShortensCommonTabPrefixes(isSettingEnabled(.shortenCommonTabPrefixes))
         controller.setShowsCloseButtonOnActiveTab(isSettingEnabled(.showCloseButtonOnActiveTab))

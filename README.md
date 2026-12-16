@@ -73,6 +73,10 @@ An app built this way doesn't update itself in the background; choose **Check fo
   the app's icon. Apps with black, white or gray icons get other colors. To give different apps in a workspace
   different colors instead, choose **Settings → Tab Colors → Easy to Tell Apart**. A combined tab of one app's
   windows uses that app's color. This is off by default.
+- **Tab panda:** Turn on **Settings → Show a Panda in the Selected Tab** to put a little panda beside the tab icon.
+  It breathes under drifting Zs, occasionally wakes up to look around, and waddles over when you switch tabs.
+  When the tab bar auto-hides, the panda lingers briefly, then jumps up and fades away. Reduce Motion disables
+  these animations.
 - **Search from a new tab:** Type an app, window, or workspace name. Each result is labeled: select a **Registered Tab**
   to switch to it, an **Unregistered Window** to add it, or an **App Not Running** to launch it and add its window.
   A **Running App** result opens a new window, even if its last window was closed. Press Return for the first match.

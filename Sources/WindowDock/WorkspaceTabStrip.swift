@@ -10,8 +10,34 @@ final class WorkspaceTabStrip: NSView {
     var secondRow: Int? {
         didSet { if secondRow != oldValue { invalidateArrangement() } }
     }
+    var panda: TabPanda? {
+        didSet {
+            oldValue?.cancelJump()
+            oldValue?.hide()
+            needsLayout = true
+        }
+    }
     private var arrangement: [NSLayoutConstraint] = []
     private var arrangementDirty = true
+
+    override func layout() {
+        super.layout()
+        guard let panda else { return }
+        if let panel = window as? NSPanel, !panel.isVisible { return panda.hide() }
+        // Wait for the drop rather than chasing the floating button or its placeholder.
+        guard !subviews.contains(where: { ($0 as? WorkspaceTabGroup)?.isFloating == true }) else { return }
+        guard let index = arrangedSubviews.firstIndex(where: {
+                  !$0.isHidden && ($0 as? WorkspaceTabGroup)?.selected == true
+              }), let tab = arrangedSubviews[index] as? WorkspaceTabGroup,
+              let button = tab.arrangedSubviews.first as? WorkspaceTabButton,
+              let cell = button.cell as? WorkspaceTabButtonCell else {
+            panda.hide()
+            return
+        }
+        tab.layoutSubtreeIfNeeded()
+        let frame = button.convert(cell.pandaFrame(in: button.bounds), to: self)
+        panda.place(at: frame, on: tab, index: index, in: self)
+    }
 
     func row(at y: CGFloat) -> ArraySlice<NSView> {
         let views = arrangedSubviews.filter { !$0.isHidden }

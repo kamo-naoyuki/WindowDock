@@ -162,7 +162,7 @@ final class WorkspaceTabGroup: NSStackView {
     var appColor: NSColor? {
         didSet { if oldValue != appColor { updateBackground() } }
     }
-    private var selected: Bool?
+    private(set) var selected: Bool?
     private var hovered = false {
         didSet { if oldValue != hovered { updateBackground() } }
     }
@@ -404,13 +404,36 @@ final class WorkspaceTabButtonCell: NSButtonCell {
     /// The button's own image is drawn here only while its `imagePosition` is `.noImage`.
     var underlaysIcons = false
     var underlaidIconOpacity = UnderlaidTabIconOpacitySettings.defaultLevel
+    var showsPanda = false
+
+    func pandaFrame(in bounds: NSRect) -> NSRect {
+        let x = imagePosition == .imageOnly ? bounds.midX - trailingInset / 2 + 12
+            : bounds.minX + (image == nil ? 0 : 21)
+        let size = TabPanda.size
+        let scale = min(1, bounds.height / size.height, max(0, bounds.maxX - trailingInset - x) / size.width)
+        return NSRect(x: x, y: bounds.midY - size.height * scale / 2,
+                      width: size.width * scale, height: size.height * scale)
+    }
 
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
         var frame = cellFrame
         frame.size.width = max(0, frame.width - trailingInset)
-        if underlaysIcons, imagePosition == .noImage, let image {
+        if showsPanda && imagePosition != .imageOnly {
+            if let image {
+                let icon = NSRect(x: frame.minX + 1, y: frame.midY - 8, width: 16, height: 16)
+                if underlaysIcons {
+                    drawUnderlaidIcon(image, at: frame.minX, in: frame)
+                } else {
+                    super.drawImage(image, withFrame: icon, in: controlView)
+                }
+            }
+            let titleX = pandaFrame(in: cellFrame).maxX + 2
+            frame.size.width = max(0, frame.maxX - titleX)
+            frame.origin.x = titleX
+        } else if underlaysIcons, imagePosition == .noImage, let image {
             drawUnderlaidIcon(image, at: frame.minX + 1, in: frame)
         }
+        if frame.width <= 0 { return }
         super.drawInterior(withFrame: frame, in: controlView)
     }
 
@@ -643,8 +666,13 @@ final class WorkspaceTabButton: NSButton {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let resized = newSize != frame.size
         super.setFrameSize(newSize)
         updateIndicators()
+        // During a close animation the stack can resize the button after the strip has already laid out.
+        if resized, (cell as? WorkspaceTabButtonCell)?.showsPanda == true {
+            chrome?.tabs.needsLayout = true
+        }
     }
 
     private func updateIndicators() {

@@ -401,6 +401,10 @@ private let translations: [String: [String]] = [
     "アプリごとにタブの色を変える": [
         "Color Tabs by App", "按应用为标签页着色", "앱별로 탭 색상 구분", "Colorear las pestañas según la app",
     ],
+    "選択中のタブにパンダを表示する": [
+        "Show a Panda in the Selected Tab", "在选中的标签页中显示熊猫",
+        "선택한 탭에 판다 표시", "Mostrar un panda en la pestaña seleccionada",
+    ],
     "タブの色": ["Tab Colors", "标签页颜色", "탭 색상", "Colores de las pestañas"],
     "アプリのアイコンに近い色": [
         "Close to the App Icon", "接近应用图标的颜色", "앱 아이콘과 비슷한 색상", "Parecidos al icono de la app",

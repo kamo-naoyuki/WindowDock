@@ -2642,7 +2642,210 @@ enum TabLayoutSmoke {
             || (iconAlpha() ?? 0) < 0.9 || tabs[1].select.imagePosition != .imageLeading {
             failures.append("showing icons again did not restore icons beside names")
         }
+        chrome.groupsTabsByApp = true
+        let grouped = chrome.setTabs([true, false].map {
+            WorkspaceTabItem(id: UUID(), title: "Document", icon: icon, selected: $0,
+                             hasManagedWindow: true, applicationID: "documents")
+        })[0]
+        chrome.layoutSubtreeIfNeeded()
+        guard let centered = nameStart(grouped) else { return failures + ["missing grouped app icon"] }
+        chrome.showsTabPanda = true
+        let button = grouped.select.convert(grouped.select.bounds, to: chrome.tabs)
+        if nameStart(grouped) != centered || (chrome.tabs.panda?.layer.frame.minX ?? 0) < button.midX + 8 {
+            failures.append("grouped icon moved from \(centered) to \(nameStart(grouped) ?? -1) with the panda")
+        }
         return failures
+    }
+
+    @MainActor
+    private static func checkPandaAfterClosingTabs() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 1000, height: 500),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        chrome.showsTabPanda = true
+        let tracking = TabBarTrackingEvent()
+        tracking.area = chrome.addButton.superview?.trackingAreas.first { $0.owner === chrome }
+        var failures: [String] = []
+        for grouped in [true, false] {
+            chrome.groupsTabsByApp = grouped
+            var items = (0 ..< 5).map {
+                WorkspaceTabItem(id: UUID(), title: "Tab \($0)", icon: NSApp.applicationIconImage, selected: $0 == 2,
+                                 hasManagedWindow: true, applicationID: "app.\($0)")
+            }
+            var tabs = chrome.setTabs(items)
+            host.orderBack(nil)
+            chrome.revealTab(tabs[2].view)
+            func check(_ label: String) {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+                guard let selected = items.firstIndex(where: \.selected),
+                      let panda = chrome.tabs.panda?.layer, panda.superlayer != nil else {
+                    failures.append("missing panda after \(label)")
+                    return
+                }
+                let button = tabs[selected].select
+                let frame = button.convert(button.bounds, to: chrome.tabs)
+                let gap = grouped ? panda.frame.minX - frame.midX - 8 : panda.frame.minX - frame.minX - 17
+                if abs(gap - 4) > 1 || !frame.contains(panda.frame) {
+                    failures.append("grouped=\(grouped) \(label): panda \(panda.frame) misplaced in \(frame)")
+                }
+            }
+            check("initial layout")
+            for index in [4, 0, 1] {
+                if index != 0 { chrome.mouseEntered(with: tracking) }
+                if items.remove(at: index).selected { items[index].selected = true }
+                tabs = chrome.setTabs(items)
+                if let selected = items.firstIndex(where: \.selected) { chrome.revealTab(tabs[selected].view) }
+                check("closing \(index)")
+                if index == 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                   let panda = chrome.tabs.panda?.layer, panda.presentation()?.position == panda.position {
+                    failures.append("grouped=\(grouped): resizing interrupted the walk after closing a tab on the left")
+                }
+                chrome.mouseExited(with: tracking)
+                chrome.layoutSubtreeIfNeeded()
+                check("leaving the bar after closing \(index)")
+            }
+        }
+        return failures
+    }
+
+    @MainActor
+    private static func checkTabPanda() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 780, height: 500),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        defer { host.close() }
+        var items = (0 ..< 3).map {
+            WorkspaceTabItem(id: UUID(), title: "Tab \($0)", icon: NSImage(systemSymbolName: "folder",
+                                                                           accessibilityDescription: nil),
+                             selected: $0 == 0, tabSwitchTarget: $0 == 0)
+        }
+        let tabs = chrome.setTabs(items)
+        host.orderBack(nil)
+        chrome.revealTab(tabs[0].view)
+        let strip = chrome.tabs
+        let originalHeight = strip.bounds.height
+        let border = tabs[0].view.layer?.borderWidth
+        guard strip.panda == nil else { return ["tab panda was on by default"] }
+
+        chrome.showsTabPanda = true
+        chrome.revealTab(tabs[0].view)
+        guard let panda = strip.panda?.layer, panda.superlayer != nil,
+              let asleep = panda.contents as AnyObject? else { return ["missing tab panda"] }
+        func besideIcon(_ tab: WorkspaceChromeView.Tab) -> Bool {
+            let button = tab.select.convert(tab.select.bounds, to: strip)
+            return button.contains(panda.frame) && panda.frame.minX >= button.minX + 16
+                && panda.frame.minX < button.minX + 26 && strip.visibleRect.contains(panda.frame)
+        }
+        var failures: [String] = []
+        if !besideIcon(tabs[0]) || tabs[0].view.layer?.borderWidth != border || strip.bounds.height != originalHeight {
+            failures.append("panda did not fit beside the icon without changing the tab height: \(panda.frame)")
+        }
+        let start = panda.position
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let breathing = (panda.animation(forKey: "rest") as? CAKeyframeAnimation)?.values ?? []
+        func isBreathing() -> Bool {
+            let current = panda.presentation()?.contents as AnyObject?
+            return breathing.contains { $0 as AnyObject === current }
+        }
+        if !reduce {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.35))
+            if panda.presentation()?.contents as AnyObject? === asleep || !isBreathing() {
+                failures.append("sleeping panda did not breathe")
+            }
+        }
+        items[0].selected = false
+        items[0].tabSwitchTarget = false
+        items[1].selected = true
+        items[1].tabSwitchTarget = true
+        chrome.setTabs(items)
+        chrome.revealTab(tabs[1].view)
+        if !besideIcon(tabs[1]) || tabs[1].view.layer?.borderWidth != border {
+            failures.append("panda and selection border did not target the second tab")
+        }
+        if reduce {
+            if panda.animationKeys()?.isEmpty == false { failures.append("panda ignored Reduce Motion") }
+        } else {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
+            if panda.presentation()?.position != start || isBreathing() {
+                failures.append("panda did not wake up in place")
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.55))
+            let walking = panda.presentation()?.position.x ?? start.x
+            if walking <= start.x || walking >= panda.position.x { failures.append("panda did not walk between tabs") }
+        }
+        chrome.setTabs([items[1], items[0], items[2]])
+        chrome.revealTab(tabs[1].view)
+        if !besideIcon(tabs[1]) { failures.append("panda did not follow the reordered tab") }
+        if !reduce {
+            if (panda.presentation()?.position.x ?? start.x) <= start.x {
+                failures.append("panda jumped instead of turning back mid-walk")
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.5))
+            if panda.presentation()?.position != start || !isBreathing() {
+                failures.append("panda did not resume breathing on arrival")
+            }
+        }
+        if let screen = host.screen {
+            host.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX, y: screen.visibleFrame.maxY - host.frame.height))
+        }
+        chrome.setAutoHideTabBar(true)
+        chrome.setAutoHiddenToolbarVisible(true)
+        chrome.revealTab(tabs[1].view)
+        let beforeHide = strip.window?.convertToScreen(strip.convert(panda.frame, to: nil)) ?? .zero
+        chrome.setAutoHiddenToolbarVisible(false)
+        if !reduce {
+            guard let panel = strip.panda?.jumpPanel, panel.isVisible, panel.ignoresMouseEvents,
+                  chrome.autoHiddenToolbarPanel?.isVisible == false,
+                  let sprite = panel.contentView?.layer?.sublayers?.first else {
+                return failures + ["panda did not linger alone after the tab bar hid"]
+            }
+            CATransaction.flush()
+            var lowest = beforeHide.minY
+            for _ in 0 ..< 10 {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.04))
+                let current = panel.convertToScreen(sprite.presentation()?.frame ?? sprite.frame)
+                lowest = min(lowest, current.minY)
+            }
+            if lowest < beforeHide.minY - 0.5 {
+                failures.append("panda dropped on auto-hide: \(beforeHide.minY) → \(lowest), panel \(panel.frame)")
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+            let moving = sprite.presentation()
+            if (moving?.frame.minY ?? 0) <= sprite.frame.minY || (moving?.opacity ?? 1) >= 1 {
+                failures.append("panda did not jump up and fade")
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.45))
+            if panel.isVisible { failures.append("jump panel remained visible") }
+        }
+        chrome.setAutoHideTabBar(false)
+        chrome.showsTabPanda = false
+        if panda.superlayer != nil || panda.animationKeys()?.isEmpty == false || strip.bounds.height != originalHeight {
+            failures.append("turning off the panda did not restore the original tab bar")
+        }
+        chrome.wrapsCrowdedTabs = true
+        chrome.showsTabPanda = true
+        items += (3 ..< 18).map { WorkspaceTabItem(id: UUID(), title: "Tab \($0)", selected: $0 == 17) }
+        items[1].selected = false
+        let last = chrome.setTabs(items)[17].view
+        chrome.revealTab(last)
+        guard let marker = strip.panda?.layer else { return failures + ["panda was not restored"] }
+        if strip.secondRow == nil || !last.frame.contains(marker.frame) {
+            failures.append("panda did not fit inside the second row")
+        }
+        chrome.setTabBarPosition(.left)
+        chrome.revealTab(last)
+        if !strip.visibleRect.contains(marker.frame) || !last.frame.contains(marker.frame) {
+            failures.append("the vertical tab bar did not reveal the panda with the selected tab")
+        }
+        chrome.setTabs([])
+        chrome.layoutSubtreeIfNeeded()
+        if marker.superlayer != nil { failures.append("panda remained on an empty strip") }
+        return failures + checkPandaAfterClosingTabs()
     }
 
     /// With app colors on, the tabs of one application, including a combined tab of only its windows, share a tint
@@ -3595,12 +3798,12 @@ enum TabLayoutSmoke {
         app.setActivationPolicy(hoverOnly ? .prohibited : .accessory)
         if CommandLine.arguments.contains("--tab-title-only") {
             let failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes() + checkCloseSlotsAndWrapping()
-                + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings() + checkTabAppColors()
+                + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings() + checkTabAppColors() + checkTabPanda()
                 + checkAppTabGrouping() + checkAppTabRecentWindowAndChoiceSize() + checkAppTabChooserSideRelease()
             for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
             if failures.isEmpty {
                 print("PASS: adaptive title prefixes, fades, hover/active close modes, stable tab slots, "
-                    + "app icon grouping and tab restoration, "
+                    + "tab panda, app icon grouping and tab restoration, "
                     + "underlaid icons with selectable opacity, hidden icons and app colors from icons or a palette")
             }
             exit(failures.isEmpty ? 0 : 1)
@@ -3688,7 +3891,7 @@ enum TabLayoutSmoke {
         chrome.workspaceButton.title = "Workspace"
         var failures = checkTabStripFeedback() + checkCommonTabTitlePrefixes()
             + checkCloseSlotsAndWrapping() + checkTabIconStyles() + checkUnderlaidTabIconOpacitySettings()
-            + checkTabAppColors()
+            + checkTabAppColors() + checkTabPanda()
             + checkIconOnlyTabs()
             + checkCompactTabBar() + checkAutoHiddenTabAppearance()
             + checkTabBarOpacitySettings() + checkTabBarOpacity() + checkSpringLoadedTabs(realDrag: false)

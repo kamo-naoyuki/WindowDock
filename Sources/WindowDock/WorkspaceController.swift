@@ -2310,6 +2310,10 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspace.colorsTabsByApp = enabled
     }
 
+    func setShowsTabPanda(_ enabled: Bool) {
+        workspace.showsTabPanda = enabled
+    }
+
     func setTabAppColorStyle(_ style: TabAppColorStyle) {
         workspace.tabAppColorStyle = style
     }
@@ -2489,7 +2493,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
               now - tabBarLastTemporaryReveal >=
               (tabBarHideDelay ?? TabBarHideDelaySettings.defaultTemporaryRevealDelay)
         else { return }
-        workspace.hideAutoHiddenToolbar()
+        workspace.setAutoHiddenToolbarVisible(false)
     }
 
     func revealAutoHiddenTabBarTemporarily(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {

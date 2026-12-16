@@ -568,6 +568,22 @@ struct WorkspaceTabItem {
 
 final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     let tabs = WorkspaceTabStrip()
+    var showsTabPanda: Bool {
+        get { tabs.panda != nil }
+        set {
+            guard showsTabPanda != newValue else { return }
+            endTabDrag()
+            endCloseSizing()
+            tabs.panda = newValue ? TabPanda() : nil
+            reconfigureTabs()
+            updateTabWidths()
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            if let selected = tabSizing.first(where: { tabItems[$0.id]?.selected == true }) {
+                revealTab(selected.view)
+            }
+        }
+    }
     var wrapsCrowdedTabs = false {
         didSet {
             if wrapsCrowdedTabs != oldValue {
@@ -1212,6 +1228,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             toolbarHost.isHidden = false
             autoHideHandle.isHidden = true
             autoHideTabBar = false
+            if showsTabPanda { tabs.needsLayout = true }
             configurePlacement()
             updateWindowButtons()
             layoutSubtreeIfNeeded()
@@ -1281,13 +1298,17 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         NSLayoutConstraint.activate(toolbarOverlayConstraints)
     }
 
-    func setAutoHiddenToolbarVisible(_ visible: Bool) {
+    func setAutoHiddenToolbarVisible(_ visible: Bool, animatePanda: Bool = true) {
+        if visible || !animatePanda { tabs.panda?.cancelJump() }
         guard autoHideTabBar, autoHiddenToolbarVisible != visible else { return }
         autoHiddenToolbarVisible = visible
         updateToolbarPanelFrame()
         if visible {
             toolbarPanel?.orderFrontRegardless()
+            if showsTabPanda { tabs.needsLayout = true }
         } else {
+            if animatePanda { tabs.panda?.jump(from: tabs) }
+            tabs.panda?.hide()
             endCloseSizing()
             pointerInToolbar = false
             appTabChooser?.close()
@@ -1298,7 +1319,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
     }
 
     func hideAutoHiddenToolbar() {
-        setAutoHiddenToolbarVisible(false)
+        setAutoHiddenToolbarVisible(false, animatePanda: false)
     }
 
     private func createToolbarPanelIfNeeded() {
@@ -1388,7 +1409,14 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             transient: markWidth
         )
         setSecondRow(layout.secondRow.map { $0 + pinnedCount })
-        let targetWidth = min(availableWidth, pinnedTotalWidth + dividerSpacing + layout.viewport)
+        let selected = showsTabPanda ? visibleTabs.first { tabItems[$0.id]?.selected == true } : nil
+        let extra = selected.map { tab in
+            let content = tabItems[tab.id]?.tabPinned == true ? WindowGeometry.iconOnlyTabContentWidth
+                : layout.contentWidth
+            return max(0, TabPanda.size.width + tab.select.preferredIndicatorInset
+                + WindowGeometry.minimumTabContentWidth - content)
+        } ?? 0
+        let targetWidth = min(availableWidth, pinnedTotalWidth + dividerSpacing + layout.viewport + extra)
         if abs(maximumTabWidth.constant - targetWidth) > 0.5 {
             maximumTabWidth.constant = targetWidth
             preferredTabWidth.constant = targetWidth
@@ -1397,7 +1425,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             let pinned = tabItems[tab.id]?.tabPinned == true
             let contentWidth = pinned
                 ? WindowGeometry.iconOnlyTabContentWidth : layout.contentWidth
-            let groupWidth = contentWidth + metrics.chromeWidth(showsClose: !pinned)
+            let groupWidth = contentWidth + metrics
+                .chromeWidth(showsClose: !pinned) + (tab.id == selected?.id ? extra : 0)
             if abs(tab.constraint.constant - groupWidth) > 0.01 {
                 tab.constraint.constant = groupWidth
             }
@@ -2840,6 +2869,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             refreshApplicationTabGroups()
         } else {
             updateSharedTabAppearance()
+            if showsTabPanda { updateTabWidths() }
         }
     }
 
@@ -3061,8 +3091,9 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         tabItems[id]?.iconGroup.flatMap { groupedApplicationTabs[$0] }
     }
 
-    /// Updates what depends on the other tabs as well: shared name prefixes and application colors.
+    /// Updates the appearance shared across tabs.
     private func updateSharedTabAppearance() {
+        if showsTabPanda { tabs.needsLayout = true }
         updateTitlePrefixes()
         updateAppColors()
     }
@@ -3135,9 +3166,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let iconOnly = showsTabIconsOnly || item.tabPinned || groupsTabsByApp
         let hidesIcon = hidesTabIcons && !iconOnly
         let underlaysIcon = underlaysTabIcons && !iconOnly && !hidesIcon
+        let hasPanda = showsTabPanda && item.selected
+        let centeredGroup = groupsTabsByApp && !tabBarPosition.isVertical
         select.title = iconOnly ? "" : item.title
-        select.alignment = item.tabPinned || groupsTabsByApp && !tabBarPosition.isVertical ? .center : .left
+        select.alignment = item.tabPinned || centeredGroup ? .center : .left
         if let cell = select.cell as? WorkspaceTabButtonCell {
+            cell.showsPanda = hasPanda
             cell.combinedWindows = iconOnly ? []
                 : hidesIcon ? item.combinedWindows.map { (name: $0.name, icon: NSImage?.none) } : item.combinedWindows
             cell.titleLeadingText = iconOnly ? "" : item.titleLeadingText
@@ -3153,9 +3187,9 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             ?? (iconOnly ? NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil) : nil)
         let icon = image?.copy() as? NSImage
         icon?.size = NSSize(width: 16, height: 16)
-        select.image = icon
+        select.image = hasPanda && hidesIcon ? nil : icon
         // A vertical bar keeps its width, so its icons stay where the titles start.
-        select.imagePosition = icon == nil || underlaysIcon || hidesIcon ? .noImage
+        select.imagePosition = icon == nil || underlaysIcon || hidesIcon || (hasPanda && !centeredGroup) ? .noImage
             : item.tabPinned || iconOnly && !tabBarPosition.isVertical ? .imageOnly : .imageLeading
         let appTabs = appTabMembers(for: item.id)
         let accessibilityTitle = appTabs.map {
