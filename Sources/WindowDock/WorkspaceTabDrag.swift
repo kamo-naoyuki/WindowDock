@@ -270,8 +270,43 @@ final class WorkspaceTabGroup: NSStackView {
         }
     }
 
+    /// The height of a row below the tab's button that holds the panda, when a vertical bar is too narrow for it beside
+    /// the icon.
+    var pandaRowHeight: CGFloat = 0 {
+        didSet { if pandaRowHeight != oldValue { needsUpdateConstraints = true } }
+    }
+
+    private var aboveRowCentering: [NSLayoutConstraint] = []
+
+    var pandaRow: NSRect? {
+        guard pandaRowHeight > 0 else { return nil }
+        return NSRect(x: bounds.minX, y: isFlipped ? bounds.maxY - pandaRowHeight : bounds.minY,
+                      width: bounds.width, height: pandaRowHeight)
+    }
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if pandaRowHeight > 0 { needsUpdateConstraints = true }
+    }
+
+    override func updateConstraints() {
+        NSLayoutConstraint.deactivate(aboveRowCentering)
+        // The stack centers its views in the whole tab, so keep them above the panda's row.
+        aboveRowCentering = pandaRowHeight > 0 ? arrangedSubviews.filter { $0.superview === self }.map {
+            let centering = $0.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -pandaRowHeight / 2)
+            centering.priority = .defaultLow + 250
+            return centering
+        } : []
+        NSLayoutConstraint.activate(aboveRowCentering)
+        super.updateConstraints()
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
-        isFloating ? nil : super.hitTest(point)
+        if isFloating { return nil }
+        let hit = super.hitTest(point)
+        // The panda's row belongs to the tab's button, which can be clicked or dragged there too.
+        guard hit === self, let row = pandaRow, row.contains(convert(point, from: superview)) else { return hit }
+        return arrangedSubviews.first
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -405,14 +440,40 @@ final class WorkspaceTabButtonCell: NSButtonCell {
     var underlaysIcons = false
     var underlaidIconOpacity = UnderlaidTabIconOpacitySettings.defaultLevel
     var showsPanda = false
+    /// The panda naps below the button, in a row its vertical tab makes for it, instead of beside the icon.
+    var pandaBelow = false
+    static let pandaBelowGap: CGFloat = 2
+    /// The pin badge's width at the trailing edge. The trailing inset leaves it out unless other indicators sit beside
+    /// it, but the panda stays clear of it.
+    var pinBadgeWidth: CGFloat = 0
+    /// From a centered icon's middle to the panda beside it.
+    private static let centeredIconPandaOffset: CGFloat = 12
 
     func pandaFrame(in bounds: NSRect) -> NSRect {
-        let x = imagePosition == .imageOnly ? bounds.midX - trailingInset / 2 + 12
-            : bounds.minX + (image == nil ? 0 : 21)
         let size = TabPanda.size
-        let scale = min(1, bounds.height / size.height, max(0, bounds.maxX - trailingInset - x) / size.width)
+        if pandaBelow {
+            let scale = min(1, bounds.width / size.width)
+            let height = size.height * scale
+            let y = controlView?.isFlipped == false ? bounds.minY - Self.pandaBelowGap - height
+                : bounds.maxY + Self.pandaBelowGap
+            return NSRect(x: bounds.minX, y: y, width: size.width * scale, height: height)
+        }
+        let x = imagePosition == .imageOnly ? bounds.midX - trailingInset / 2 + Self.centeredIconPandaOffset
+            : bounds.minX + (image == nil ? 0 : 21)
+        let room = bounds.maxX - max(trailingInset, pinBadgeWidth) - x
+        let scale = min(1, bounds.height / size.height, max(0, room) / size.width)
         return NSRect(x: x, y: bounds.midY - size.height * scale / 2,
                       width: size.width * scale, height: size.height * scale)
+    }
+
+    /// The narrowest button that fits the whole panda beside its icon while the indicators take `inset` at the
+    /// trailing edge.
+    func pandaFittingWidth(trailingInset inset: CGFloat, centeredIcon: Bool) -> CGFloat {
+        let clearance = max(inset, pinBadgeWidth)
+        let panda = TabPanda.size.width
+        guard centeredIcon else { return panda + clearance + WindowGeometry.minimumTabContentWidth }
+        // The icon stays centered between the leading edge and the indicators, so the panda's side is mirrored.
+        return 2 * (Self.centeredIconPandaOffset + panda + clearance) - inset
     }
 
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
@@ -643,6 +704,19 @@ final class WorkspaceTabButton: NSButton {
         )
     }
 
+    /// The narrowest button that fits the whole panda beside its icon, centered as in a grouped horizontal tab or
+    /// leading.
+    func pandaFittingWidth(centeredIcon: Bool) -> CGFloat {
+        (cell as? WorkspaceTabButtonCell)?.pandaFittingWidth(trailingInset: preferredIndicatorInset,
+                                                             centeredIcon: centeredIcon) ?? 0
+    }
+
+    /// The button, plus the panda's row below it in a narrow vertical tab.
+    private var clickArea: NSRect {
+        guard let group = superview as? WorkspaceTabGroup, let row = group.pandaRow else { return bounds }
+        return bounds.union(convert(row, from: group))
+    }
+
     func configureStatus(for item: WorkspaceTabItem) {
         font = .systemFont(ofSize: 12, weight: item.selected ? .semibold : .regular)
         setAccessibilityValue(
@@ -670,7 +744,7 @@ final class WorkspaceTabButton: NSButton {
         super.setFrameSize(newSize)
         updateIndicators()
         // During a close animation the stack can resize the button after the strip has already laid out.
-        if resized, (cell as? WorkspaceTabButtonCell)?.showsPanda == true {
+        if resized, let cell = cell as? WorkspaceTabButtonCell, cell.showsPanda || cell.pandaBelow {
             chrome?.tabs.needsLayout = true
         }
     }
@@ -727,8 +801,9 @@ final class WorkspaceTabButton: NSButton {
         shortcutNumberBadge?.frame = NSRect(x: bounds.maxX - pinWidth - spaceWidth - 17, y: bounds.maxY - 14,
                                             width: 14, height: 14)
         let inset = indicatorInset(audioOrNumber: visible || showsNumber, otherSpace: showsSpace)
-        if let cell = cell as? WorkspaceTabButtonCell, cell.trailingInset != inset {
+        if let cell = cell as? WorkspaceTabButtonCell, cell.trailingInset != inset || cell.pinBadgeWidth != pinWidth {
             cell.trailingInset = inset
+            cell.pinBadgeWidth = pinWidth
             needsDisplay = true
         }
     }
@@ -762,10 +837,10 @@ final class WorkspaceTabButton: NSButton {
             }
             if next.type == .leftMouseUp {
                 highlight(false)
-                if bounds.contains(point) { performClick(nil) }
+                if clickArea.contains(point) { performClick(nil) }
                 return
             }
-            highlight(bounds.contains(point))
+            highlight(clickArea.contains(point))
         }
         highlight(false)
     }

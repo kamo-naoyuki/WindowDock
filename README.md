@@ -74,6 +74,8 @@ An app built this way doesn't update itself in the background; choose **Check fo
   different colors instead, choose **Settings → Tab Colors → Easy to Tell Apart**. A combined tab of one app's
   windows uses that app's color. This is off by default.
 - **Tab panda:** Turn on **Settings → Show a Panda in the Selected Tab** to put a little panda beside the tab icon.
+  When a narrow side tab bar has no room beside the icon and tab marks, the tab grows taller and the panda naps
+  below the icon.
   It breathes under drifting Zs, occasionally wakes up to look around, and waddles over when you switch tabs.
   When the tab bar auto-hides, the panda lingers briefly, then jumps up and fades away. Reduce Motion disables
   these animations.

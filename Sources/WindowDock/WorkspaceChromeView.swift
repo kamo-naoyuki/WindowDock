@@ -1364,15 +1364,20 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         if tabBarPosition.isVertical {
             setSecondRow(nil)
             let verticalContentWidth = verticalTabBarWidth - 10 - fixedGroupWidth
+            let selected = showsTabPanda ? visibleTabs.first { tabItems[$0.id]?.selected == true } : nil
             for tab in tabSizing {
                 tab.constraint.constant = verticalContentWidth
                     + metrics.chromeWidth(showsClose: tabItems[tab.id]?.tabPinned != true)
+                // The bar keeps its width, so a panda without room beside the icon and marks naps below them.
+                setPandaBelow(tab.id == selected?.id
+                    && tab.select.pandaFittingWidth(centeredIcon: false) > verticalContentWidth, for: tab)
             }
             if let windowDropPreviewWidth, windowDropPreviewWidth.constant != verticalContentWidth + fixedGroupWidth {
                 windowDropPreviewWidth.constant = verticalContentWidth + fixedGroupWidth
             }
             let count = visibleTabs.count + (windowDropPreviewWidth == nil ? 0 : 1)
             let naturalHeight = CGFloat(count) * metrics.tabHeight + CGFloat(max(0, count - 1)) * tabs.spacing
+                + (selected?.view.pandaRowHeight ?? 0)
             let controls = toolbar.arrangedSubviews.filter { $0 !== tabScroll && !$0.isHidden }
             let fixedHeight = controls.reduce(CGFloat(0)) { $0 + $1.fittingSize.height }
                 + CGFloat(controls.count) * toolbar.spacing + toolbar.edgeInsets.top + toolbar.edgeInsets.bottom
@@ -1409,12 +1414,13 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             transient: markWidth
         )
         setSecondRow(layout.secondRow.map { $0 + pinnedCount })
+        for tab in tabSizing { setPandaBelow(false, for: tab) }
         let selected = showsTabPanda ? visibleTabs.first { tabItems[$0.id]?.selected == true } : nil
+        // The selected tab widens so that the panda fits beside its icon and marks.
         let extra = selected.map { tab in
             let content = tabItems[tab.id]?.tabPinned == true ? WindowGeometry.iconOnlyTabContentWidth
                 : layout.contentWidth
-            return max(0, TabPanda.size.width + tab.select.preferredIndicatorInset
-                + WindowGeometry.minimumTabContentWidth - content)
+            return max(0, tab.select.pandaFittingWidth(centeredIcon: tab.select.imagePosition == .imageOnly) - content)
         } ?? 0
         let targetWidth = min(availableWidth, pinnedTotalWidth + dividerSpacing + layout.viewport + extra)
         if abs(maximumTabWidth.constant - targetWidth) > 0.5 {
@@ -1435,6 +1441,17 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
            abs(windowDropPreviewWidth.constant - layout.contentWidth - fixedGroupWidth) > 0.01 {
             windowDropPreviewWidth.constant = layout.contentWidth + fixedGroupWidth
         }
+    }
+
+    private func setPandaBelow(_ below: Bool, for tab: Tab) {
+        let row = below ? TabPanda.size.height + WorkspaceTabButtonCell.pandaBelowGap : 0
+        tab.view.pandaRowHeight = row
+        if tab.groupHeight.constant != metrics.tabHeight + row { tab.groupHeight.constant = metrics.tabHeight + row }
+        guard let cell = tab.select.cell as? WorkspaceTabButtonCell, cell.pandaBelow != below else { return }
+        cell.pandaBelow = below
+        if let item = tabItems[tab.id] { configure(tab, for: item) }
+        tab.select.needsDisplay = true
+        tabs.needsLayout = true
     }
 
     /// While closed tabs keep their slots, pull the + button in behind the last visible tab.
@@ -3029,7 +3046,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             top: 0, left: metrics.leadingInset, bottom: 0, right: metrics.trailingInset
         )
         tab.titleHeight.constant = metrics.titleHeight
-        tab.groupHeight.constant = metrics.tabHeight
+        tab.groupHeight.constant = metrics.tabHeight + tab.view.pandaRowHeight
     }
 
     private func refreshTabAppearance() {
@@ -3166,12 +3183,15 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         let iconOnly = showsTabIconsOnly || item.tabPinned || groupsTabsByApp
         let hidesIcon = hidesTabIcons && !iconOnly
         let underlaysIcon = underlaysTabIcons && !iconOnly && !hidesIcon
-        let hasPanda = showsTabPanda && item.selected
-        let centeredGroup = groupsTabsByApp && !tabBarPosition.isVertical
+        // A narrow vertical tab puts the panda below its icon instead.
+        let pandaBeside = showsTabPanda && item.selected
+            && (select.cell as? WorkspaceTabButtonCell)?.pandaBelow != true
+        // A pinned tab isn't grouped and stays narrow, with the panda beside its icon as without grouping.
+        let centeredGroup = groupsTabsByApp && !tabBarPosition.isVertical && !item.tabPinned
         select.title = iconOnly ? "" : item.title
         select.alignment = item.tabPinned || centeredGroup ? .center : .left
         if let cell = select.cell as? WorkspaceTabButtonCell {
-            cell.showsPanda = hasPanda
+            cell.showsPanda = pandaBeside
             cell.combinedWindows = iconOnly ? []
                 : hidesIcon ? item.combinedWindows.map { (name: $0.name, icon: NSImage?.none) } : item.combinedWindows
             cell.titleLeadingText = iconOnly ? "" : item.titleLeadingText
@@ -3187,9 +3207,9 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
             ?? (iconOnly ? NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil) : nil)
         let icon = image?.copy() as? NSImage
         icon?.size = NSSize(width: 16, height: 16)
-        select.image = hasPanda && hidesIcon ? nil : icon
+        select.image = pandaBeside && hidesIcon ? nil : icon
         // A vertical bar keeps its width, so its icons stay where the titles start.
-        select.imagePosition = icon == nil || underlaysIcon || hidesIcon || (hasPanda && !centeredGroup) ? .noImage
+        select.imagePosition = icon == nil || underlaysIcon || hidesIcon || (pandaBeside && !centeredGroup) ? .noImage
             : item.tabPinned || iconOnly && !tabBarPosition.isVertical ? .imageOnly : .imageLeading
         let appTabs = appTabMembers(for: item.id)
         let accessibilityTitle = appTabs.map {

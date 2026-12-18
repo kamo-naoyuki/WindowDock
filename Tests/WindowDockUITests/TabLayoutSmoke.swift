@@ -2845,7 +2845,84 @@ enum TabLayoutSmoke {
         chrome.setTabs([])
         chrome.layoutSubtreeIfNeeded()
         if marker.superlayer != nil { failures.append("panda remained on an empty strip") }
-        return failures + checkPandaAfterClosingTabs()
+        return failures + checkPandaAfterClosingTabs() + checkPandaBesideTabMarks()
+    }
+
+    /// The speaker, other-desktop and pin marks, and pinning the tab, leave the panda its full size without covering
+    /// the marks, beside a grouped tab's centered icon too. A vertical bar at its narrowest keeps its width and
+    /// makes room below the icon instead.
+    @MainActor
+    private static func checkPandaBesideTabMarks() -> [String] {
+        let host = WorkspaceWindow(contentRect: NSRect(x: 100, y: 100, width: 700, height: 500),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        let chrome = WorkspaceChromeView(frame: .zero)
+        host.contentView = chrome
+        chrome.showsTabPanda = true
+        let marks: [(label: String, audio: Bool, pin: Bool, otherSpace: Bool, tabPinned: Bool)] = [
+            ("no mark", false, false, false, false),
+            ("speaker", true, false, false, false),
+            ("pin", false, true, false, false),
+            ("speaker and pin", true, true, false, false),
+            ("other desktop", false, false, true, false),
+            ("speaker, pin and other desktop", true, true, true, false),
+            ("pinned tab", false, false, false, true),
+        ]
+        let narrowest = CGFloat(VerticalTabBarWidthSettings.pointRange.lowerBound)
+        var failures: [String] = []
+        for position in [TabBarPosition.top, .left] {
+            chrome.setTabBarPosition(position)
+            chrome.setVerticalTabBarWidth(narrowest)
+            for grouped in [true, false] {
+                chrome.groupsTabsByApp = grouped
+                for mark in marks {
+                    var items = (0 ..< 6).map {
+                        WorkspaceTabItem(id: UUID(), title: "Tab \($0)", icon: NSApp.applicationIconImage,
+                                         selected: $0 == 2, hasManagedWindow: true, applicationID: "app.\($0)")
+                    }
+                    items[2].playingAudio = mark.audio
+                    items[2].pinned = mark.pin
+                    items[2].onOtherSpace = mark.otherSpace
+                    items[2].tabPinned = mark.tabPinned
+                    let tabs = chrome.setTabs(items)
+                    let tab = tabs[2]
+                    let label = "\(position) grouped=\(grouped) \(mark.label)"
+                    host.orderBack(nil)
+                    chrome.revealTab(tab.view)
+                    chrome.layoutSubtreeIfNeeded()
+                    guard let panda = chrome.tabs.panda?.layer, panda.superlayer != nil else {
+                        failures.append("\(label): missing panda")
+                        continue
+                    }
+                    let button = tab.select.convert(tab.select.bounds, to: chrome.tabs)
+                    let group = tab.view.convert(tab.view.bounds, to: chrome.tabs)
+                    let shown = ([tab.select.audioIndicator, tab.select.otherSpaceIndicator, tab.close] as [NSView?]
+                        + tab.view.subviews.filter { $0.toolTip == L("固定中") })
+                        .compactMap { $0 }.filter { !$0.isHidden }
+                        .map { $0.convert($0.bounds, to: chrome.tabs) }
+                    // Only a vertical bar may put the panda below the icon, within the tab.
+                    let room = position.isVertical && panda.frame.maxY <= button.minY ? group : button
+                    if panda.frame.size != TabPanda.size || !room.contains(panda.frame)
+                        || shown.contains(where: { $0.intersects(panda.frame) }) {
+                        failures.append("\(label): panda \(panda.frame) in \(button) of \(group), marks \(shown)")
+                    }
+                    if position.isVertical, mark.label == "no mark", group.height != tabs[1].view.frame.height {
+                        failures.append("\(label): the tab grew to \(group.height) though the panda fit by its icon")
+                    }
+                    let pandaCenter = NSPoint(x: panda.frame.midX, y: panda.frame.midY)
+                    if let strip = chrome.tabs.superview,
+                       chrome.tabs.hitTest(strip.convert(pandaCenter, from: chrome.tabs)) !== tab.select {
+                        failures.append("\(label): clicking the panda did not reach the tab")
+                    }
+                    if position.isVertical, group.width > chrome.tabs.visibleRect.width + 0.5 {
+                        failures.append("\(label): the tab widened the vertical bar to \(group.width)")
+                    }
+                }
+            }
+        }
+        chrome.setTabBarPosition(.top)
+        return failures
     }
 
     /// With app colors on, the tabs of one application, including a combined tab of only its windows, share a tint
@@ -4118,7 +4195,8 @@ enum TabLayoutSmoke {
         }
         chrome.workspaceButton.title = String(repeating: "Long workspace name ", count: 6)
         checkVisible("long workspace name with crowded tabs")
-        if chrome.workspaceButton.frame.width > 49 {
+        // AppKit's native button title field has a 50-point minimum even though the workspace name constraint is 48.
+        if chrome.workspaceButton.frame.width > 50.5 {
             failures.append("crowded tabs did not take space from the workspace name")
         }
         chrome.workspaceButton.title = "Workspace"
