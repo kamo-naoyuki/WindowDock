@@ -81,6 +81,7 @@ final class AutoGroupCoordinator {
 
     private static let logger = Logger(subsystem: "WindowDock", category: "AutoGrouping")
     private let access: WindowAccessClient
+    private let responsiveness: ApplicationResponsiveness
     private let controllers: () -> [WorkspaceController]
     /// Saved workspaces; their rules wait while they're closed.
     var closedWorkspaces: () -> [SavedWorkspace] = { SavedLayout.load() }
@@ -104,6 +105,7 @@ final class AutoGroupCoordinator {
 
     init(access: WindowAccessClient = WindowAccessClient(), controllers: @escaping () -> [WorkspaceController]) {
         self.access = access
+        responsiveness = ApplicationResponsiveness(probe: access.probe)
         self.controllers = controllers
     }
 
@@ -198,10 +200,13 @@ final class AutoGroupCoordinator {
         let watch = watches[pid] ?? Watch(application: app)
         watches[pid] = watch
         if watch.observer == nil {
-            watch.observer = access.observeWindowCreation(app) { [weak self, weak watch] _ in
-                MainActor.assumeIsolated {
-                    guard let self, let watch else { return }
-                    self.windowCreated(watch)
+            // Retried on every poll, which would wait for an app that doesn't answer each time.
+            watch.observer = responsiveness.ask(app, checking: AXUIElementCreateApplication(pid)) {
+                access.observeWindowCreation(app) { [weak self, weak watch] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let watch else { return }
+                        self.windowCreated(watch)
+                    }
                 }
             }
             if watch.observer == nil {

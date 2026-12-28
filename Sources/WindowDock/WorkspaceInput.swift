@@ -160,7 +160,7 @@ struct ManagedWindowPress {
         // Workspaces sharing tabs across desktops all hold the window; only the one on its desktop can follow it.
         let holding = controllers.filter { controller in
             controller.session.windows.contains {
-                controller.session.access.windowID($0.candidate.element) == windowID
+                controller.session.windowNumber(of: $0) == windowID
             }
         }
         guard let first = holding.first else { return }

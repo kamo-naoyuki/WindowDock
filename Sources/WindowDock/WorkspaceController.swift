@@ -828,7 +828,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
             let tab = session.isPaneGroup(id) ? paneGroupTabItem(id) : tabItem(id)
             let windowID = session.managedWindowID(forTabEntry: id)
                 .flatMap { session.managedByID[$0] }
-                .flatMap { session.access.windowID($0.candidate.element) }
+                .flatMap { session.windowNumber(of: $0) }
             return TabOverviewItem(
                 number: KeyboardShortcutAction.shortcutNumber(at: index), title: tab.title, icon: tab.icon,
                 windowID: windowID, onOtherSpace: tab.onOtherSpace
@@ -1404,8 +1404,9 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         pendingSpaceTransferRollback = nil
         guard managedWindowMoveAction == .follow, managedWindowDrag == nil,
               let window = session.windows.first(where: {
-                  session.access.windowID($0.candidate.element) == windowServerWindow.id
+                  session.windowNumber(of: $0) == windowServerWindow.id
               }),
+              session.responsiveness.isAnswering(window.candidate),
               !session.windowsOnOtherSpaces.contains(window.id),
               let aligned = session.alignedFrame(for: window.id),
               let geometry = paneGeometry(for: window.id)
@@ -1446,15 +1447,20 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private func captureFollowerFrames(excluding leaderID: UUID) -> [UUID: CGRect] {
         var frames: [UUID: CGRect] = [:]
         for follower in session.windows
-            where follower.id != leaderID && !session.windowsOnOtherSpaces.contains(follower.id)
-            && !session.access.isFullScreen(follower.candidate.element) {
-            do {
-                frames[follower.id] = try session.access.frame(follower.candidate.element)
-            } catch {
-                WindowAccess.logger.error(
-                    "Could not save a follower's frame before a managed-window drag: \(error.localizedDescription, privacy: .public)"
-                )
+            where follower.id != leaderID && !session.windowsOnOtherSpaces.contains(follower.id) {
+            // The frame is read first: unlike the full-screen state, a failure tells that the app doesn't answer.
+            let frame = session.responsiveness.ask(follower.candidate) { () -> CGRect? in
+                do {
+                    return try session.access.frame(follower.candidate.element)
+                } catch {
+                    WindowAccess.logger.error(
+                        "Could not save a follower's frame before a managed-window drag: \(error.localizedDescription, privacy: .public)"
+                    )
+                    return nil
+                }
             }
+            guard let frame, !session.access.isFullScreen(follower.candidate.element) else { continue }
+            frames[follower.id] = frame
         }
         return frames
     }
@@ -1483,7 +1489,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
               !session.windowsOnOtherSpaces.contains(managed.id),
               session.cells.contains(managed.id),
               !session.access.isFullScreen(element),
-              let windowID = session.access.windowID(element),
+              let windowID = session.windowNumber(of: managed),
               let aligned = session.alignedFrame(for: managed.id),
               let geometry = paneGeometry(for: managed.id),
               let frame = try? session.access.frame(element),
@@ -1695,7 +1701,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let generation = liveWindowMover.beginGeneration()
         for (id, frame) in drag.followerFrames where !session.windowsOnOtherSpaces.contains(id) {
             guard let managed = session.managedByID[id],
-                  let windowID = session.access.windowID(managed.candidate.element)
+                  let windowID = session.windowNumber(of: managed)
             else { continue }
             liveWindowMover.submit(
                 processID: managed.candidate.application.processIdentifier,
@@ -2528,7 +2534,7 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         if let toolbar = toolbarPanelNumber, windowNumber == CGWindowID(toolbar) { return target(nil) }
         let cell = session.cells.firstIndex { id in
             id.flatMap { session.managedByID[$0] }
-                .map { session.access.windowID($0.candidate.element) == windowNumber } ?? false
+                .map { session.windowNumber(of: $0) == windowNumber } ?? false
         }
         return cell.map(target)
     }

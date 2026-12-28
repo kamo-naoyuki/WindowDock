@@ -83,7 +83,7 @@ final class SpaceWorkspaceGroup {
         let session = primary.session
         guard !session.windows.isEmpty else { return closeMembers() }
         let windows = session.windows.compactMap { managed -> (id: UUID, number: CGWindowID)? in
-            session.access.windowID(managed.candidate.element).map { (managed.id, $0) }
+            session.windowNumber(of: managed).map { (managed.id, $0) }
         }
         guard !windows.isEmpty else { return }
         let placed = workspaces.filter { !$0.quitting && $0.window.windowNumber > 0 }

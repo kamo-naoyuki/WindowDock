@@ -131,7 +131,9 @@ final class WindowSession {
     private(set) var windowsOnOtherSpaces: Set<UUID> = []
     private var lastSpaceCheck: TimeInterval = -.infinity
     private var spaceCheckedTabs: [UUID] = []
-    private var spaceWindowIDs: [UUID: (element: AXUIElement, number: CGWindowID)] = [:]
+    private var windowNumbers: [UUID: (element: AXUIElement, number: CGWindowID)] = [:]
+    /// Periodic checks, presses and drags ask apps through this, so one that doesn't answer stalls them once at most.
+    let responsiveness: ApplicationResponsiveness
     private var reportedSpaceQueryFailure = false
     private var requestedFrames: [UUID: CGRect] = [:]
     private var suspendedWindowIDs: Set<UUID> = []
@@ -184,6 +186,17 @@ final class WindowSession {
     init(access: WindowAccessClient = WindowAccessClient()) {
         self.access = access
         frameWriter = WindowFrameWriter(access: access)
+        responsiveness = ApplicationResponsiveness(probe: access.probe)
+    }
+
+    /// The WindowServer number of a managed window, which never changes, so its app is asked only until it's known.
+    /// Asking on every check would wait for an app that doesn't answer each time.
+    func windowNumber(of window: ManagedWindow) -> CGWindowID? {
+        let element = window.candidate.element
+        if let cached = windowNumbers[window.id], CFEqual(cached.element, element) { return cached.number }
+        guard let number = responsiveness.ask(window.candidate, { access.windowID(element) }) else { return nil }
+        windowNumbers[window.id] = (element, number)
+        return number
     }
 
     @discardableResult
@@ -193,16 +206,8 @@ final class WindowSession {
         guard force || spaceCheckedTabs != tabIDs || now - lastSpaceCheck >= 0.1 else { return false }
         lastSpaceCheck = now
         spaceCheckedTabs = tabIDs
-        spaceWindowIDs = spaceWindowIDs.filter { managedByID[$0.key] != nil }
-        let ids = windows.compactMap { window -> (UUID, CGWindowID)? in
-            let element = window.candidate.element
-            if let cached = spaceWindowIDs[window.id], CFEqual(cached.element, element) {
-                return (window.id, cached.number)
-            }
-            guard let number = access.windowID(element) else { return nil }
-            spaceWindowIDs[window.id] = (element, number)
-            return (window.id, number)
-        }
+        windowNumbers = windowNumbers.filter { managedByID[$0.key] != nil }
+        let ids = windows.compactMap { window in windowNumber(of: window).map { (window.id, $0) } }
         do {
             let snapshot = try access.spaceSnapshot([workspaceID] + ids.map(\.1))
             reportedSpaceQueryFailure = false
@@ -379,11 +384,12 @@ final class WindowSession {
             if timeoutError != .success {
                 WindowAccess.logger.error("Could not set live AX timeout: \(timeoutError.rawValue, privacy: .public)")
             }
-            guard !windowsOnOtherSpaces.contains(managed.id), !access.isFullScreen(managed.candidate.element),
+            guard !windowsOnOtherSpaces.contains(managed.id),
+                  !(responsiveness.isAnswering(managed.candidate) && access.isFullScreen(managed.candidate.element)),
                   let frame = target(for: managed.id, in: targets, area: area)
             else { continue }
             frames[managed.id] = frame
-            if let id = access.windowID(managed.candidate.element) { windowIDs[managed.id] = id }
+            if let id = windowNumber(of: managed) { windowIDs[managed.id] = id }
         }
         let visible = presentationOrder.compactMap { managed -> (UUID, CGWindowID, pid_t)? in
             guard managed.id != leaderID, frames[managed.id] != nil,
@@ -2560,7 +2566,11 @@ final class WindowSession {
                 closedIDs.insert(window.id)
                 continue
             }
-            let probe = access.probe(window.candidate.element)
+            // A busy app still owns its windows, so one that doesn't answer is left alone until it does.
+            guard let probe = responsiveness.ask(window.candidate, {
+                let probe = access.probe(window.candidate.element)
+                return probe.error == .cannotComplete ? nil : probe
+            }) else { continue }
             // Some apps keep the AX element alive after removing the window from their window list.
             if let number = window.closingWindowID, [.success, .noValue, .attributeUnsupported].contains(probe.error) {
                 let app = window.candidate.application
@@ -2578,7 +2588,7 @@ final class WindowSession {
                 managedByID[window.id]?.candidate.title = title
                 titleChanged = true
             }
-            // A busy app still owns its window; only a stale element is looked up again.
+            // Only a stale element is looked up again.
             if probe.error == .invalidUIElement {
                 if let fresh = reresolve(window) {
                     titleChanged = titleChanged || window.candidate.title != fresh.title

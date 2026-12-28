@@ -163,6 +163,9 @@ enum WorkspaceBackgroundSmoke {
             let failures: [String]
             if CommandLine.arguments.contains("--workspace-resize-sync-only") {
                 failures = WindowSessionSmoke.runWorkspaceFrameInteractionSyncChecks()
+            } else if CommandLine.arguments.contains("--unresponsive-app-only") {
+                failures = WindowSessionSmoke.runUnresponsiveApplicationChecks()
+                    + WindowSessionSmoke.runUnresponsiveAutoGroupChecks()
             } else if tabOrderOnly {
                 failures = WindowSessionSmoke.runSameAppTabOrderChecks()
                     + WindowSessionSmoke.runWindowInsertionChecks() + WindowSessionSmoke.runTransferChecks()
@@ -276,6 +279,8 @@ enum WorkspaceBackgroundSmoke {
                         ? "PASS: stable same-app tab ordering, additions, moves, transfers, pins and combined tabs"
                         : CommandLine.arguments.contains("--workspace-resize-sync-only")
                         ? "PASS: interactive workspace resize sync and settled tab alignment"
+                        : CommandLine.arguments.contains("--unresponsive-app-only")
+                        ? "PASS: checks, clicks and drags not waiting for an app that doesn't answer"
                         : paneDividerWidthOnly
                         ? "PASS: pane divider width setting, range validation, applied gap and double-click target"
                         : languageSettingsOnly

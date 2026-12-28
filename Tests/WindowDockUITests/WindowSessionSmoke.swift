@@ -3737,6 +3737,111 @@ enum WindowSessionSmoke {
         return failures
     }
 
+    /// An app that stops answering, e.g. while the Mac is short of memory, must not keep stalling the main thread: the
+    /// periodic checks, clicks and drags wait for it once at most, and it is followed again once it answers.
+    static func runUnresponsiveApplicationChecks() -> [String] {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
+            return ["the unresponsive app fixture needs the Dock as a second application"]
+        }
+        final class Hang: @unchecked Sendable {
+            private let lock = NSLock()
+            private var hanging = false
+            private var stalls = 0
+            var isHanging: Bool {
+                get { lock.withLock { hanging } }
+                set { lock.withLock { hanging = newValue } }
+            }
+            /// Requests that kept the main thread waiting.
+            var mainThreadStalls: Int { lock.withLock { stalls } }
+            /// Waits like an Accessibility request that times out, and returns whether it did.
+            func timesOut(_ index: Int?) -> Bool {
+                guard let index, index > 0, isHanging else { return false }
+                if Thread.isMainThread { lock.withLock { stalls += 1 } }
+                Thread.sleep(forTimeInterval: 0.25)
+                return true
+            }
+        }
+        let hang = Hang()
+        let model = Model(windowCount: 4)
+        var client = access(for: model)
+        let answering = client
+        client.windowID = { hang.timesOut(try? model.index(of: $0)) ? nil : answering.windowID($0) }
+        client.probe = {
+            hang.timesOut(try? model.index(of: $0))
+                ? WindowProbeResult(error: .cannotComplete, title: nil) : answering.probe($0)
+        }
+        client.isFullScreen = { hang.timesOut(try? model.index(of: $0)) ? false : answering.isFullScreen($0) }
+        client.frame = {
+            if hang.timesOut(try? model.index(of: $0)) {
+                throw WindowAccessError(operation: kAXPositionAttribute, code: .cannotComplete)
+            }
+            return try answering.frame($0)
+        }
+        let controller = WorkspaceController(name: "Unresponsive app", access: client)
+        defer {
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        controller.managedWindowMoveAction = .follow
+        controller.window.orderFrontRegardless()
+        // The first window's app keeps answering; the others belong to the app that stops.
+        controller.session.add(model.windows.enumerated().map { index, window in
+            WindowCandidate(element: window.element, application: index == 0 ? dock : .current, title: "Test \(index)")
+        })
+        controller.session.select(controller.session.windows[0].id)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        controller.refreshWindowSpaces()
+        controller.session.pruneClosedWindows()
+
+        var failures: [String] = []
+        func title(_ index: Int) -> String? {
+            controller.session.windows.first { CFEqual($0.candidate.element, model.windows[index].element) }?
+                .candidate.title
+        }
+        hang.isHanging = true
+        for _ in 0 ..< 3 {
+            controller.refreshWindowSpaces()
+            controller.session.pruneClosedWindows()
+        }
+        if hang.mainThreadStalls > 1 {
+            failures.append("periodic checks waited \(hang.mainThreadStalls) times for an app that doesn't answer")
+        }
+        let stallsBeforePress = hang.mainThreadStalls
+        var press = ManagedWindowPress()
+        press.windowReceivingClick = { _, _ in 1 }
+        press.windows = {
+            [WindowServerWindow(id: 1, processID: dock.processIdentifier, frame: model.windows[0].frame)]
+        }
+        press.begin(at: .zero, reachedWindowDock: false, controllers: [controller])
+        if !controller.isTrackingManagedWindowDrag {
+            failures.append("a window could not be dragged while another tab's app doesn't answer")
+        }
+        controller.cancelManagedWindowDrag()
+        if hang.mainThreadStalls > stallsBeforePress {
+            failures.append(
+                "a press waited \(hang.mainThreadStalls - stallsBeforePress) times for an app that doesn't answer"
+            )
+        }
+        model.titles[0] = "Still followed"
+        controller.session.pruneClosedWindows()
+        if title(0) != "Still followed" {
+            failures.append("an app that doesn't answer stopped other apps' tabs from being updated")
+        }
+        if controller.session.windows.count != 4 { failures.append("an app that doesn't answer lost its tabs") }
+
+        hang.isHanging = false
+        model.titles[1] = "Answers again"
+        let deadline = Date().addingTimeInterval(6)
+        while title(1) != "Answers again", Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            controller.session.pruneClosedWindows()
+        }
+        if title(1) != "Answers again" {
+            failures.append("an app that answers again was not followed again")
+        }
+        return failures
+    }
+
     /// A tab whose window stops answering must not take over another workspace's window of the same app,
     /// which would leave both workspaces managing it and make it impossible to move.
     static func runReresolveChecks() -> [String] {
@@ -4577,6 +4682,62 @@ enum WindowSessionSmoke {
 
     /// A registered app's new windows join their workspace in the background; windows that already existed,
     /// were released, belong elsewhere, are awaited by a launcher, or appeared while the workspace was paused don't.
+    /// Watching an app that doesn't answer for new windows fails after a wait, so it must not be retried on every poll.
+    static func runUnresponsiveAutoGroupChecks() -> [String] {
+        final class Hang: @unchecked Sendable {
+            private let lock = NSLock()
+            private var hanging = true
+            var isHanging: Bool {
+                get { lock.withLock { hanging } }
+                set { lock.withLock { hanging = newValue } }
+            }
+        }
+        let hang = Hang()
+        var client = access(for: Model(windowCount: 1))
+        client.allWindowIDs = { _ in [] }
+        client.probe = { _ in
+            guard hang.isHanging else { return WindowProbeResult(error: .success, title: "") }
+            Thread.sleep(forTimeInterval: 0.25)
+            return WindowProbeResult(error: .cannotComplete, title: nil)
+        }
+        var attempts = 0
+        var observed = false
+        client.observeWindowCreation = { _, _ in
+            attempts += 1
+            if hang.isHanging {
+                Thread.sleep(forTimeInterval: 0.25)
+                return nil
+            }
+            observed = true
+            return NSObject()
+        }
+        let controller = WorkspaceController(name: "Unresponsive auto group", access: client)
+        let coordinator = AutoGroupCoordinator(access: client, controllers: { [controller] })
+        coordinator.runningApplications = { [.current] }
+        coordinator.bundleIdentifier = { _ in "test.unresponsive" }
+        coordinator.readsWindowsInBackground = false
+        coordinator.closedWorkspaces = { [] }
+        controller.autoGroupBundleIDs = ["test.unresponsive"]
+        defer {
+            coordinator.stop()
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        var failures: [String] = []
+        for _ in 0 ..< 4 { coordinator.poll() }
+        if attempts != 1 {
+            failures.append("polling waited \(attempts) times to watch an app that doesn't answer for new windows")
+        }
+        hang.isHanging = false
+        let deadline = Date().addingTimeInterval(6)
+        while !observed, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            coordinator.poll()
+        }
+        if !observed { failures.append("an app that answers again was not watched for new windows") }
+        return failures
+    }
+
     static func runAutoGroupChecks() -> [String] {
         var failures: [String] = []
         let bundleID = "test.autogroup"
@@ -9255,6 +9416,8 @@ enum WindowSessionSmoke {
         failures += runWindowEventRefitChecks()
         failures += runWindowEventReturnPolicyChecks()
         failures += runReresolveChecks()
+        failures += runUnresponsiveApplicationChecks()
+        failures += runUnresponsiveAutoGroupChecks()
         failures += runTabTransferRevealChecks()
         failures += runOutsideTabDropChecks()
         failures += runTabSendMenuChecks()
