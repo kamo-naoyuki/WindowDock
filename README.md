@@ -1,5 +1,7 @@
 # WindowDock
 
+English · [日本語](README.ja.md) · [简体中文](README.zh.md) · [한국어](README.ko.md) · [Español](README.es.md)
+
 Bring windows from different Mac apps together as tabs, just like in a browser.
 
 ![A workspace showing a web page, notes and a chat side by side, with a tab for each window](docs/images/panes.png)
