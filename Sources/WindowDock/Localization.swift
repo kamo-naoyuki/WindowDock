@@ -4,7 +4,18 @@ import WindowDockCore
 /// UI strings are keyed by their Japanese text (the source language).
 /// The language follows the OS preferred-language list; unsupported languages fall back to English.
 enum Localization {
-    enum Language: Int { case en = 0, zh, ko, es }
+    enum Language: Int {
+        case en = 0, zh, ko, es
+
+        var uiLanguage: UILanguage {
+            switch self {
+            case .en: .en
+            case .zh: .zh
+            case .ko: .ko
+            case .es: .es
+            }
+        }
+    }
 
     static let current = resolve(
         choice: ApplicationLanguageSettings().choice, preferredLanguages: Locale.preferredLanguages
@@ -101,6 +112,13 @@ private let translations: [String: [String]] = [
     "ウィンドウ一覧の変換": ["converting the window list", "转换窗口列表", "창 목록 변환", "convertir la lista de ventanas"],
 
     "アップデートを確認…": ["Check for Updates…", "检查更新…", "업데이트 확인…", "Buscar actualizaciones…"],
+    "新機能": ["What’s New", "新功能", "새로운 기능", "Novedades"],
+    "新機能…": ["What’s New…", "新功能…", "새로운 기능…", "Novedades…"],
+    "次のバージョン": ["Next Version", "下一版本", "다음 버전", "Próxima versión"],
+    "更新後に新機能を表示する": [
+        "Show What’s New after updates", "更新后显示新功能", "업데이트 후 새로운 기능 표시",
+        "Mostrar las novedades después de actualizar",
+    ],
     "アップデートを自動的に確認する": [
         "Check for updates automatically", "自动检查更新", "업데이트 자동 확인", "Buscar actualizaciones automáticamente",
     ],
@@ -534,6 +552,31 @@ private let translations: [String: [String]] = [
     ],
     "上下の分割を均等にする": [
         "Equalize Top and Bottom Split", "均分上下分割", "상하 분할 균등하게 만들기", "Igualar división superior e inferior",
+    ],
+    "左右の比率": ["Left and Right Ratio", "左右比例", "좌우 비율", "Proporción izquierda y derecha"],
+    "上下の比率": ["Top and Bottom Ratio", "上下比例", "상하 비율", "Proporción superior e inferior"],
+    "比率を指定…": ["Other Ratio…", "指定比例…", "비율 지정…", "Otra proporción…"],
+    "ペインの比率": ["Pane Ratio", "窗格比例", "패널 비율", "Proporción de los paneles"],
+    "変更": ["Change", "更改", "변경", "Cambiar"],
+    "この比率は使えません。": [
+        "This ratio can’t be used.", "无法使用此比例。", "이 비율은 사용할 수 없습니다.", "No se puede usar esta proporción.",
+    ],
+    "%d個の数字を「:」で区切って入力してください（例: %@）。どのペインも全体の5%%以上にしてください。": [
+        "Enter %d numbers separated by colons, such as %@. Give every pane at least 5%% of the total.",
+        "请输入 %d 个用冒号分隔的数字，例如 %@。每个窗格至少占总体的 5%%。",
+        "숫자 %d개를 콜론으로 구분해 입력하세요(예: %@). 모든 패널은 전체의 5%% 이상이어야 합니다.",
+        "Escribe %d números separados por dos puntos, por ejemplo %@. Cada panel debe ocupar al menos el 5%% del total.",
+    ],
+    "右クリックで比率を変更": [
+        "Right-click to change the ratio", "右键点击可更改比例", "오른쪽 클릭하여 비율 변경",
+        "Haz clic derecho para cambiar la proporción",
+    ],
+    "この方向には分割されていません": [
+        "Not Split in This Direction", "未在此方向分割", "이 방향으로 분할되지 않음", "Sin dividir en esta dirección",
+    ],
+    "ペインの境界をきりのよい比率に吸着させる": [
+        "Snap Pane Dividers to Round Ratios", "将窗格分隔线吸附到整齐的比例", "패널 경계를 딱 맞는 비율에 맞추기",
+        "Ajustar los divisores de paneles a proporciones exactas",
     ],
     "列を均等にする": ["Equalize Columns", "均分列", "열 균등하게 만들기", "Igualar columnas"],
     "行を均等にする": ["Equalize Rows", "均分行", "행 균등하게 만들기", "Igualar filas"],

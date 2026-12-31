@@ -162,6 +162,8 @@ Puedes volver a dividir los paneles, hasta 4×4, como en la imagen del principio
 <details>
 <summary>Detalles</summary>
 
+- Para fijar una proporción exacta, haz clic derecho en un divisor y elige una, como **70 : 30**. Solo cambian los paneles que tiene a los lados. Para ajustar todas las columnas o filas a la vez, haz clic derecho en el número de columnas o filas, a la derecha de la barra de pestañas, o usa **Panel → Proporción izquierda y derecha** en el menú de una pestaña. **Otra proporción…** admite cualquiera, como 50:30:20.
+- La proporción se muestra mientras arrastras un divisor. Para que se detenga en proporciones exactas como 1:1 o 1:2, activa **Ajustes → Ajustar los divisores de paneles a proporciones exactas** (desactivado por defecto). Mantén pulsada ⌘ para arrastrar libremente.
 - Haz doble clic en un divisor para igualar los paneles. En **Ajustes** puedes desactivarlo o cambiar el grosor del divisor.
 - Fija un panel para que siga a la vista mientras cambias de pestaña.
 - Un panel no se reduce por debajo del tamaño mínimo de la ventana que muestra. Las ventanas de las pestañas en segundo plano no influyen.
@@ -303,6 +305,6 @@ Puedes cambiarlos y definir atajos para paneles y espacios de trabajo en los aju
 - **Idioma:** inglés, japonés, chino, coreano o español. Reinicia WindowDock después de cambiarlo.
 - **Pestañas nuevas:** coloca las pestañas que añades al final o después de la seleccionada. Las ventanas añadidas automáticamente siempre van al final.
 - **Inicio de sesión:** abre WindowDock automáticamente al iniciar sesión.
-- **Actualizaciones:** elige si quieres buscarlas, y descargarlas e instalarlas, automáticamente.
+- **Actualizaciones:** elige si quieres buscarlas, y descargarlas e instalarlas, automáticamente. Después de actualizar, **Novedades** muestra los cambios; puedes abrirlo cuando quieras desde el menú **WindowDock** o desactivar su apertura en **Ajustes**.
 
 [MIT License](LICENSE)

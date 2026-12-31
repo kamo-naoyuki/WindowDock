@@ -2293,6 +2293,235 @@ enum WindowSessionSmoke {
         return failures
     }
 
+    /// Ratios from the grid selectors' right-click menus, tab menus and divider menus, and snapping divider drags.
+    static func runPaneRatioChecks() -> [String] {
+        var failures: [String] = []
+        let model = Model(windowCount: 4)
+        let controller = WorkspaceController(name: "Pane ratios", access: access(for: model))
+        defer {
+            controller.quitting = true
+            controller.window.orderOut(nil)
+        }
+        guard let chrome = controller.window.contentView as? WorkspaceChromeView else {
+            return ["pane ratio fixture could not find its chrome"]
+        }
+        controller.session.add(
+            model.windows.map {
+                WindowCandidate(element: $0.element, application: .current, title: "Pane ratio probe")
+            }
+        )
+        let stage = chrome.stage
+        func event(_ type: NSEvent.EventType, _ point: NSPoint, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: stage.convert(point, to: nil), modifierFlags: flags, timestamp: 0,
+                windowNumber: controller.window.windowNumber, context: nil, eventNumber: 7, clickCount: 1, pressure: 1
+            )!
+        }
+        func choose(_ title: String, in menu: NSMenu?, _ context: String) {
+            menu?.update()
+            guard let item = menu?.item(withTitle: title), item.isEnabled, let action = item.action,
+                  NSApp.sendAction(action, to: item.target, from: item)
+            else {
+                failures.append("\(context) did not offer \(title)")
+                return
+            }
+            chrome.layoutSubtreeIfNeeded()
+        }
+        func expect(_ lengths: [CGFloat], _ ratio: [CGFloat], _ context: String) {
+            if !PaneRatio.matches(lengths, ratio) { failures.append("\(context): \(lengths) is not \(ratio)") }
+            // The app does this on the next main-queue turn, which cannot run inside this check.
+            controller.syncIfVisible()
+            guard let targets = controller.session.targetFrames?() else { return }
+            for (cell, id) in controller.session.cells.enumerated() {
+                guard let id,
+                      let index = controller.session.windows.firstIndex(where: { $0.id == id }) else { continue }
+                if model.windows[index].frame != targets[cell] {
+                    failures.append("\(context): the window in pane \(cell + 1) did not follow the ratio")
+                }
+            }
+        }
+        func widths(_ count: Int) -> [CGFloat] { chrome.gridAreas.prefix(count).map(\.frame.width) }
+        func selectorMenu(_ selector: GridSelectorButton) -> NSMenu? {
+            selector.menu(for: event(.rightMouseDown, .zero))
+        }
+
+        // One pane has no ratio, and the count menu itself must not change.
+        let unsplit = selectorMenu(chrome.columnSelector)
+        unsplit?.update()
+        if unsplit?.items.count != 1 || unsplit?.items.first?.isEnabled != false {
+            failures.append("the selector offered ratios for a single pane")
+        }
+
+        controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        chrome.layoutSubtreeIfNeeded()
+        choose("70 : 30", in: selectorMenu(chrome.columnSelector), "the column selector")
+        expect(widths(2), [70, 30], "two columns")
+        if selectorMenu(chrome.columnSelector)?.item(withTitle: "70 : 30")?.state != .on {
+            failures.append("the selector's menu did not check the current ratio")
+        }
+        choose("1 : 2", in: controller.activePaneMenu().item(withTitle: L("左右の比率"))?.submenu, "the pane menu")
+        expect(widths(2), [1, 2], "two columns from the pane menu")
+
+        controller.session.setGrid(WorkspaceGridSize(columns: 3, rows: 1))
+        chrome.layoutSubtreeIfNeeded()
+        choose("1 : 2 : 1", in: selectorMenu(chrome.columnSelector), "the column selector with three columns")
+        expect(widths(3), [1, 2, 1], "three columns")
+        stage.setRatio([50, 30, 20], along: .horizontal, containingPaneAt: 0)
+        chrome.layoutSubtreeIfNeeded()
+        expect(widths(3), [50, 30, 20], "a typed three-column ratio")
+        // A divider's own menu moves only the panes beside it.
+        let divider = NSPoint(
+            x: (chrome.gridAreas[1].frame.maxX + chrome.gridAreas[2].frame.minX) / 2, y: stage.bounds.midY
+        )
+        choose("1 : 1", in: stage.menu(for: event(.rightMouseDown, divider)), "a grid divider")
+        expect(widths(3), [50, 25, 25], "a divider among three columns")
+
+        controller.session.setGrid(WorkspaceGridSize(columns: 1, rows: 3))
+        chrome.layoutSubtreeIfNeeded()
+        choose("2 : 1 : 1", in: selectorMenu(chrome.rowSelector), "the row selector")
+        expect(chrome.gridAreas.map(\.frame.height), [2, 1, 1], "three rows")
+        let rowDivider = NSPoint(
+            x: stage.bounds.midX, y: (chrome.gridAreas[0].frame.minY + chrome.gridAreas[1].frame.maxY) / 2
+        )
+        choose("1 : 2", in: stage.menu(for: event(.rightMouseDown, rowDivider)), "a row divider")
+        expect(chrome.gridAreas.map(\.frame.height), [1, 2, 1], "a divider among three rows")
+
+        // Splitting a pane again nests the splits, but the selector shows and changes three columns.
+        controller.session.setCustomLayout(.split(axis: .horizontal, weights: [1, 1], children: [
+            .pane, .split(axis: .horizontal, weights: [1, 1], children: [.pane, .pane]),
+        ]))
+        chrome.layoutSubtreeIfNeeded()
+        choose("1 : 1 : 1", in: selectorMenu(chrome.columnSelector), "the column selector with nested columns")
+        expect(widths(3), [1, 1, 1], "nested columns")
+        let nested = NSPoint(
+            x: (chrome.gridAreas[1].frame.maxX + chrome.gridAreas[2].frame.minX) / 2, y: stage.bounds.midY
+        )
+        choose("2 : 1", in: stage.menu(for: event(.rightMouseDown, nested)), "a nested divider")
+        expect(Array(widths(3).suffix(2)), [2, 1], "a nested divider")
+
+        // The windows in front of the workspace take right-clicks on a narrow divider; the menu must still open.
+        controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+        controller.setPaneDividerWidth(4)
+        controller.window.orderFront(nil)
+        chrome.layoutSubtreeIfNeeded()
+        controller.syncIfVisible()
+        let rightClick = PaneDividerRightClick()
+        var opened: NSMenu?
+        rightClick.openMenu = { menu, _ in opened = menu }
+        func screenPoint(_ point: NSPoint) -> NSPoint {
+            controller.window.convertPoint(toScreen: stage.convert(point, to: nil))
+        }
+        let gap = screenPoint(NSPoint(x: chrome.gridAreas[0].frame.maxX + 2, y: stage.bounds.midY))
+        let inPane = screenPoint(NSPoint(x: chrome.gridAreas[0].frame.midX, y: stage.bounds.midY))
+        let paneWindow = controller.session.cells[0].flatMap { controller.session.managedByID[$0] }
+            .flatMap { controller.session.windowNumber(of: $0) }
+        if paneWindow == nil { failures.append("the pane's window has no window number") }
+        for (name, window, start, end, opens) in [
+            ("a pane window's edge", paneWindow, gap, gap, true),
+            ("a window covering the divider", CGWindowID.max, gap, gap, false),
+            ("the inside of a pane", paneWindow, inPane, inPane, false),
+            ("a right-drag from the divider", paneWindow, gap, NSPoint(x: gap.x + 40, y: gap.y), false),
+        ] {
+            opened = nil
+            rightClick.windowReceivingClick = { _, _ in window }
+            rightClick.begin(at: start, controllers: [controller])
+            rightClick.end(at: end)
+            if (opened?.item(withTitle: "70 : 30") != nil) != opens {
+                failures.append("a right-click on \(name) \(opens ? "did not open" : "opened") the divider menu")
+            }
+        }
+        controller.setPaneDividerWidth(PaneLayout.dividerThickness)
+        chrome.layoutSubtreeIfNeeded()
+
+        // Drags are free by default, snap with the setting on, and are free again with Command held.
+        for custom in [false, true] {
+            for (snaps, flags, snapped) in [
+                (false, NSEvent.ModifierFlags(), false), (true, [], true), (true, .command, false),
+            ] {
+                if custom {
+                    controller.session.setCustomLayout(.grid(columnWeights: [1, 1], rowWeights: [1]))
+                } else {
+                    controller.session.setGrid(.single)
+                    controller.session.setGrid(WorkspaceGridSize(columns: 2, rows: 1))
+                }
+                chrome.layoutSubtreeIfNeeded()
+                stage.setRatio([1, 1], along: .horizontal, containingPaneAt: 0)
+                chrome.layoutSubtreeIfNeeded()
+                controller.setSnapsPaneDividersToRatios(snaps)
+                let total = widths(2).reduce(0, +)
+                let start = NSPoint(
+                    x: (chrome.gridAreas[0].frame.maxX + chrome.gridAreas[1].frame.minX) / 2, y: stage.bounds.midY
+                )
+                let end = NSPoint(x: start.x + total * 0.2 - 6, y: start.y)
+                NSApp.postEvent(event(.leftMouseDragged, end, flags), atStart: false)
+                NSApp.postEvent(event(.leftMouseUp, end, flags), atStart: false)
+                stage.mouseDown(with: event(.leftMouseDown, start, flags))
+                chrome.layoutSubtreeIfNeeded()
+                let expected = total * 0.7 - (snapped ? 0 : 6)
+                if abs(widths(2)[0] - expected) > 0.6 {
+                    failures.append(
+                        "dragging a divider (custom: \(custom), snaps: \(snaps), Command: \(!flags.isEmpty)) "
+                            + "left \(widths(2)[0]) instead of \(expected)"
+                    )
+                }
+            }
+        }
+        return failures
+    }
+
+    static func runReleaseNotesChecks() -> [String] {
+        var failures: [String] = []
+        let suite = "WindowDock.ReleaseNotesSmoke.\(UUID().uuidString)"
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["release notes fixture has no defaults"] }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (name, mark) in [("1.1", ""), ("1.2", ""), ("1.3", "silent\n"), ("next", "")] {
+                let text = mark + UILanguage.allCases.map { "## \($0.rawValue)\n- **Change** in \(name)\n" }.joined()
+                try text.write(to: folder.appendingPathComponent("\(name).md"), atomically: true, encoding: .utf8)
+            }
+        } catch {
+            return ["release notes fixture: \(error)"]
+        }
+        /// Launches a version and returns the versions its notes window shows, nil when none opens.
+        func launch(_ version: String, local: Bool = false, enabled: Bool = true) -> [String]? {
+            let presenter = ReleaseNotesPresenter(folder: folder)
+            presenter.applicationLaunched(
+                version: version, isLocalBuild: local, isEnabled: enabled, defaults: defaults
+            )
+            let active = NSApp.isActive
+            presenter.showPending()
+            defer { presenter.close() }
+            if NSApp.isActive != active { failures.append("notes after an update activated WindowDock") }
+            guard presenter.isShown else { return nil }
+            if presenter.shownText.contains("**") || !presenter.shownText.contains("Change in") {
+                failures.append("the notes were not formatted: \(presenter.shownText)")
+            }
+            return ["1.1", "1.2", "1.3", "next"].filter { presenter.shownText.contains("in \($0)\n") }
+        }
+        func expect(_ shown: [String]?, _ expected: [String]?, _ context: String) {
+            if shown != expected { failures.append("\(context) showed \(String(describing: shown))") }
+        }
+        expect(launch("1.1", local: true), nil, "a local build")
+        expect(launch("1.1"), nil, "a new user's first launch")
+        expect(launch("1.1"), nil, "the same version again")
+        expect(launch("1.3"), ["1.2", "1.3"], "an update that skipped a version")
+        expect(launch("1.3"), nil, "the launch after the notes")
+        defaults.set("1.2", forKey: ReleaseNotesPresenter.lastSeenKey)
+        expect(launch("1.3"), nil, "an update with only small fixes")
+        defaults.set("1.1", forKey: ReleaseNotesPresenter.lastSeenKey)
+        expect(launch("1.2", enabled: false), nil, "an update with the setting off")
+        expect(launch("1.2"), nil, "turning the setting on later")
+        defaults.removeObject(forKey: ReleaseNotesPresenter.lastSeenKey)
+        defaults.set(Data(), forKey: "lastWindows")
+        expect(launch("1.2"), ["1.2"], "an update from a version without this feature")
+        return failures
+    }
+
     static func runPaneDividerWidthChecks() -> [String] {
         let suite = "WindowDock.PaneDividerWidthSmoke.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
@@ -9406,6 +9635,8 @@ enum WindowSessionSmoke {
         failures += runTabSelectionFeedbackChecks()
         failures += runNestedPaneUIChecks()
         failures += runNestedPaneLimitChecks()
+        failures += runPaneRatioChecks()
+        failures += runReleaseNotesChecks()
         failures += runNestedPaneMinimumChecks()
         failures += runManyTabMoveChecks()
         failures += runRemovalApertureChecks()

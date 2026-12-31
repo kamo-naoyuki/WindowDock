@@ -45,6 +45,27 @@ private final class DividerEqualizationRequest: NSObject {
     }
 }
 
+private final class PaneRatioRequest: NSObject {
+    enum Target {
+        /// Every pane of the run that contains a pane.
+        case run(axis: PaneLayout.Axis, pane: Int)
+        /// The two sides of one divider.
+        case customDivider(PaneLayout.Divider)
+        case gridDivider(axis: PaneLayout.Axis, index: Int)
+    }
+
+    let target: Target
+    /// Nil asks the user for one.
+    let ratio: [CGFloat]?
+    let lengths: [CGFloat]
+
+    init(_ target: Target, ratio: [CGFloat]?, lengths: [CGFloat]) {
+        self.target = target
+        self.ratio = ratio
+        self.lengths = lengths
+    }
+}
+
 final class WorkspaceGridView: NSView {
     private(set) var gridSize = WorkspaceGridSize.single
     private(set) var displayedGridSize: WorkspaceGridSize? = .single
@@ -58,11 +79,13 @@ final class WorkspaceGridView: NSView {
     var menuForPane: ((Int) -> NSMenu?)?
     private(set) var dividerThickness = PaneLayout.dividerThickness
     var equalizesOnDividerDoubleClick = true
+    /// Whether a dragged divider snaps to round ratios; holding Command drags it freely.
+    var snapsDividersToRatios = false
     private var columnWeights: [CGFloat] = [1]
     private var rowWeights: [CGFloat] = [1]
     private var columnMinimums: [CGFloat] = [0]
     private var rowMinimums: [CGFloat] = [0]
-    private var activeCell = 0
+    private(set) var activeCell = 0
     private var switchTargetCell: Int?
     private var pinnedCells: Set<Int> = []
     private var lastBoundsSize = NSSize.zero
@@ -366,17 +389,26 @@ final class WorkspaceGridView: NSView {
                 equalize(.custom(path: divider.path))
                 return
             }
+            let ratioLabel = PaneRatioLabel()
+            defer { ratioLabel.orderOut(nil) }
             while let next = NSApp.nextEvent(
                 matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking,
                 dequeue: true
             )
             {
                 let current = convert(next.locationInWindow, from: nil)
-                let delta = divider.axis == .horizontal ? current.x - point.x : point.y - current.y
+                let first = divider.lengths[divider.index], total = first + divider.lengths[divider.index + 1]
+                let moved = divider.axis == .horizontal ? current.x - point.x : point.y - current.y
+                let delta = draggedLength(first + moved, total: total, event: next) - first
                 if let resized = customLayout.resizing(divider, by: delta) {
                     self.customLayout = resized
                     onCustomLayoutChange?(resized)
                     layoutCells()
+                    if let shown = nestedDividers.first(where: {
+                        $0.path == divider.path && $0.index == divider.index
+                    }) {
+                        showRatio([shown.lengths[shown.index ..< shown.index + 2]], in: ratioLabel, event: next)
+                    }
                 }
                 if next.type == .leftMouseUp { break }
             }
@@ -396,16 +428,22 @@ final class WorkspaceGridView: NSView {
         }
         let initialWidths = (0 ..< gridSize.columns).map { areas[$0].frame.width }
         let initialHeights = (0 ..< gridSize.rows).map { areas[$0 * gridSize.columns].frame.height }
+        let ratioLabel = PaneRatioLabel()
+        defer { ratioLabel.orderOut(nil) }
         while let next = NSApp.nextEvent(
             matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true
         )
         {
+            var pairs: [ArraySlice<CGFloat>] = []
             let current = convert(next.locationInWindow, from: nil)
             if let column {
                 let total = initialWidths[column] + initialWidths[column + 1]
                 if total >= columnMinimums[column] + columnMinimums[column + 1] {
                     let first = min(
-                        max(initialWidths[column] + current.x - point.x, columnMinimums[column]),
+                        max(
+                            draggedLength(initialWidths[column] + current.x - point.x, total: total, event: next),
+                            columnMinimums[column]
+                        ),
                         total - columnMinimums[column + 1]
                     )
                     var sizes = initialWidths
@@ -413,25 +451,43 @@ final class WorkspaceGridView: NSView {
                     sizes[column + 1] = total - first
                     let sum = sizes.reduce(0, +)
                     if sum > 0 { columnWeights = sizes.map { $0 / sum } }
+                    pairs.append(sizes[column ..< column + 2])
                 }
             }
             if let row {
                 let total = initialHeights[row] + initialHeights[row + 1]
                 if total >= rowMinimums[row] + rowMinimums[row + 1] {
                     let first = min(
-                        max(initialHeights[row] + point.y - current.y, rowMinimums[row]), total - rowMinimums[row + 1]
+                        max(
+                            draggedLength(initialHeights[row] + point.y - current.y, total: total, event: next),
+                            rowMinimums[row]
+                        ),
+                        total - rowMinimums[row + 1]
                     )
                     var sizes = initialHeights
                     sizes[row] = first
                     sizes[row + 1] = total - first
                     let sum = sizes.reduce(0, +)
                     if sum > 0 { rowWeights = sizes.map { $0 / sum } }
+                    pairs.append(sizes[row ..< row + 2])
                 }
             }
             layoutCells()
             reportGridWeights()
+            showRatio(pairs, in: ratioLabel, event: next)
             if next.type == .leftMouseUp { break }
         }
+    }
+
+    private func draggedLength(_ length: CGFloat, total: CGFloat, event: NSEvent) -> CGFloat {
+        guard snapsDividersToRatios, !event.modifierFlags.contains(.command) else { return length }
+        return PaneRatio.snapped(first: length, total: total)
+    }
+
+    private func showRatio(_ pairs: [ArraySlice<CGFloat>], in label: PaneRatioLabel, event: NSEvent) {
+        guard event.type == .leftMouseDragged, let window, !pairs.isEmpty else { return }
+        let lines = pairs.map { PaneRatio.percentages(Array($0)).map { "\($0)%" }.joined(separator: " : ") }
+        label.show(lines.joined(separator: "\n"), near: window.convertPoint(toScreen: event.locationInWindow))
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -440,7 +496,7 @@ final class WorkspaceGridView: NSView {
         return menu
     }
 
-    private func dividerMenu(at point: NSPoint) -> NSMenu? {
+    func dividerMenu(at point: NSPoint) -> NSMenu? {
         let menu = NSMenu()
         if let customLayout {
             guard let geometry = customLayout.geometry(
@@ -454,6 +510,11 @@ final class WorkspaceGridView: NSView {
                     title: title, target: .custom(path: divider.path),
                     enabled: equalized != nil && equalized != customLayout
                 ))
+                addRatioItems(
+                    to: menu, target: .customDivider(divider),
+                    lengths: Array(divider.lengths[divider.index ..< divider.index + 2]),
+                    minimums: Array(divider.minimums[divider.index ..< divider.index + 2])
+                )
             }
         } else {
             for column in 0 ..< (gridSize.columns - 1) where
@@ -463,6 +524,7 @@ final class WorkspaceGridView: NSView {
                     title: "列を均等にする", target: .grid(axis: .horizontal),
                     enabled: needsEqualizing(columnWeights)
                 ))
+                addGridDividerRatioItems(to: menu, axis: .horizontal, index: column)
             }
             for row in 0 ..< (gridSize.rows - 1) where
                 abs(point.y - (areas[row * gridSize.columns].frame.minY - dividerThickness / 2))
@@ -472,6 +534,7 @@ final class WorkspaceGridView: NSView {
                     title: "行を均等にする", target: .grid(axis: .vertical),
                     enabled: needsEqualizing(rowWeights)
                 ))
+                addGridDividerRatioItems(to: menu, axis: .vertical, index: row)
             }
         }
         return menu.items.isEmpty ? nil : menu
@@ -489,6 +552,119 @@ final class WorkspaceGridView: NSView {
         item.representedObject = DividerEqualizationRequest(target)
         item.isEnabled = enabled
         return item
+    }
+
+    private func addGridDividerRatioItems(to menu: NSMenu, axis: PaneLayout.Axis, index: Int) {
+        guard let tracks = tracks(along: axis, containingPaneAt: 0) else { return }
+        addRatioItems(
+            to: menu, target: .gridDivider(axis: axis, index: index),
+            lengths: Array(tracks.lengths[index ..< index + 2]),
+            minimums: Array(tracks.minimums[index ..< index + 2])
+        )
+    }
+
+    private func addRatioItems(
+        to menu: NSMenu, target: PaneRatioRequest.Target, lengths: [CGFloat], minimums: [CGFloat]
+    ) {
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let available = lengths.reduce(0, +)
+        for ratio in PaneRatio.presets(count: lengths.count) {
+            // Without an action the menu disables the item.
+            let fits = PaneRatio.fits(ratio, available: available, minimums: minimums)
+            let item = menu.addItem(
+                withTitle: PaneRatio.title(ratio), action: fits ? #selector(chooseRatio(_:)) : nil, keyEquivalent: ""
+            )
+            item.target = self
+            item.isEnabled = fits
+            item.state = PaneRatio.matches(lengths, ratio) ? .on : .off
+            item.representedObject = PaneRatioRequest(target, ratio: ratio, lengths: lengths)
+        }
+        let other = menu.addItem(withTitle: L("比率を指定…"), action: #selector(chooseRatio(_:)), keyEquivalent: "")
+        other.target = self
+        other.representedObject = PaneRatioRequest(target, ratio: nil, lengths: lengths)
+    }
+
+    /// Ratios for all the panes lined up with a pane along `axis`; nil when it is not split that way.
+    func ratioMenu(along axis: PaneLayout.Axis, containingPaneAt index: Int) -> NSMenu? {
+        guard let tracks = tracks(along: axis, containingPaneAt: index) else { return nil }
+        let menu = NSMenu()
+        addRatioItems(
+            to: menu, target: .run(axis: axis, pane: index), lengths: tracks.lengths, minimums: tracks.minimums
+        )
+        return menu
+    }
+
+    private func tracks(along axis: PaneLayout.Axis, containingPaneAt index: Int) -> PaneLayout.Tracks? {
+        guard areas.indices.contains(index) else { return nil }
+        if let customLayout {
+            return customLayout.tracks(
+                containingPaneAt: index, axis: axis, in: bounds, minimums: paneMinimums,
+                dividerThickness: dividerThickness
+            )
+        }
+        let lengths = axis == .horizontal
+            ? (0 ..< gridSize.columns).map { areas[$0].frame.width }
+            : (0 ..< gridSize.rows).map { areas[$0 * gridSize.columns].frame.height }
+        guard lengths.count > 1 else { return nil }
+        return PaneLayout.Tracks(
+            path: [], axis: axis, lengths: lengths, minimums: axis == .horizontal ? columnMinimums : rowMinimums
+        )
+    }
+
+    /// Shares out all the panes lined up with a pane along `axis`, keeping their windows' minimum sizes.
+    @discardableResult
+    func setRatio(_ ratio: [CGFloat], along axis: PaneLayout.Axis, containingPaneAt index: Int) -> Bool {
+        guard let tracks = tracks(along: axis, containingPaneAt: index), ratio.count == tracks.lengths.count
+        else { return false }
+        if let customLayout {
+            guard let resized = customLayout.settingRatio(ratio, of: tracks, dividerThickness: dividerThickness)
+            else { return false }
+            self.customLayout = resized
+            onCustomLayoutChange?(resized)
+            layoutCells()
+            return true
+        }
+        let sizes = lengths(ratio, minimums: tracks.minimums, available: tracks.lengths.reduce(0, +))
+        let sum = sizes.reduce(0, +)
+        guard sum > 0 else { return false }
+        if axis == .horizontal {
+            columnWeights = sizes.map { $0 / sum }
+        } else {
+            rowWeights = sizes.map { $0 / sum }
+        }
+        layoutCells()
+        reportGridWeights()
+        return true
+    }
+
+    @objc private func chooseRatio(_ sender: NSMenuItem) {
+        guard let request = sender.representedObject as? PaneRatioRequest,
+              let ratio = request.ratio ?? PaneRatioPrompt.run(current: request.lengths)
+        else { return }
+        // Only the two sides of a divider move, so its other neighbors keep their sizes.
+        func movement(_ lengths: ArraySlice<CGFloat>) -> CGFloat {
+            lengths.reduce(0, +) * ratio[0] / ratio.reduce(0, +) - (lengths.first ?? 0)
+        }
+        switch request.target {
+        case .run(let axis, let pane):
+            setRatio(ratio, along: axis, containingPaneAt: pane)
+        case .customDivider(let divider):
+            let delta = movement(divider.lengths[divider.index ..< divider.index + 2])
+            guard let resized = customLayout?.resizing(divider, by: delta) else { return }
+            customLayout = resized
+            onCustomLayoutChange?(resized)
+            layoutCells()
+        case .gridDivider(let axis, let index):
+            guard customLayout == nil, let tracks = tracks(along: axis, containingPaneAt: 0),
+                  tracks.lengths.indices.contains(index + 1)
+            else { return }
+            let delta = movement(tracks.lengths[index ..< index + 2])
+            if axis == .horizontal {
+                _ = resizeGridBoundary(at: index, edge: .right, by: delta)
+            } else {
+                _ = resizeGridBoundary(at: index * gridSize.columns, edge: .bottom, by: delta)
+            }
+        }
     }
 
     private func reportGridWeights() {

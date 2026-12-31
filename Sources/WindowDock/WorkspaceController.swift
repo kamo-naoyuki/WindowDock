@@ -2387,6 +2387,17 @@ final class WorkspaceController: NSObject, NSWindowDelegate, NSMenuDelegate {
         workspace.stage.equalizesOnDividerDoubleClick = enabled
     }
 
+    /// The menu of the divider at a point in AppKit screen coordinates, if any.
+    func paneDividerMenu(at point: NSPoint) -> NSMenu? {
+        guard !suspended, !quitting, picker == nil, window.isVisible, !window.isMiniaturized else { return nil }
+        let stage = workspace.stage
+        return stage.dividerMenu(at: stage.convert(window.convertPoint(fromScreen: point), from: nil))
+    }
+
+    func setSnapsPaneDividersToRatios(_ enabled: Bool) {
+        workspace.stage.snapsDividersToRatios = enabled
+    }
+
     var paneDividerWidth: CGFloat { workspace.stage.dividerThickness }
 
     func setPaneDividerWidth(_ width: CGFloat) {

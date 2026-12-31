@@ -40,6 +40,13 @@ When you find or are asked to fix a bug, follow this order:
 3. Fix the code.
 4. Rerun the test (`swift test` or `run-smoke.sh`) and confirm it passes, along with the existing tests.
 
+## Release notes
+
+- When a change is visible to users, add it to `release-notes/next.md` in the same commit (create the file if the last release used it up). Write what users can now do, not how it works, in all five languages with the same number of `- ` items under `## en`, `## ja`, `## zh`, `## ko` and `## es`. Only `**bold**` is supported. Use the UI wording from `Localization.swift`.
+- Put `silent` on the first line when a version has only small fixes, so its notes don't open by themselves after updating.
+- To release: `scripts/release_notes.py prepare <version>` renames `next.md` to `<version>.md`; commit it, then tag `v<version>`. The release workflow fails if the notes are missing or incomplete, and uses them for the app, Sparkle's update dialog (appcast) and the GitHub release.
+- Local builds show `next.md` under **What's New…** in the app menu.
+
 ## Development plans
 
 Write development and improvement plans in Japanese as `development/<plan-name>.md`, using a kebab-case plan name (e.g. `development/window-driven-workspace.md`).
@@ -49,6 +56,8 @@ Write development and improvement plans in Japanese as `development/<plan-name>.
 - `WindowDockCore` (`Sources/WindowDockCore`): pure, AppKit-free logic that is unit-testable. Put new pure logic here and test it.
   - `GridReflow.swift` – how window cells are reflowed when the grid size changes.
   - `WindowGeometry.swift` – frame/geometry math.
+  - `ReleaseNotes.swift` – release notes format, and which versions' notes open after an update.
+  - `PaneRatio.swift` – pane ratio presets, typed ratios and divider snapping; treats nested same-axis splits as one run of columns or rows.
   - `WorkspaceResize.swift` – workspace resize edge/grip hit areas and resized-frame math.
   - `LanguageResolver.swift` – picks the UI language from preferred languages.
   - `WindowDragTracking.swift` – `WindowServerWindow` and `WorkspaceWindowDragTracker`, which detects foreign-window drags from sampled WindowServer frames.
@@ -82,9 +91,10 @@ Write development and improvement plans in Japanese as `development/<plan-name>.
 | Workspaces on other Spaces: a real `WorkspaceController` per shown Space holding some of a workspace's windows, sharing its tabs (`WindowSession.matchSharedWindows`) while fitting only that Space's windows; only the primary is listed, saved and restored (`AppDelegate.primary(of:)`; `allControllers` includes the others), and the others close when their Space holds none of the windows. A workspace with none of its windows on its Space is held ordered out (`WorkspaceWindow.holdsOrderedOut`), since ordering in a window on a hidden Space switches to that Space | `SpaceWorkspaceGroup.swift` (`run-smoke.sh --spaces-only`) |
 | Control+Shift overview: numbered thumbnails of a workspace's other tabs spread over its panes; while shown, an active key event tap takes Control+Shift+arrows/Return/Esc from the front app (`TabOverviewKey`), and releasing Control+Shift switches to the picked thumbnail | `TabOverviewPanel.swift` (`run-smoke.sh --tab-preview-only` posts real keys) |
 | Right-drag mouse gestures (opt-in): active event tap on its own thread that holds right presses over workspaces, replays plain clicks, shows the HUD, and runs the assigned action (`MouseGestureMonitor`); settings window like the keyboard shortcut one (`MouseGestureSettingsWindow`, saved in UserDefaults key `mouseGestureConfiguration`) | `MouseGestureMonitor.swift`, `MouseGestureSettings.swift` (`run-smoke.sh --mouse-gesture-only` uses the real pointer; the settings window is checked by `--shortcut-only`) |
-| Pane grid layout (`WorkspaceGridSize` up to 4×4, `WorkspaceGridView`) | `WorkspaceGridView.swift` |
+| Pane grid layout (`WorkspaceGridSize` up to 4×4, `WorkspaceGridView`), including divider drags and ratio menus; the ratio label, prompt and right-clickable grid selectors are in the second file | `WorkspaceGridView.swift`, `PaneRatioControls.swift` (`run-smoke.sh --pane-ratio-only`) |
 | Ctrl+Tab shortcut context, registered-window check for window drags (`WorkspaceWindowDragRegistration`) | `WorkspaceInput.swift` |
 | "Add windows" sheet | `WindowPicker.swift` |
+| What's New panel after updates and from the app menu (`ReleaseNotesPresenter`); waits while a workspace asks what to restore | `ReleaseNotesWindow.swift` (`run-smoke.sh --release-notes-only`) |
 | Saved-tab restore (collect selections before registering any windows), inline thumbnail page shared with + | `WorkspaceRestore.swift`, `NewTabPage.swift` (`run-smoke.sh --restore-only` uses fixture windows and isolated defaults) |
 | Persisted last session (`SavedWorkspace`, `SavedLayout`, stored in UserDefaults key `lastWindows`) | `SavedLayout.swift` |
 | `L()` string lookup, en/zh/ko/es tables (Japanese text is the key) | `Localization.swift` |

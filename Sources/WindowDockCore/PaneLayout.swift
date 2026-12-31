@@ -157,7 +157,7 @@ public indirect enum PaneLayout: Codable, Equatable {
         return minimumSize(sizes, offset: 0, dividerThickness: dividerThickness)
     }
 
-    private func minimumSize(_ sizes: [Int: CGSize], offset: Int, dividerThickness: CGFloat) -> CGSize {
+    func minimumSize(_ sizes: [Int: CGSize], offset: Int, dividerThickness: CGFloat) -> CGSize {
         switch self {
         case .pane: return sizes[offset] ?? .zero
         case .split(let axis, _, let children):

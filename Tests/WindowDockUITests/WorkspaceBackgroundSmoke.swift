@@ -171,6 +171,10 @@ enum WorkspaceBackgroundSmoke {
                     + WindowSessionSmoke.runWindowInsertionChecks() + WindowSessionSmoke.runTransferChecks()
                     + WindowSessionSmoke.runWorkspaceMergeChecks() + WindowSessionSmoke.runPaneGroupChecks()
                     + WindowSessionSmoke.runNewTabChecks()
+            } else if CommandLine.arguments.contains("--release-notes-only") {
+                failures = WindowSessionSmoke.runReleaseNotesChecks()
+            } else if CommandLine.arguments.contains("--pane-ratio-only") {
+                failures = WindowSessionSmoke.runPaneRatioChecks()
             } else if paneDividerWidthOnly {
                 failures = WindowSessionSmoke.runPaneDividerWidthChecks()
             } else if languageSettingsOnly {

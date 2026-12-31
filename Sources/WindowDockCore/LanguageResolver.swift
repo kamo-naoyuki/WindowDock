@@ -1,6 +1,6 @@
 import Foundation
 
-public enum UILanguage: Equatable {
+public enum UILanguage: String, CaseIterable {
     case ja, en, zh, ko, es
 
     /// An explicit app language takes precedence; otherwise, use the first supported preferred language.

@@ -126,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         return transfer
     }()
+    private let releaseNotes = ReleaseNotesPresenter()
+    private let paneDividerRightClick = PaneDividerRightClick()
     private lazy var mouseGestures: MouseGestureMonitor = {
         let monitor = MouseGestureMonitor { [weak self] in self?.allControllers ?? [] }
         // A gesture keeps its right press from every application, including WindowDock's own monitors.
@@ -194,14 +196,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Setting.expandedWindowSearch.rawValue: false,
             Setting.snapWorkspaceToEdges.rawValue: true,
             Setting.equalizePanesOnDividerDoubleClick.rawValue: true,
+            Setting.snapPaneDividersToRatios.rawValue: false,
             Setting.showTabAudioIndicators.rawValue: true,
             Setting.returnFullScreenWindows.rawValue: false,
             Setting.deleteEmptyWorkspaces.rawValue: false,
             Setting.selectAutomaticallyAddedTabs.rawValue: true,
+            Setting.showReleaseNotesAfterUpdate.rawValue: true,
             "startupRestoreBehavior": StartupRestoreBehavior.ask.rawValue,
         ])
         loadShortcutConfiguration()
         loadMouseGestureConfiguration()
+        releaseNotes.applicationLaunched(
+            version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            isLocalBuild: Bundle.main.object(forInfoDictionaryKey: LocalBuildUpdatePolicy.infoKey) as? Bool == true,
+            isEnabled: isSettingEnabled(.showReleaseNotesAfterUpdate)
+        )
         buildMenu()
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [
             .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp,
@@ -216,6 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if event.type == .keyDown, self?.shortcutSettingsWindow?.handleStandardClose(event) == true
                 || self?.mouseGestureSettingsWindow?.handleStandardClose(event) == true
+                || self?.releaseNotes.handleStandardClose(event) == true
             {
                 return nil
             }
@@ -290,6 +300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 else { return }
                 self.allControllers.forEach { $0.session.pruneClosedWindows() }
                 self.autoGrouping.poll()
+                // Don't cover the question of which windows to restore.
+                if !self.allControllers.contains(where: \.isRestoring) { self.releaseNotes.showPending() }
             }
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -379,21 +391,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case expandedWindowSearch
         case snapWorkspaceToEdges
         case equalizePanesOnDividerDoubleClick
+        case snapPaneDividersToRatios
         case showTabAudioIndicators
         case returnFullScreenWindows = "returnFullScreenWindowsToPanes"
         case deleteEmptyWorkspaces = "deleteEmptyWorkspaces"
         case selectAutomaticallyAddedTabs
+        case showReleaseNotesAfterUpdate
 
         var defaultValue: Bool {
             switch self {
             case .closeOnRelease, .autoHideNewWorkspaces, .returnFullScreenWindows, .deleteEmptyWorkspaces,
                  .wrapCrowdedTabs, .showTabIconsOnly, .underlayTabIcons, .hideTabIcons, .groupTabsByApp,
-                 .colorTabsByApp, .showTabPanda,
+                 .colorTabsByApp, .showTabPanda, .snapPaneDividersToRatios,
                  .compactTabBar, .switchTabsOnHover,
                  .expandedWindowSearch, .showCloseButtonOnActiveTab, .keepSameAppTabsTogether: false
             case .addWindowsByDragging, .revealTabBarFromMenuBar, .selectAutomaticallyAddedTabs,
                  .switchTabsOnScroll, .tabHoverPreview, .snapWorkspaceToEdges, .equalizePanesOnDividerDoubleClick,
-                 .showTabAudioIndicators, .shortenCommonTabPrefixes: true
+                 .showTabAudioIndicators, .shortenCommonTabPrefixes, .showReleaseNotesAfterUpdate: true
             }
         }
 
@@ -560,13 +574,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for controller in allControllers { controller.setSnapsToScreenEdges(enabled) }
         case .equalizePanesOnDividerDoubleClick:
             for controller in allControllers { controller.setEqualizesPanesOnDividerDoubleClick(enabled) }
+        case .snapPaneDividersToRatios:
+            for controller in allControllers { controller.setSnapsPaneDividersToRatios(enabled) }
         case .showTabAudioIndicators:
             for controller in allControllers { controller.setShowsAudioIndicators(enabled) }
         case .selectAutomaticallyAddedTabs:
             autoGrouping.selectsAddedWindows = enabled
         case .expandedWindowSearch:
             updateTabMenu(tabMenu)
-        case .autoHideNewWorkspaces, .revealTabBarFromMenuBar:
+        case .autoHideNewWorkspaces, .revealTabBarFromMenuBar, .showReleaseNotesAfterUpdate:
             break
         }
     }
@@ -581,6 +597,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         updateItem.target = updater
         appMenu.addItem(updateItem)
+        let notesItem = appMenu.addItem(
+            withTitle: L("新機能…"), action: releaseNotes.hasNotes ? #selector(showReleaseNotes) : nil, keyEquivalent: ""
+        )
+        notesItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: L("WindowDock を終了"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"
@@ -809,6 +829,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (.tabHoverPreview, "タブにカーソルを合わせるとプレビューを表示する"),
             (.snapWorkspaceToEdges, "ワークスペースを画面端にスナップする"),
             (.equalizePanesOnDividerDoubleClick, "ペインの境界をダブルクリックして均等にする"),
+            (.snapPaneDividersToRatios, "ペインの境界をきりのよい比率に吸着させる"),
             (.showTabAudioIndicators, "音声を再生中のタブにスピーカーを表示する"),
             (.expandedWindowSearch, "ウィンドウ検索に未登録のウィンドウとアプリを含める"),
         ]
@@ -861,6 +882,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         automaticDownloads.state = updater.updater.automaticallyDownloadsUpdates ? .on : .off
         automaticDownloads.isEnabled = updater.updater.allowsAutomaticUpdates
         automaticallyDownloadsUpdatesMenuItem = automaticDownloads
+        let showsNotes = menu.addItem(
+            withTitle: L("更新後に新機能を表示する"), action: #selector(toggleSetting(_:)), keyEquivalent: ""
+        )
+        showsNotes.target = self
+        showsNotes.representedObject = Setting.showReleaseNotesAfterUpdate.rawValue
+        showsNotes.state = isSettingEnabled(.showReleaseNotesAfterUpdate) ? .on : .off
         let restoreItem = menu.addItem(withTitle: L("起動時の復元"), action: nil, keyEquivalent: "")
         let restoreMenu = NSMenu()
         for behavior in StartupRestoreBehavior.allCases {
@@ -1286,6 +1313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.setSwitchesTabsOnScroll(isSettingEnabled(.switchTabsOnScroll))
         controller.setSnapsToScreenEdges(isSettingEnabled(.snapWorkspaceToEdges))
         controller.setEqualizesPanesOnDividerDoubleClick(isSettingEnabled(.equalizePanesOnDividerDoubleClick))
+        controller.setSnapsPaneDividersToRatios(isSettingEnabled(.snapPaneDividersToRatios))
         controller.setShowsAudioIndicators(isSettingEnabled(.showTabAudioIndicators))
         controller.setPaneDividerWidth(paneDividerWidthSettings.points)
         controller.setTabHoverSwitchDelay(tabHoverSwitchDelaySettings.seconds)
@@ -1461,6 +1489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         shortcutSettingsWindow?.show()
     }
+    @objc private func showReleaseNotes() { releaseNotes.showAll() }
+
     @objc private func showMouseGestureSettings() {
         if mouseGestureSettingsWindow == nil {
             mouseGestureSettingsWindow = MouseGestureSettingsWindow(configuration: mouseGestureConfiguration) {
@@ -1644,9 +1674,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     .leftMouseDragged,
                     .leftMouseUp,
                     .rightMouseDown,
+                    .rightMouseUp,
                     .otherMouseDown
                 ]
-                : [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown]
+                : [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown]
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
             guard let self else { return }
             let point = NSEvent.mouseLocation
@@ -1662,6 +1693,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.shortcutContext.reset()
                 self.cancelWindowDrag()
                 self.allControllers.forEach { $0.cancelManagedWindowDrag() }
+                if event.type == .rightMouseDown {
+                    self.paneDividerRightClick.begin(at: point, controllers: self.allControllers)
+                }
+            case .rightMouseUp:
+                self.paneDividerRightClick.end(at: point)
             case .leftMouseUp:
                 self.finishLeftMousePress()
             case .keyDown:

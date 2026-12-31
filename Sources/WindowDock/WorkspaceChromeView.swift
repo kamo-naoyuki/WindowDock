@@ -705,8 +705,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         symbol: "rectangle.stack.badge.plus", title: L("表示中のペインを1つのタブにまとめる"), width: 26
     )
     let permissionButton = makeButton(symbol: "gearshape", title: L("権限設定"), width: 26)
-    let columnSelector = NSPopUpButton(frame: .zero, pullsDown: false)
-    let rowSelector = NSPopUpButton(frame: .zero, pullsDown: false)
+    let columnSelector = GridSelectorButton(frame: .zero, pullsDown: false)
+    let rowSelector = GridSelectorButton(frame: .zero, pullsDown: false)
     let workspaceButton = NSButton(title: "", target: nil, action: nil)
     /// Opens the workspace menu from the compact tab bar, which hides the workspace name.
     let workspaceMenuButton = makeButton(symbol: "ellipsis.circle", title: L("ワークスペースの操作"), width: 26)
@@ -1577,8 +1577,8 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         compactTray.translatesAutoresizingMaskIntoConstraints = false
         workspaceMenuButton.target = self
         workspaceMenuButton.action = #selector(showWorkspaceMenu(_:))
-        configureSelector(columnSelector, prefix: L("横"))
-        configureSelector(rowSelector, prefix: L("縦"))
+        configureSelector(columnSelector, prefix: L("横"), axis: .horizontal)
+        configureSelector(rowSelector, prefix: L("縦"), axis: .vertical)
         combineButton.target = self
         combineButton.action = #selector(combineButtonPressed)
         combineButton.isEnabled = false
@@ -1743,7 +1743,7 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         NSLayoutConstraint.activate(placementConstraints)
     }
 
-    private func configureSelector(_ selector: NSPopUpButton, prefix: String) {
+    private func configureSelector(_ selector: GridSelectorButton, prefix: String, axis: PaneLayout.Axis) {
         selector.addItems(withTitles: (1 ... 4).map { "\(prefix)\($0)" })
         selector.addItem(withTitle: L("カスタム"))
         selector.lastItem?.isEnabled = false
@@ -1753,10 +1753,25 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         selector.controlSize = .small
         selector.font = .systemFont(ofSize: 11)
         selector.toolTip = L("%@の分割数", prefix.trimmingCharacters(in: .whitespaces))
+            + "\n" + L("右クリックで比率を変更")
+        selector.makeRatioMenu = { [weak self] in self?.selectorRatioMenu(along: axis) }
         selector.target = self
         selector.action = #selector(gridSelectorChanged(_:))
         selector.widthAnchor.constraint(equalToConstant: 55).isActive = true
         selector.heightAnchor.constraint(equalToConstant: 22).isActive = true
+    }
+
+    private func selectorRatioMenu(along axis: PaneLayout.Axis) -> NSMenu {
+        let menu: NSMenu
+        if let ratios = stage.ratioMenu(along: axis, containingPaneAt: stage.activeCell) {
+            menu = ratios
+        } else {
+            menu = NSMenu()
+            menu.addItem(withTitle: L("この方向には分割されていません"), action: nil, keyEquivalent: "")
+        }
+        // Keeps the auto-hidden tab bar while the menu is open.
+        menu.delegate = self
+        return menu
     }
 
     @objc private func gridSelectorChanged(_ sender: NSPopUpButton) {
@@ -1845,6 +1860,12 @@ final class WorkspaceChromeView: WorkspaceBackgroundView, NSMenuDelegate {
         addSplit(L("上下に分割"), .vertical, #selector(splitPaneVertically(_:)))
         add(L("ペインを閉じる"), gridAreas.count > 1 ? #selector(closePane(_:)) : nil)
         add(L("この分割を均等にする"), stage.canEqualizePane(at: index) ? #selector(equalizePane(_:)) : nil)
+        for (title, axis) in [("左右の比率", PaneLayout.Axis.horizontal), ("上下の比率", .vertical)] {
+            add(L(title), nil)
+            guard let ratios = stage.ratioMenu(along: axis, containingPaneAt: index) else { continue }
+            menu.items.last?.submenu = ratios
+            menu.items.last?.isEnabled = true
+        }
         menu.addItem(.separator())
         add(L("表示中のペインを1つのタブにまとめる"), canCombinePanes?() == true ? #selector(combinePanes) : nil)
         return menu

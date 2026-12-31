@@ -13,6 +13,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Framewor
 cp "$bin_dir/WindowDock" "$app/Contents/MacOS/WindowDock"
 cp Support/Info.plist "$app/Contents/Info.plist"
 cp Support/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+mkdir "$app/Contents/Resources/ReleaseNotes"
+for notes in release-notes/*.md; do
+  # Notes for the next version are only for trying out in local builds.
+  if [ -z "${VERSION:-}" ] || [ "$notes" != release-notes/next.md ]; then
+    cp "$notes" "$app/Contents/Resources/ReleaseNotes/"
+  fi
+done
 ditto "$bin_dir/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/WindowDock"
 if [ -n "${VERSION:-}" ]; then

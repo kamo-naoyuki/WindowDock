@@ -181,6 +181,11 @@ You can split panes again, up to 4×4, as in the picture at the top of this page
 <details>
 <summary>Details</summary>
 
+- To set an exact ratio, right-click a divider and pick one such as **70 : 30**. This moves only the panes beside it. To
+  set all the columns or rows at once, right-click the column or row count at the right of the tab bar, or use
+  **Pane → Left and Right Ratio** in a tab's menu. **Other Ratio…** takes any ratio, such as 50:30:20.
+- The ratio is shown while you drag a divider. To make it stop at round ratios such as 1:1 or 1:2, turn on **Settings →
+  Snap Pane Dividers to Round Ratios** (off by default). Hold ⌘ to drag freely.
 - Double-click a divider to make the panes equal. Turn this off or change the divider's width in **Settings**.
 - Pin a pane to keep it in view while you switch tabs.
 - A pane stops shrinking at the smallest size of the window it shows. Windows in background tabs don't hold it open.
@@ -346,6 +351,6 @@ Change these and set shortcuts for panes and workspaces in **Keyboard Shortcuts*
 - **Language:** English, Japanese, Chinese, Korean, or Spanish. Restart WindowDock after changing it.
 - **New tabs:** Put tabs you add at the end or after the selected tab. Automatically added windows always go at the end.
 - **Login:** Open WindowDock automatically when you log in.
-- **Updates:** Choose whether to check for, and to download and install, updates automatically.
+- **Updates:** Choose whether to check for, and to download and install, updates automatically. After an update, **What’s New** shows what changed; open it any time from the **WindowDock** menu, or stop it from opening in **Settings**.
 
 [MIT License](LICENSE)
